@@ -1,4 +1,4 @@
-/**
+﻿/**
  * SHEHSWAR ONE360 - Backend API Entry Point
  */
 import { NestFactory } from '@nestjs/core';
@@ -90,7 +90,7 @@ async function bootstrap() {
   const document = SwaggerModule.createDocument(app, swaggerConfig);
   SwaggerModule.setup('api/docs', app, document);
 
-  await app.listen(config.PORT, '0.0.0.0');
+  await app.listen(config.PORT, '127.0.0.1');
   logger.info(`🚀 SHEHSWAR ONE360 API started successfully on port ${config.PORT}`);
   logger.info(
     `📖 Swagger API documentation available at: http://localhost:${config.PORT}/api/docs`,
