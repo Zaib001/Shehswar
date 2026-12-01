@@ -264,6 +264,63 @@ export class OperationalPoService {
     return newVendor;
   }
 
+  /**
+   * Look up a company-scoped Finished Product by name or create a new active record when absent.
+   */
+  private async findOrCreateFinishedProduct(params: {
+    companyId: string;
+    organizationId: string;
+    productName: string;
+    packing?: string;
+    unit?: string;
+    rate?: number;
+  }) {
+    const cleanName = params.productName.trim();
+    const existing = await this.prisma.finishedProduct.findFirst({
+      where: { companyId: params.companyId, productName: { equals: cleanName, mode: 'insensitive' } },
+      include: { baseUom: true, salesUom: true, packSize: true },
+    });
+    if (existing) return existing;
+
+    const code = await this.codeGen.generateCode({
+      companyId: params.companyId,
+      organizationId: params.organizationId,
+      entityType: 'FINISHED_PRODUCT',
+    });
+
+    let packingQuantity: number | undefined;
+    let packingUnit: string | undefined = params.unit || undefined;
+    if (params.packing) {
+      const match = params.packing.trim().match(/^([\d.]+)\s*(.*)$/);
+      if (match && match[1]) {
+        packingQuantity = parseFloat(match[1]);
+        if (match[2]?.trim()) packingUnit = match[2].trim();
+      }
+    }
+
+    const created = await this.prisma.finishedProduct.create({
+      data: {
+        id: uuidv7(),
+        organizationId: params.organizationId,
+        companyId: params.companyId,
+        productCode: code,
+        productName: cleanName,
+        productType: params.packing || 'Standard',
+        mType: 'Insecticides',
+        packingQuantity,
+        packingUnit,
+        ppc: 1,
+        standardCost: Number(params.rate) || undefined,
+        defaultSellingPrice: Number(params.rate) || undefined,
+        status: 'ACTIVE',
+        approvalStatus: 'APPROVED',
+      },
+      include: { baseUom: true, salesUom: true, packSize: true },
+    });
+    this.logger.log(`Finished product quick-created: ${created.productName} (${created.productCode})`);
+    return created;
+  }
+
   async quickCreateMaterial(
     params: { itemName: string; materialType?: 'RAW_MATERIAL' | 'PACKING_MATERIAL' | 'OTHER' | 'FINISHED_PRODUCT'; packing?: string; unit?: string; purchaseRate?: number; companyId?: string },
     user: AuthUser,
@@ -274,6 +331,17 @@ export class OperationalPoService {
 
     const cleanName = params.itemName.trim();
     const matType = params.materialType || 'RAW_MATERIAL';
+
+    if (matType === 'FINISHED_PRODUCT') {
+      return this.findOrCreateFinishedProduct({
+        companyId,
+        organizationId,
+        productName: cleanName,
+        packing: params.packing,
+        unit: params.unit,
+        rate: Number(params.purchaseRate) || 0,
+      });
+    }
 
     if (matType === 'OTHER') {
       const othersCat = await this.prisma.materialCategory.findFirst({
@@ -411,9 +479,13 @@ export class OperationalPoService {
               })
             : null;
           if (!fp && cleanName) {
-            fp = await this.prisma.finishedProduct.findFirst({
-              where: { companyId, productName: { equals: cleanName, mode: 'insensitive' } },
-              include: { baseUom: true, salesUom: true, packSize: true },
+            fp = await this.findOrCreateFinishedProduct({
+              companyId,
+              organizationId: company.organizationId,
+              productName: cleanName,
+              packing: item.packing || resolvedPackSize || undefined,
+              unit: resolvedUnit || undefined,
+              rate: Number(item.unitRate) || 0,
             });
           }
           if (fp) {
@@ -819,9 +891,13 @@ export class OperationalPoService {
               })
             : null;
           if (!fp && cleanName) {
-            fp = await this.prisma.finishedProduct.findFirst({
-              where: { companyId, productName: { equals: cleanName, mode: 'insensitive' } },
-              include: { baseUom: true, salesUom: true, packSize: true },
+            fp = await this.findOrCreateFinishedProduct({
+              companyId,
+              organizationId: company.organizationId,
+              productName: cleanName,
+              packing: item.packing || resolvedPackSize || undefined,
+              unit: resolvedUnit || undefined,
+              rate: Number(item.unitRate) || 0,
             });
           }
           if (fp) {

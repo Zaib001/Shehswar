@@ -18,6 +18,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { ApiClient } from '../../lib/api-client';
 import { useToast } from '../../context/toast-context';
+import { useCompany } from '../../context/company-context';
 import {
   Modal,
   Button,
@@ -53,6 +54,9 @@ export const AddFinishedProductModal: React.FC<AddFinishedProductModalProps> = (
   productToEdit,
 }) => {
   const { showToast } = useToast();
+  const { activeCompany, activeCompanyId, isParentActive } = useCompany();
+  const effectiveCompanyId = activeCompanyId || activeCompany?.id;
+  const defaultCompanyBrand = !isParentActive && activeCompany?.name ? activeCompany.name : 'Shehswar Agro';
 
   // 1. Auto-Generated Product Code (FG-XXXXXX)
   const [previewProductCode, setPreviewProductCode] = useState<string>('FG-XXXXXX');
@@ -107,12 +111,15 @@ export const AddFinishedProductModal: React.FC<AddFinishedProductModalProps> = (
   // 1. Load Data from Backend (Categories, PackSizes, UOMs, Packaging, Next Code)
   const loadPrerequisites = useCallback(async () => {
     try {
+      const companyQuery = effectiveCompanyId ? `companyId=${encodeURIComponent(effectiveCompanyId)}` : '';
+      const companyQuestion = companyQuery ? `?${companyQuery}` : '';
+      const companyAmp = companyQuery ? `&${companyQuery}` : '';
       const [catsRes, psRes, uomRes, codeRes, prodsRes] = await Promise.all([
         ApiClient.get<any[]>('/api/v1/master-data/unified-categories'),
         ApiClient.get<any[]>('/api/v1/master-data/pack-sizes'),
         ApiClient.get<any[]>('/api/v1/master-data/units-of-measure'),
-        ApiClient.get<{ nextCode: string }>('/api/v1/master-data/next-code?entityType=FINISHED_PRODUCT'),
-        ApiClient.get<any[]>('/api/v1/master-data/finished-products'),
+        ApiClient.get<{ nextCode: string }>(`/api/v1/master-data/next-code?entityType=FINISHED_PRODUCT${companyAmp}`),
+        ApiClient.get<any[]>(`/api/v1/master-data/finished-products${companyQuestion}`),
       ]);
 
       const catList = Array.isArray(catsRes.data) ? catsRes.data : (catsRes.data as any)?.data || [];
@@ -158,7 +165,7 @@ export const AddFinishedProductModal: React.FC<AddFinishedProductModalProps> = (
     } catch {
       // background load
     }
-  }, []);
+  }, [effectiveCompanyId]);
 
   const handleAddCustomMType = () => {
     if (!newMTypeName.trim()) {
@@ -178,6 +185,25 @@ export const AddFinishedProductModal: React.FC<AddFinishedProductModalProps> = (
       type: 'success',
     });
   };
+
+  // Reset Form
+  const resetForm = useCallback(() => {
+    setProductName('');
+    setUrduName('');
+    setDescription('');
+    setProductType('EC');
+    setMType('Insecticides');
+    setSelectedPackSizeId('');
+    setCommercialVolume(100);
+    setVolumeUnit('Gram');
+    setPackagingContainer(100);
+    setPpc(12);
+    setBaseSellingPrice(1250);
+    setBrand(defaultCompanyBrand);
+    setGrade('Standard');
+    setIsActive(true);
+    setDuplicateWarning(null);
+  }, [defaultCompanyBrand]);
 
   useEffect(() => {
     if (isOpen) {
@@ -216,7 +242,7 @@ export const AddFinishedProductModal: React.FC<AddFinishedProductModalProps> = (
         resetForm();
       }
     }
-  }, [isOpen, productToEdit, loadPrerequisites]);
+  }, [isOpen, productToEdit, loadPrerequisites, resetForm]);
 
   // When selected Pack Size changes, synchronize Volume and Unit
   const handleSelectPackSize = (packSizeId: string) => {
@@ -246,8 +272,9 @@ export const AddFinishedProductModal: React.FC<AddFinishedProductModalProps> = (
     }
     try {
       const excludeParam = productToEdit?.id ? `&excludeId=${encodeURIComponent(productToEdit.id)}` : '';
+      const companyParam = effectiveCompanyId ? `&companyId=${encodeURIComponent(effectiveCompanyId)}` : '';
       const res = await ApiClient.get<any>(
-        `/api/v1/master-data/check-duplicate?name=${encodeURIComponent(name.trim())}&entityType=FINISHED_PRODUCT${excludeParam}`
+        `/api/v1/master-data/check-duplicate?name=${encodeURIComponent(name.trim())}&entityType=FINISHED_PRODUCT${excludeParam}${companyParam}`
       );
       if (res.data?.isDuplicate || res.data?.hasDuplicate) {
         setDuplicateWarning(res.data);
@@ -257,25 +284,6 @@ export const AddFinishedProductModal: React.FC<AddFinishedProductModalProps> = (
     } catch {
       setDuplicateWarning(null);
     }
-  };
-
-  // Reset Form
-  const resetForm = () => {
-    setProductName('');
-    setUrduName('');
-    setDescription('');
-    setProductType('EC');
-    setMType('Insecticides');
-    setSelectedPackSizeId('');
-    setCommercialVolume(100);
-    setVolumeUnit('Gram');
-    setPackagingContainer(100);
-    setPpc(12);
-    setBaseSellingPrice(1250);
-    setBrand('Shehswar Agro');
-    setGrade('Standard');
-    setIsActive(true);
-    setDuplicateWarning(null);
   };
 
   // Submit Handler
@@ -341,11 +349,12 @@ export const AddFinishedProductModal: React.FC<AddFinishedProductModalProps> = (
       }
 
       const payload = {
+        companyId: effectiveCompanyId || undefined,
         categoryId: catIdToUse,
         itemName: productName.trim(),
         urduName: urduName.trim() || undefined,
         description: description.trim() || undefined,
-        brand: brand.trim() || 'Shehswar Agro',
+        brand: brand.trim() || defaultCompanyBrand,
         grade: grade.trim() || 'Standard',
         productType: productType.trim() || 'EC',
         mType: mType.trim() || 'Insecticides',

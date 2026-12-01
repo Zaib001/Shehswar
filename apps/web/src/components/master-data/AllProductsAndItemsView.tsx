@@ -93,7 +93,7 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
   defaultTab = 'ALL',
 }) => {
   const { showToast } = useToast();
-  const { activeCompany, isParentActive } = useCompany();
+  const { activeCompany, activeCompanyId, isParentActive } = useCompany();
 
   // Active Category Tab
   const [activeTab, setActiveTab] = useState<ProductTab>(defaultTab);
@@ -270,7 +270,10 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
   // Handle Open Create Product Modal
   const handleOpenCreateModal = (presetType?: 'FINISHED_PRODUCT' | 'RAW_MATERIAL' | 'PACKING_MATERIAL' | 'OTHER') => {
     let initialType: 'FINISHED_PRODUCT' | 'RAW_MATERIAL' | 'PACKING_MATERIAL' | 'OTHER' = 'FINISHED_PRODUCT';
-    if (presetType) {
+    if (!isParentActive) {
+      // Child companies deal only with Finished Products
+      initialType = 'FINISHED_PRODUCT';
+    } else if (presetType) {
       initialType = presetType;
     } else if (activeTab === 'RAW_MATERIAL') {
       initialType = 'RAW_MATERIAL';
@@ -369,6 +372,7 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
       }
 
       if (type === 'FINISHED_PRODUCT') {
+        const effectiveCompanyId = activeCompanyId || activeCompany?.id || undefined;
         const payload: any = {
           productName: productForm.name.trim(),
           urduName: productForm.urduName.trim() || undefined,
@@ -382,7 +386,8 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
           ppc: productForm.ppc ? Number(productForm.ppc) : 1,
           productType: productForm.packSize || undefined,
           status: productForm.status,
-          companyId: activeCompany?.id || undefined,
+          companyId: effectiveCompanyId,
+          ...(!editingItemId && !isParentActive && activeCompany?.name ? { brand: activeCompany.name } : {}),
         };
 
         if (editingItemId) {
@@ -962,7 +967,7 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
       title="All Products & Items Master"
       subtitle={
         !isParentActive
-          ? `Catalog of Finished Products received by ${activeCompany?.name || 'child company'} from Shehswar via Intercompany Transfers.`
+          ? `Finished Products catalog for ${activeCompany?.name || 'child company'} — add company products or manage items received via Intercompany Transfers.`
           : 'Central product master catalog — Identity, specifications, categories, pack sizes, and units of measure without pricing.'
       }
       actions={
@@ -970,25 +975,21 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
           <Button variant="outline" size="sm" onClick={handleExportCatalog} icon={<IconDownload size={15} />}>
             Export
           </Button>
-          {isParentActive && (
-            <Button variant="outline" size="sm" onClick={() => setIsImportOpen(true)}>
-              Import
-            </Button>
-          )}
+          <Button variant="outline" size="sm" onClick={() => setIsImportOpen(true)}>
+            Import
+          </Button>
           <Button variant="outline" size="sm" onClick={loadData} icon={<IconRefresh size={15} />}>
             Refresh
           </Button>
-          {isParentActive && (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => handleOpenCreateModal()}
-              icon={<IconPlus size={15} />}
-              style={{ backgroundColor: '#0284c7', borderColor: '#0284c7' }}
-            >
-              + Add Product / Item
-            </Button>
-          )}
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => handleOpenCreateModal()}
+            icon={<IconPlus size={15} />}
+            style={{ backgroundColor: '#0284c7', borderColor: '#0284c7' }}
+          >
+            {isParentActive ? '+ Add Product / Item' : '+ Add Product'}
+          </Button>
         </div>
       }
     >
@@ -1195,7 +1196,7 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
                   ? `No matching records found for "${searchQuery}". Try modifying your search or clearing filters.`
                   : 'No items registered in this category yet. Click below to add a new product or item.'
               }
-              actionLabel="+ Add Product / Item"
+              actionLabel={isParentActive ? '+ Add Product / Item' : '+ Add Product'}
               onAction={() => handleOpenCreateModal()}
             />
           </div>
@@ -1244,7 +1245,7 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
               <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
                 Product Type *
               </label>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: isParentActive ? 'repeat(4, 1fr)' : '1fr', gap: '8px' }}>
                 {(
                   [
                     { id: 'FINISHED_PRODUCT', label: 'Finished Product', icon: '🏷️' },
@@ -1252,7 +1253,9 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
                     { id: 'PACKING_MATERIAL', label: 'Packing Material', icon: '📦' },
                     { id: 'OTHER', label: 'Other Item', icon: '⚙️' },
                   ] as const
-                ).map((t) => {
+                )
+                  .filter((t) => isParentActive || editingItemId ? true : t.id === 'FINISHED_PRODUCT')
+                  .map((t) => {
                   const isSelected = productForm.itemType === t.id;
                   return (
                     <button
@@ -1665,11 +1668,17 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
                       type: typeof val === 'string' ? (val as any) : val?.target?.value || 'RAW_MATERIAL',
                     }))
                   }
-                  options={[
-                    { value: 'FINISHED_PRODUCT', label: 'Finished Product Category' },
-                    { value: 'RAW_MATERIAL', label: 'Raw Material Category' },
-                    { value: 'PACKING_MATERIAL', label: 'Packing Material Category' },
-                  ]}
+                  options={
+                    isParentActive
+                      ? [
+                          { value: 'FINISHED_PRODUCT', label: 'Finished Product Category' },
+                          { value: 'RAW_MATERIAL', label: 'Raw Material Category' },
+                          { value: 'PACKING_MATERIAL', label: 'Packing Material Category' },
+                        ]
+                      : [
+                          { value: 'FINISHED_PRODUCT', label: 'Finished Product Category' },
+                        ]
+                  }
                 />
               </div>
             </div>

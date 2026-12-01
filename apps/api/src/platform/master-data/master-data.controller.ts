@@ -1155,10 +1155,14 @@ export class MasterDataController {
     @CurrentUser() user: AuthUser,
     @CurrentContext() ctx: SecurityContext,
   ) {
+    const rawCompanyId = dto.companyId || ctx?.companyId || user?.companyId;
+    const companyId = rawCompanyId && rawCompanyId !== 'ALL' && rawCompanyId !== 'all'
+      ? rawCompanyId
+      : user?.companyId;
     const finalDto = {
       ...dto,
       organizationId: dto.organizationId || ctx?.organizationId || user?.organizationId,
-      companyId: dto.companyId || ctx?.companyId || user?.companyId,
+      companyId,
     };
     return this.masterDataService.createFinishedProduct(finalDto, { id: user?.id || 'system', email: user?.email });
   }
@@ -1178,8 +1182,16 @@ export class MasterDataController {
   }
 
   @Delete('finished-products/purge/all')
-  async purgeAllFinishedProducts(@Query('companyId') companyId?: string) {
-    return this.masterDataService.deleteAllFinishedProducts(companyId);
+  async purgeAllFinishedProducts(
+    @CurrentContext() ctx: SecurityContext,
+    @CurrentUser() user: AuthUser,
+    @Query('companyId') companyId?: string,
+  ) {
+    const effectiveCompany =
+      companyId && companyId !== 'ALL' && companyId !== 'all'
+        ? companyId
+        : (ctx?.companyId || user?.companyId);
+    return this.masterDataService.deleteAllFinishedProducts(effectiveCompany);
   }
 
   @Delete('finished-products/:id')

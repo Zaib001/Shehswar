@@ -14,6 +14,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { ApiClient } from '../../lib/api-client';
 import { useToast } from '../../context/toast-context';
+import { useCompany } from '../../context/company-context';
 import {
   Modal,
   Button,
@@ -44,6 +45,9 @@ export const UnifiedAddItemModal: React.FC<UnifiedAddItemModalProps> = ({
   defaultCategoryId,
 }) => {
   const { showToast } = useToast();
+  const { activeCompany, activeCompanyId, isParentActive } = useCompany();
+  const effectiveCompanyId = activeCompanyId || activeCompany?.id;
+  const defaultBrand = !isParentActive && activeCompany?.name ? activeCompany.name : 'Shehswar Agro';
 
   // Categories & Routing State
   const [categories, setCategories] = useState<any[]>([]);
@@ -142,7 +146,8 @@ export const UnifiedAddItemModal: React.FC<UnifiedAddItemModalProps> = ({
     ApiClient.get<any>(`/api/v1/master-data/category-router/${selectedCategoryId}`)
       .then((res) => {
         setRouteInfo(res.data);
-        return ApiClient.get<any>(`/api/v1/master-data/next-code?entityType=${res.data.targetEntity}`);
+        const companyAmp = effectiveCompanyId ? `&companyId=${encodeURIComponent(effectiveCompanyId)}` : '';
+        return ApiClient.get<any>(`/api/v1/master-data/next-code?entityType=${res.data.targetEntity}${companyAmp}`);
       })
       .then((codeRes) => {
         setPreviewCode(codeRes.data?.nextCode || `${routeInfo?.codePrefix || 'ITEM'}-XXXXXX`);
@@ -150,7 +155,7 @@ export const UnifiedAddItemModal: React.FC<UnifiedAddItemModalProps> = ({
       .catch((err) => {
         console.error('Routing resolution failed:', err);
       });
-  }, [selectedCategoryId]);
+  }, [selectedCategoryId, effectiveCompanyId]);
 
   // 3. Real-time Duplicate Check
   useEffect(() => {
@@ -160,8 +165,9 @@ export const UnifiedAddItemModal: React.FC<UnifiedAddItemModalProps> = ({
     }
 
     const timer = setTimeout(() => {
+      const companyAmp = effectiveCompanyId ? `&companyId=${encodeURIComponent(effectiveCompanyId)}` : '';
       ApiClient.get<any>(
-        `/api/v1/master-data/check-duplicate-item?name=${encodeURIComponent(itemName.trim())}&entityType=${routeInfo.targetEntity}`
+        `/api/v1/master-data/check-duplicate-item?name=${encodeURIComponent(itemName.trim())}&entityType=${routeInfo.targetEntity}${companyAmp}`
       )
         .then((res) => {
           if (res.data?.hasDuplicate) {
@@ -174,7 +180,7 @@ export const UnifiedAddItemModal: React.FC<UnifiedAddItemModalProps> = ({
     }, 400);
 
     return () => clearTimeout(timer);
-  }, [itemName, routeInfo?.targetEntity]);
+  }, [itemName, routeInfo?.targetEntity, effectiveCompanyId]);
 
   // 4. Handle Submit
   const handleSave = async (e: React.FormEvent) => {
@@ -191,11 +197,12 @@ export const UnifiedAddItemModal: React.FC<UnifiedAddItemModalProps> = ({
     setIsSaving(true);
     try {
       const payload: any = {
+        companyId: effectiveCompanyId || undefined,
         categoryId: selectedCategoryId,
         itemName: itemName.trim(),
         urduName: urduName.trim() || undefined,
         description: description.trim() || undefined,
-        brand,
+        brand: brand === 'Shehswar Agro' ? defaultBrand : brand,
         grade,
       };
 

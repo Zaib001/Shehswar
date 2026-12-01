@@ -162,8 +162,36 @@ export class UnifiedItemsService {
       throw new BadRequestException('Item Name is required');
     }
 
-    const companyId = user.companyId;
-    const organizationId = user.organizationId;
+    let companyId = user.companyId;
+    if (!companyId || companyId === 'ALL' || companyId === 'all') {
+      companyId = '';
+    }
+    let organizationId = user.organizationId;
+    let resolvedCompany: { id: string; organizationId: string; name: string; isParent: boolean } | null = null;
+    if (companyId) {
+      resolvedCompany = await this.prisma.company.findUnique({
+        where: { id: companyId },
+        select: { id: true, organizationId: true, name: true, isParent: true },
+      });
+      if (resolvedCompany) {
+        organizationId = organizationId || resolvedCompany.organizationId;
+      }
+    }
+    if (!companyId || !organizationId) {
+      const fallbackCompany = await this.prisma.company.findFirst({
+        where: organizationId ? { organizationId } : undefined,
+        orderBy: [{ isParent: 'desc' }, { createdAt: 'asc' }],
+        select: { id: true, organizationId: true, name: true, isParent: true },
+      });
+      if (fallbackCompany) {
+        resolvedCompany = resolvedCompany || fallbackCompany;
+        companyId = companyId || fallbackCompany.id;
+        organizationId = organizationId || fallbackCompany.organizationId;
+      }
+    }
+    const defaultBrand = resolvedCompany && !resolvedCompany.isParent
+      ? resolvedCompany.name
+      : 'Shehswar Agro';
 
     // 1. Resolve Category Routing
     const routeInfo = await this.router.resolveCategory(dto.categoryId);
@@ -239,7 +267,7 @@ export class UnifiedItemsService {
           productCode: generatedCode,
           productName: dto.itemName.trim(),
           urduName: dto.urduName?.trim() || null,
-          brand: dto.brand?.trim() || 'Shehswar Agro',
+          brand: dto.brand?.trim() || defaultBrand,
           grade: dto.grade?.trim() || 'Standard',
           productType: dto.productType?.trim() || 'Insecticide',
           mType: dto.mType?.trim() || 'Insecticides',
