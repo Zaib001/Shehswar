@@ -2982,9 +2982,20 @@ export class MasterDataService {
       }));
 
       const custom = (p.customFields && typeof p.customFields === 'object') ? (p.customFields as any) : {};
+      const hasTransferMetadata = Boolean(
+        custom.sourceCompanyName ||
+        custom.lastTransferredAt ||
+        custom.transferredAt ||
+        custom.intercompanyTransferRate ||
+        custom.lastTransferRate
+      );
       const intercompanyRate = custom.lastTransferRate || custom.intercompanyTransferRate || (canViewCost ? p.standardCost : null);
-      const sourceCompanyName = custom.sourceCompanyName || (isParent ? null : 'Shehswar Group (Parent)');
-      const lastReceivedDate = custom.lastTransferredAt || custom.transferredAt || (isParent ? null : p.createdAt);
+      const sourceCompanyName = isParent
+        ? null
+        : (custom.sourceCompanyName || (hasTransferMetadata ? 'Shehswar Group (Parent)' : null));
+      const lastReceivedDate = isParent
+        ? null
+        : (custom.lastTransferredAt || custom.transferredAt || (hasTransferMetadata ? p.createdAt : null));
 
       return {
         ...p,
@@ -3027,9 +3038,20 @@ export class MasterDataService {
 
     const isParent = Boolean(product.company?.isParent);
     const custom = (product.customFields && typeof product.customFields === 'object') ? (product.customFields as any) : {};
+    const hasTransferMetadata = Boolean(
+      custom.sourceCompanyName ||
+      custom.lastTransferredAt ||
+      custom.transferredAt ||
+      custom.intercompanyTransferRate ||
+      custom.lastTransferRate
+    );
     const intercompanyRate = custom.lastTransferRate || custom.intercompanyTransferRate || (canViewCost ? product.standardCost : null);
-    const sourceCompanyName = custom.sourceCompanyName || (isParent ? null : 'Shehswar Group (Parent)');
-    const lastReceivedDate = custom.lastTransferredAt || custom.transferredAt || (isParent ? null : product.createdAt);
+    const sourceCompanyName = isParent
+      ? null
+      : (custom.sourceCompanyName || (hasTransferMetadata ? 'Shehswar Group (Parent)' : null));
+    const lastReceivedDate = isParent
+      ? null
+      : (custom.lastTransferredAt || custom.transferredAt || (hasTransferMetadata ? product.createdAt : null));
 
     const availableStock = (product.warehouseStocks || []).reduce(
       (sum, ws) => sum + Number(ws.quantityOnHand || 0),
@@ -3059,50 +3081,97 @@ export class MasterDataService {
   }
 
   async createFinishedProduct(dto: any, actor: { id: string; email?: string }) {
+    let companyId = dto.companyId && dto.companyId !== 'ALL' && dto.companyId !== 'all' ? dto.companyId : undefined;
+    let organizationId = dto.organizationId;
+    let targetCompany: { id: string; organizationId: string; name: string; isParent: boolean } | null = null;
+
+    if (companyId) {
+      targetCompany = await this.prisma.company.findUnique({
+        where: { id: companyId },
+        select: { id: true, organizationId: true, name: true, isParent: true },
+      });
+      if (targetCompany) {
+        organizationId = organizationId || targetCompany.organizationId;
+      }
+    }
+    if (!companyId || !organizationId) {
+      const fallbackCompany = await this.prisma.company.findFirst({
+        where: organizationId ? { organizationId } : undefined,
+        orderBy: [{ isParent: 'desc' }, { createdAt: 'asc' }],
+        select: { id: true, organizationId: true, name: true, isParent: true },
+      });
+      if (fallbackCompany) {
+        targetCompany = targetCompany || fallbackCompany;
+        companyId = companyId || fallbackCompany.id;
+        organizationId = organizationId || fallbackCompany.organizationId;
+      }
+    }
+
     let productCode = (dto.productCode || '').trim().toUpperCase();
     if (!productCode || productCode === 'AUTO') {
       productCode = await this.codeGen.generateCode({
-        companyId: dto.companyId,
-        organizationId: dto.organizationId,
+        companyId,
+        organizationId,
         entityType: 'FINISHED_PRODUCT',
       });
     }
 
+    const sanitizeUuid = (val: any): string | undefined =>
+      val && String(val).trim() ? String(val).trim() : undefined;
+
     // Dynamic PackSize resolution
-    let packSizeId = dto.packSizeId;
-    const qty = dto.packingQuantity !== undefined ? Number(dto.packingQuantity) : (dto.packSizeQuantity !== undefined ? Number(dto.packSizeQuantity) : undefined);
+    let packSizeId = sanitizeUuid(dto.packSizeId);
+    const qty = dto.packingQuantity !== undefined && dto.packingQuantity !== null && dto.packingQuantity !== ''
+      ? Number(dto.packingQuantity)
+      : (dto.packSizeQuantity !== undefined && dto.packSizeQuantity !== null && dto.packSizeQuantity !== ''
+        ? Number(dto.packSizeQuantity)
+        : undefined);
     const unit = dto.packingUnit || dto.packSizeUnit;
 
     if (!packSizeId && qty !== undefined && unit) {
       const ps = await this.createPackSize({
-        organizationId: dto.organizationId,
-        companyId: dto.companyId,
+        organizationId,
+        companyId,
         quantity: qty,
         unit,
       }, actor);
       packSizeId = ps.id;
     }
 
+    const defaultBrand = targetCompany && !targetCompany.isParent
+      ? targetCompany.name
+      : 'Shehswar Agro';
+
+    const customFields: Record<string, any> = {
+      ...(dto.customFields && typeof dto.customFields === 'object' ? dto.customFields : {}),
+    };
+    if (dto.description) {
+      customFields.description = String(dto.description).trim();
+    }
+    if (dto.packagingContainer !== undefined && dto.packagingContainer !== null && dto.packagingContainer !== '') {
+      customFields.packagingContainer = Number(dto.packagingContainer);
+    }
+
     const created = await this.prisma.finishedProduct.create({
       data: {
         id: uuidv7(),
-        organizationId: dto.organizationId,
-        companyId: dto.companyId,
-        categoryId: dto.categoryId,
+        organizationId,
+        companyId,
+        categoryId: sanitizeUuid(dto.categoryId),
         packSizeId,
-        baseUomId: dto.baseUomId,
-        salesUomId: dto.salesUomId,
+        baseUomId: sanitizeUuid(dto.baseUomId),
+        salesUomId: sanitizeUuid(dto.salesUomId),
         productCode,
         sku: dto.sku,
         productName: dto.productName,
         urduName: dto.urduName,
-        brand: dto.brand || 'Shehswar Agro',
+        brand: dto.brand ? String(dto.brand).trim() : defaultBrand,
         grade: dto.grade || 'Standard',
         productType: dto.productType || 'EC',
         mType: dto.mType || 'Insecticides',
         fertilizerType: dto.fertilizerType,
         productForm: dto.productForm,
-        packagingMaterialId: dto.packagingMaterialId,
+        packagingMaterialId: sanitizeUuid(dto.packagingMaterialId),
         packingQuantity: qty,
         packingUnit: unit,
         ppc: dto.ppc ? Number(dto.ppc) : 1,
@@ -3118,6 +3187,7 @@ export class MasterDataService {
         hsCode: dto.hsCode,
         status: dto.status || 'ACTIVE',
         approvalStatus: 'APPROVED',
+        ...(Object.keys(customFields).length > 0 ? { customFields } : {}),
       },
       include: {
         category: true,
@@ -3128,8 +3198,8 @@ export class MasterDataService {
     });
 
     await this.auditService.record({
-      organizationId: dto.organizationId,
-      companyId: dto.companyId,
+      organizationId,
+      companyId,
       actorId: actor.id,
       actorEmail: actor.email,
       resource: 'FINISHED_PRODUCT',

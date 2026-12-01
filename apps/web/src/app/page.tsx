@@ -171,6 +171,47 @@ function isRoutePermittedForUser(route: string, user: any): { permitted: boolean
       };
     case 'notifications':
       return { permitted: true };
+    case 'all-products':
+    case 'finished-products':
+      return {
+        permitted:
+          permissions.includes('finished_product:view') ||
+          permissions.includes('finished_product:create') ||
+          permissions.includes('finished_product:edit') ||
+          permissions.includes('company:view') ||
+          permissions.includes('organization:view'),
+        requiredPermission: 'finished_product:view',
+      };
+    case 'product-categories':
+      return {
+        permitted:
+          permissions.includes('product_category:view') ||
+          permissions.includes('finished_product:view') ||
+          permissions.includes('finished_product:create') ||
+          permissions.includes('company:view') ||
+          permissions.includes('organization:view'),
+        requiredPermission: 'product_category:view',
+      };
+    case 'pack-sizes':
+      return {
+        permitted:
+          permissions.includes('pack_size:view') ||
+          permissions.includes('finished_product:view') ||
+          permissions.includes('finished_product:create') ||
+          permissions.includes('company:view') ||
+          permissions.includes('organization:view'),
+        requiredPermission: 'pack_size:view',
+      };
+    case 'uoms':
+      return {
+        permitted:
+          permissions.includes('uom:view') ||
+          permissions.includes('finished_product:view') ||
+          permissions.includes('finished_product:create') ||
+          permissions.includes('company:view') ||
+          permissions.includes('organization:view'),
+        requiredPermission: 'uom:view',
+      };
     case 'organizations':
     case 'companies':
     case 'plants':
@@ -178,13 +219,9 @@ function isRoutePermittedForUser(route: string, user: any): { permitted: boolean
     case 'departments':
     case 'warehouses':
     case 'employees':
-    case 'uoms':
     case 'material-categories':
     case 'raw-materials':
     case 'packing-materials':
-    case 'product-categories':
-    case 'pack-sizes':
-    case 'finished-products':
     case 'formula-boms':
     case 'qc-specifications':
     case 'production-lines':
@@ -588,10 +625,10 @@ export default function ShowroomPage() {
           {currentRoute === 'notifications' && <NotificationCenterView />}
 
           {/* Phase 4.5 — Products & Items Master (Unified Workspace) */}
-          {currentRoute === 'all-products' && <AllProductsAndItemsView defaultTab="ALL" />}
-          {currentRoute === 'finished-products' && <AllProductsAndItemsView defaultTab="FINISHED_PRODUCT" />}
-          {currentRoute === 'raw-materials' && <AllProductsAndItemsView defaultTab="RAW_MATERIAL" />}
-          {currentRoute === 'packing-materials' && <AllProductsAndItemsView defaultTab="PACKING_MATERIAL" />}
+          {currentRoute === 'all-products' && <AllProductsAndItemsView key={activeCompanyId} defaultTab="ALL" />}
+          {currentRoute === 'finished-products' && <AllProductsAndItemsView key={activeCompanyId} defaultTab="FINISHED_PRODUCT" />}
+          {currentRoute === 'raw-materials' && <AllProductsAndItemsView key={activeCompanyId} defaultTab="RAW_MATERIAL" />}
+          {currentRoute === 'packing-materials' && <AllProductsAndItemsView key={activeCompanyId} defaultTab="PACKING_MATERIAL" />}
 
           {/* Phase 4.5 — Category & Attribute Masters */}
           {currentRoute === 'uoms' && <UomView />}

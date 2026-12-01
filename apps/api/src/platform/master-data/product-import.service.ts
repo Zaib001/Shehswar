@@ -156,16 +156,36 @@ export class ProductImportService {
       throw new BadRequestException('No records provided for import');
     }
 
-    let companyId = user.companyId || '';
+    let companyId = user.companyId && user.companyId !== 'ALL' && user.companyId !== 'all' ? user.companyId : '';
     let organizationId = user.organizationId || '';
+    let targetCompany: { id: string; organizationId: string; name: string; isParent: boolean } | null = null;
+
+    if (companyId) {
+      targetCompany = await this.prisma.company.findUnique({
+        where: { id: companyId },
+        select: { id: true, organizationId: true, name: true, isParent: true },
+      });
+      if (targetCompany) {
+        organizationId = organizationId || targetCompany.organizationId;
+      }
+    }
 
     if (!companyId || !organizationId) {
-      const defaultCompany = await this.prisma.company.findFirst({ select: { id: true, organizationId: true } });
+      const defaultCompany = await this.prisma.company.findFirst({
+        where: organizationId ? { organizationId } : undefined,
+        orderBy: [{ isParent: 'desc' }, { createdAt: 'asc' }],
+        select: { id: true, organizationId: true, name: true, isParent: true },
+      });
       if (defaultCompany) {
+        targetCompany = targetCompany || defaultCompany;
         companyId = companyId || defaultCompany.id;
         organizationId = organizationId || defaultCompany.organizationId;
       }
     }
+
+    const defaultBrand = targetCompany && !targetCompany.isParent
+      ? targetCompany.name
+      : 'Shehswar Agro';
 
     // Resolve default category if not provided
     let categoryId = targetCategoryId;
@@ -272,7 +292,7 @@ export class ProductImportService {
           urduName: rec.urduName || null,
           productType: rec.productType || 'Insecticide',
           mType: rec.mType || 'Insecticides',
-          brand: rec.brand || 'Shehswar Agro',
+          brand: rec.brand || defaultBrand,
           grade: rec.grade || 'Standard',
           packingQuantity: packQty,
           packingUnit: packUnit,

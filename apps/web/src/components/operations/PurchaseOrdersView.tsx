@@ -547,7 +547,7 @@ interface PurchaseOrdersViewProps {
 
 export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConvertToPurchase: _onConvertToPurchase }) => {
   const { showToast } = useToast();
-  const { activeCompanyId } = useCompany();
+  const { activeCompanyId, isParentActive } = useCompany();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [orders, setOrders] = useState<PurchaseOrderRecord[]>([]);
@@ -631,7 +631,9 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
   const [isQuickMaterialModalOpen, setIsQuickMaterialModalOpen] = useState<boolean>(false);
   const [targetItemIndexForMat, setTargetItemIndexForMat] = useState<number>(-1);
   const [newMatName, setNewMatName] = useState<string>('');
-  const [newMatType, setNewMatType] = useState<'RAW_MATERIAL' | 'PACKING_MATERIAL' | 'OTHER'>('RAW_MATERIAL');
+  const [newMatType, setNewMatType] = useState<'RAW_MATERIAL' | 'PACKING_MATERIAL' | 'OTHER' | 'FINISHED_PRODUCT'>(
+    isParentActive ? 'RAW_MATERIAL' : 'FINISHED_PRODUCT'
+  );
   const [newMatUnit, setNewMatUnit] = useState<string>('KG');
   const [newMatPacking, setNewMatPacking] = useState<string>('Bulk');
   const [newMatRate, setNewMatRate] = useState<number>(0);
@@ -724,17 +726,21 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
         unit: newMatUnit,
         packing: newMatPacking,
         purchaseRate: Number(newMatRate) || 0,
+        companyId: activeCompanyId && activeCompanyId !== 'ALL' ? activeCompanyId : undefined,
       });
       const created = res.data?.data || res.data;
       if (created && created.id) {
-        if (newMatType === 'PACKING_MATERIAL') {
+        const createdDisplayName = created.productName || created.materialName || newMatName.trim();
+        if (newMatType === 'FINISHED_PRODUCT') {
+          setFinishedProducts((prev) => [normalizeFinishedProduct(created), ...prev]);
+        } else if (newMatType === 'PACKING_MATERIAL') {
           setPackingMaterials((prev) => [created, ...prev]);
         } else if (newMatType === 'OTHER') {
           setOtherProducts((prev) => [
             {
               id: created.id,
               code: created.materialCode || '',
-              name: created.materialName || '',
+              name: createdDisplayName,
               packSize: created.specifications || newMatPacking || `1 ${newMatUnit}`,
               unit: newMatUnit,
               materialType: 'OTHER',
@@ -756,7 +762,7 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
               quantity: qty,
               materialId: created.id,
               materialType: newMatType,
-              itemName: created.materialName,
+              itemName: createdDisplayName,
               unit: newMatUnit,
               packing: newMatPacking,
               unitRate: rate,
@@ -770,7 +776,7 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
             {
               materialId: created.id,
               materialType: newMatType,
-              itemName: created.materialName,
+              itemName: createdDisplayName,
               unit: newMatUnit,
               packing: newMatPacking,
               quantity: 1,
@@ -782,7 +788,7 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
 
         showToast({
           title: 'Product Saved to Master',
-          message: `"${created.materialName}" successfully registered in Master Data & added to PO!`,
+          message: `"${createdDisplayName}" successfully registered in Master Data & added to PO!`,
           type: 'success',
         });
         setIsQuickMaterialModalOpen(false);
@@ -2137,8 +2143,10 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
                   value={newMatType}
                   onChange={(e) => setNewMatType(e.target.value as any)}
                   options={[
+                    { label: 'Finished Product', value: 'FINISHED_PRODUCT' },
                     { label: 'Raw Material', value: 'RAW_MATERIAL' },
                     { label: 'Packaging Material', value: 'PACKING_MATERIAL' },
+                    { label: 'Other Product', value: 'OTHER' },
                   ]}
                 />
               </div>
@@ -3253,6 +3261,7 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
                   onClick={() => {
                     setTargetItemIndexForMat(-1);
                     setNewMatName('');
+                    setNewMatType(isParentActive ? 'RAW_MATERIAL' : 'FINISHED_PRODUCT');
                     setNewMatRate(0);
                     setIsQuickMaterialModalOpen(true);
                   }}
@@ -3369,11 +3378,15 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
                               setTargetItemIndexForMat(idx);
                               setNewMatName(item.itemName || '');
                               setNewMatType(
-                                item.materialType === 'PACKING_MATERIAL'
+                                item.materialType === 'FINISHED_PRODUCT'
+                                  ? 'FINISHED_PRODUCT'
+                                  : item.materialType === 'PACKING_MATERIAL'
                                   ? 'PACKING_MATERIAL'
                                   : item.materialType === 'OTHER'
                                     ? 'OTHER'
-                                    : 'RAW_MATERIAL'
+                                    : isParentActive
+                                      ? 'RAW_MATERIAL'
+                                      : 'FINISHED_PRODUCT'
                               );
                               setNewMatRate(item.unitRate || 0);
                               setNewMatUnit(item.unit || (item.materialType === 'PACKING_MATERIAL' ? 'PCS' : 'KG'));

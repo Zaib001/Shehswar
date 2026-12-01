@@ -63,16 +63,48 @@ function isRoutePermitted(routeId: string, user: any): boolean {
     case 'departments':
     case 'warehouses':
     case 'employees':
-    case 'all-products':
-    case 'uoms':
     case 'material-categories':
     case 'raw-materials':
     case 'packing-materials':
-    case 'product-categories':
-    case 'pack-sizes':
-    case 'finished-products':
     case 'intercompany-pricing':
       return permissions.includes('company:view') || permissions.includes('organization:view') || user.isSuperAdmin;
+    case 'all-products':
+    case 'finished-products':
+      return (
+        permissions.includes('finished_product:view') ||
+        permissions.includes('finished_product:create') ||
+        permissions.includes('finished_product:edit') ||
+        permissions.includes('company:view') ||
+        permissions.includes('organization:view') ||
+        user.isSuperAdmin
+      );
+    case 'product-categories':
+      return (
+        permissions.includes('product_category:view') ||
+        permissions.includes('finished_product:view') ||
+        permissions.includes('finished_product:create') ||
+        permissions.includes('company:view') ||
+        permissions.includes('organization:view') ||
+        user.isSuperAdmin
+      );
+    case 'pack-sizes':
+      return (
+        permissions.includes('pack_size:view') ||
+        permissions.includes('finished_product:view') ||
+        permissions.includes('finished_product:create') ||
+        permissions.includes('company:view') ||
+        permissions.includes('organization:view') ||
+        user.isSuperAdmin
+      );
+    case 'uoms':
+      return (
+        permissions.includes('uom:view') ||
+        permissions.includes('finished_product:view') ||
+        permissions.includes('finished_product:create') ||
+        permissions.includes('company:view') ||
+        permissions.includes('organization:view') ||
+        user.isSuperAdmin
+      );
     case 'users':
     case 'roles':
     case 'permissions':

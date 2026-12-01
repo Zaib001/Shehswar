@@ -12,6 +12,7 @@
 import React, { useState } from 'react';
 import { ApiClient } from '../../lib/api-client';
 import { useToast } from '../../context/toast-context';
+import { useCompany } from '../../context/company-context';
 import { Modal, Button } from '../ui';
 import { IconDownload, IconCheck } from '../icons';
 
@@ -27,6 +28,8 @@ export const ProductImportModal: React.FC<ProductImportModalProps> = ({
   onImportComplete,
 }) => {
   const { showToast } = useToast();
+  const { activeCompany, activeCompanyId } = useCompany();
+  const effectiveCompanyId = activeCompanyId || activeCompany?.id;
   const [step, setStep] = useState<'upload' | 'preview' | 'completed'>('upload');
   const [uploadMode, setUploadMode] = useState<'file' | 'paste'>('file');
   const [fileContent, setFileContent] = useState('');
@@ -94,6 +97,7 @@ export const ProductImportModal: React.FC<ProductImportModalProps> = ({
       const res = await ApiClient.post<any>('/api/v1/master-data/products/import-preview', {
         content: contentToSend.trim(),
         fileName: nameToSend || 'products-import.csv',
+        companyId: effectiveCompanyId || undefined,
       });
       setPreviewData(res.data);
       setRecords(res.data?.records || []);
@@ -125,6 +129,7 @@ export const ProductImportModal: React.FC<ProductImportModalProps> = ({
       const res = await ApiClient.post<any>('/api/v1/master-data/products/import-confirm', {
         records,
         categoryId: '',
+        companyId: effectiveCompanyId || undefined,
       });
       showToast({
         title: 'Import Success',

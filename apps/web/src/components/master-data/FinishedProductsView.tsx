@@ -233,7 +233,9 @@ export const FinishedProductsView: React.FC = () => {
       return;
     }
     try {
-      await ApiClient.delete('/api/v1/master-data/finished-products/purge/all');
+      const effectiveCompId = activeCompanyId || activeCompany?.id;
+      const companyParam = effectiveCompId ? `?companyId=${encodeURIComponent(effectiveCompId)}` : '';
+      await ApiClient.delete(`/api/v1/master-data/finished-products/purge/all${companyParam}`);
       showToast({
         title: 'All Products Deleted',
         message: 'All finished products have been permanently deleted from the catalog.',
@@ -669,12 +671,42 @@ export const FinishedProductsView: React.FC = () => {
     },
     {
       key: 'costingStatus',
-      label: isParentActive ? 'Manufacturing Cost' : 'Transfer Rate',
+      label: isParentActive ? 'Manufacturing Cost' : 'Source / Rate',
       render: (row: FinishedProductItem) => {
         if (!isParentActive) {
+          const isTransferred = Boolean(
+            row.customFields?.sourceCompanyName ||
+            row.customFields?.lastTransferredAt ||
+            row.customFields?.transferredAt ||
+            row.customFields?.intercompanyTransferRate ||
+            row.customFields?.lastTransferRate
+          );
           const rate = Number(row.standardCost || row.customFields?.lastTransferRate || row.customFields?.intercompanyTransferRate || 0);
           const srcName = row.customFields?.sourceCompanyName || 'Shehswar Group';
           const lastDate = row.customFields?.lastTransferredAt || row.customFields?.transferredAt || row.createdAt;
+          if (!isTransferred && rate <= 0) {
+            return (
+              <div>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    padding: '3px 8px',
+                    borderRadius: '6px',
+                    backgroundColor: '#F0F9FF',
+                    color: '#0369A1',
+                    border: '1px solid #BAE6FD',
+                    fontWeight: 700,
+                    fontSize: '0.72rem',
+                  }}
+                >
+                  COMPANY CATALOG
+                </span>
+                <div style={{ fontSize: '0.68rem', color: '#64748B', marginTop: '2px' }}>
+                  Added directly
+                </div>
+              </div>
+            );
+          }
           return (
             <div>
               <span
@@ -693,7 +725,9 @@ export const FinishedProductsView: React.FC = () => {
                 PKR {rate.toLocaleString()} / Pack
               </span>
               <div style={{ fontSize: '0.68rem', color: '#64748B', marginTop: '2px' }}>
-                From {srcName} {lastDate ? `• ${new Date(lastDate).toLocaleDateString()}` : ''}
+                {isTransferred
+                  ? `From ${srcName}${lastDate ? ` • ${new Date(lastDate).toLocaleDateString()}` : ''}`
+                  : 'Company Catalog Cost'}
               </div>
             </div>
           );
@@ -801,33 +835,31 @@ export const FinishedProductsView: React.FC = () => {
             View
           </Button>
           {isParentActive && (
-            <>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => handleNavigateToCosting(row.id)}
-                style={{ fontSize: '0.75rem', height: '28px' }}
-              >
-                Cost Engine
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setProductToDelete(row)}
-                style={{
-                  color: '#DC2626',
-                  backgroundColor: '#FEF2F2',
-                  borderColor: '#FEE2E2',
-                  fontSize: '0.75rem',
-                  height: '28px',
-                  padding: '0 8px',
-                }}
-                title="Delete Finished Product"
-              >
-                Delete
-              </Button>
-            </>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => handleNavigateToCosting(row.id)}
+              style={{ fontSize: '0.75rem', height: '28px' }}
+            >
+              Cost Engine
+            </Button>
           )}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setProductToDelete(row)}
+            style={{
+              color: '#DC2626',
+              backgroundColor: '#FEF2F2',
+              borderColor: '#FEE2E2',
+              fontSize: '0.75rem',
+              height: '28px',
+              padding: '0 8px',
+            }}
+            title="Delete Finished Product"
+          >
+            Delete
+          </Button>
         </div>
       ),
     },
@@ -838,7 +870,7 @@ export const FinishedProductsView: React.FC = () => {
       title={!isParentActive ? `${activeCompany?.name || 'Child Entity'} — Finished Products` : "Product & Item Master"}
       subtitle={
         !isParentActive
-          ? "Finished Products received from Shehswar via Intercompany Transfers & Sales. Stock is segregated per warehouse."
+          ? "Finished Products managed by this company (direct catalog entries and items received via Intercompany Transfers). Stock is segregated per warehouse."
           : "Commercial finished formulations, packaging configurations, PPC, and sales base prices. Cost calculation is segregated into Product Costing."
       }
       breadcrumbs={[
@@ -847,16 +879,14 @@ export const FinishedProductsView: React.FC = () => {
       ]}
       actions={
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-          {isParentActive && (
-            <Button
-              variant="outline"
-              size="sm"
-              startIcon={<IconDownload size={14} />}
-              onClick={() => setIsImportOpen(true)}
-            >
-              Import Products
-            </Button>
-          )}
+          <Button
+            variant="outline"
+            size="sm"
+            startIcon={<IconDownload size={14} />}
+            onClick={() => setIsImportOpen(true)}
+          >
+            Import Products
+          </Button>
           {isParentActive && (
             <Button
               variant="outline"
@@ -877,34 +907,15 @@ export const FinishedProductsView: React.FC = () => {
           >
             Refresh
           </Button>
-          {isParentActive ? (
-            <Button
-              variant="primary"
-              size="sm"
-              startIcon={<IconPlus size={14} />}
-              onClick={() => setIsAddItemOpen(true)}
-              style={{ backgroundColor: '#10B981', borderColor: '#10B981', color: '#fff' }}
-            >
-              + Add Product
-            </Button>
-          ) : (
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '4px 10px',
-                borderRadius: '6px',
-                backgroundColor: '#EEF2FF',
-                color: '#4F46E5',
-                fontSize: '12px',
-                fontWeight: 600,
-                border: '1px solid #C7D2FE',
-              }}
-            >
-              Received via Intercompany Transfers
-            </span>
-          )}
+          <Button
+            variant="primary"
+            size="sm"
+            startIcon={<IconPlus size={14} />}
+            onClick={() => setIsAddItemOpen(true)}
+            style={{ backgroundColor: '#10B981', borderColor: '#10B981', color: '#fff' }}
+          >
+            + Add Product
+          </Button>
         </div>
       }
     >
@@ -1104,18 +1115,20 @@ export const FinishedProductsView: React.FC = () => {
                 >
                   <IconEdit size={14} /> Edit Product
                 </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    const pid = viewingProduct.id;
-                    setViewingProduct(null);
-                    handleNavigateToCosting(pid);
-                  }}
-                  style={{ backgroundColor: '#EEF2FF', color: '#4F46E5', borderColor: '#C7D2FE' }}
-                >
-                  Open in Product Costing Engine →
-                </Button>
+                {isParentActive && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      const pid = viewingProduct.id;
+                      setViewingProduct(null);
+                      handleNavigateToCosting(pid);
+                    }}
+                    style={{ backgroundColor: '#EEF2FF', color: '#4F46E5', borderColor: '#C7D2FE' }}
+                  >
+                    Open in Product Costing Engine →
+                  </Button>
+                )}
                 <Button variant="outline" size="sm" onClick={() => setViewingProduct(null)}>
                   Close
                 </Button>
@@ -1281,42 +1294,57 @@ export const FinishedProductsView: React.FC = () => {
             </div>
 
             {!isParentActive ? (
-              <div style={{ padding: '16px', background: '#FFFFFF', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                  <h4 style={{ margin: 0, fontSize: '13px', fontWeight: 800, color: '#0F172A', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                    Intercompany Receipt & Sourcing
-                  </h4>
-                  <span style={{ fontSize: '11px', color: '#059669', fontWeight: 600 }}>
-                    Received from Shehswar
-                  </span>
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
-                  <div style={{ padding: '10px 14px', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
-                    <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>SOURCE ENTITY</div>
-                    <div style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A', marginTop: '4px' }}>
-                      {viewingProduct.customFields?.sourceCompanyName || 'Shehswar Group (Parent)'}
+              (() => {
+                const isTransferred = Boolean(
+                  viewingProduct.customFields?.sourceCompanyName ||
+                  viewingProduct.customFields?.lastTransferredAt ||
+                  viewingProduct.customFields?.transferredAt ||
+                  viewingProduct.customFields?.intercompanyTransferRate ||
+                  viewingProduct.customFields?.lastTransferRate
+                );
+                return (
+                  <div style={{ padding: '16px', background: '#FFFFFF', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                      <h4 style={{ margin: 0, fontSize: '13px', fontWeight: 800, color: '#0F172A', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        {isTransferred ? 'Intercompany Receipt & Sourcing' : 'Company Product Origin'}
+                      </h4>
+                      <span style={{ fontSize: '11px', color: isTransferred ? '#059669' : '#0369A1', fontWeight: 600 }}>
+                        {isTransferred ? 'Received from Shehswar' : `Direct Entry • ${activeCompany?.name || 'Company'}`}
+                      </span>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
+                      <div style={{ padding: '10px 14px', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
+                        <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>SOURCE ENTITY</div>
+                        <div style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A', marginTop: '4px' }}>
+                          {isTransferred
+                            ? (viewingProduct.customFields?.sourceCompanyName || 'Shehswar Group (Parent)')
+                            : (activeCompany?.name || 'Direct Company Entry')}
+                        </div>
+                      </div>
+                      <div style={{ padding: '10px 14px', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
+                        <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>
+                          {isTransferred ? 'INTERCOMPANY TRANSFER RATE' : 'CATALOG COST'}
+                        </div>
+                        <div style={{ fontSize: '13px', fontWeight: 700, color: '#059669', marginTop: '4px', fontFamily: 'var(--font-mono, monospace)' }}>
+                          PKR {Number(viewingProduct.standardCost || viewingProduct.customFields?.lastTransferRate || viewingProduct.customFields?.intercompanyTransferRate || 0).toLocaleString()}
+                        </div>
+                      </div>
+                      <div style={{ padding: '10px 14px', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
+                        <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>ACTIVE BATCH NUMBER</div>
+                        <div style={{ fontSize: '13px', fontWeight: 700, color: '#2563EB', marginTop: '4px', fontFamily: 'var(--font-mono, monospace)' }}>
+                          {viewingProduct.batches?.[0]?.batchNumber || viewingProduct.customFields?.batchNumber || 'Not Assigned'}
+                        </div>
+                      </div>
+                      <div style={{ padding: '10px 14px', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
+                        <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>CURRENT WAREHOUSE STOCK</div>
+                        <div style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A', marginTop: '4px', fontFamily: 'var(--font-mono, monospace)' }}>
+                          {Number(viewingProduct.availableStock || 0).toLocaleString()} {viewingProduct.packingUnit || 'Units'}
+                        </div>
+                      </div>
                     </div>
                   </div>
-                  <div style={{ padding: '10px 14px', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
-                    <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>INTERCOMPANY TRANSFER RATE</div>
-                    <div style={{ fontSize: '13px', fontWeight: 700, color: '#059669', marginTop: '4px', fontFamily: 'var(--font-mono, monospace)' }}>
-                      PKR {Number(viewingProduct.standardCost || viewingProduct.customFields?.lastTransferRate || viewingProduct.customFields?.intercompanyTransferRate || 0).toLocaleString()}
-                    </div>
-                  </div>
-                  <div style={{ padding: '10px 14px', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
-                    <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>ACTIVE BATCH NUMBER</div>
-                    <div style={{ fontSize: '13px', fontWeight: 700, color: '#2563EB', marginTop: '4px', fontFamily: 'var(--font-mono, monospace)' }}>
-                      {viewingProduct.batches?.[0]?.batchNumber || viewingProduct.customFields?.batchNumber || 'Assigned via Transfer'}
-                    </div>
-                  </div>
-                  <div style={{ padding: '10px 14px', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
-                    <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>CURRENT WAREHOUSE STOCK</div>
-                    <div style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A', marginTop: '4px', fontFamily: 'var(--font-mono, monospace)' }}>
-                      {Number(viewingProduct.availableStock || 0).toLocaleString()} {viewingProduct.packingUnit || 'Units'}
-                    </div>
-                  </div>
-                </div>
-              </div>
+                );
+              })()
             ) : (
               <>
                 {/* COST HISTORY TABLE (Requirement 14) */}
