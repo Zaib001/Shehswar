@@ -565,6 +565,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
               letterSpacing: '-0.03em',
               margin: '0 0 6px 0',
               lineHeight: 1.2,
+              color: '#FFFFFF',
             }}
           >
             {greeting},{' '}
