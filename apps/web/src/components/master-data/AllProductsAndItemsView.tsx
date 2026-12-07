@@ -22,6 +22,8 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { ApiClient } from '../../lib/api-client';
 import { useToast } from '../../context/toast-context';
 import { useCompany } from '../../context/company-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission, hasAnyPermission } from '../../lib/rbac';
 import { ListPageTemplate } from '../templates';
 import {
   Card,
@@ -94,6 +96,29 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
 }) => {
   const { showToast } = useToast();
   const { activeCompany, activeCompanyId, isParentActive } = useCompany();
+  const { user } = useAuth();
+
+  const canCreateAnyProduct = hasAnyPermission(user, [
+    'finished_product:create',
+    'raw_material:create',
+    'packing_material:create',
+  ]);
+  const canEditEntity = useCallback(
+    (entityType?: string) => {
+      if (entityType === 'RAW_MATERIAL') return hasPermission(user, 'raw_material:edit');
+      if (entityType === 'PACKING_MATERIAL') return hasPermission(user, 'packing_material:edit');
+      return hasPermission(user, 'finished_product:edit');
+    },
+    [user],
+  );
+  const canDeleteEntity = useCallback(
+    (entityType?: string) => {
+      if (entityType === 'RAW_MATERIAL') return hasPermission(user, 'raw_material:delete');
+      if (entityType === 'PACKING_MATERIAL') return hasPermission(user, 'packing_material:delete');
+      return hasPermission(user, 'finished_product:delete');
+    },
+    [user],
+  );
 
   // Active Category Tab
   const [activeTab, setActiveTab] = useState<ProductTab>(defaultTab);
@@ -938,25 +963,29 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
             <IconEye size={15} />
           </Button>
 
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => handleEditItem(row)}
-            title="Edit Product Master Data"
-            style={{ padding: '4px', height: '28px', width: '28px', color: '#0284c7' }}
-          >
-            <IconEdit size={15} />
-          </Button>
+          {canEditEntity(row.itemType) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => handleEditItem(row)}
+              title="Edit Product Master Data"
+              style={{ padding: '4px', height: '28px', width: '28px', color: '#0284c7' }}
+            >
+              <IconEdit size={15} />
+            </Button>
+          )}
 
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setDeletingItem(row)}
-            title="Delete Record"
-            style={{ padding: '4px', height: '28px', width: '28px', color: '#ef4444' }}
-          >
-            <IconTrash size={15} />
-          </Button>
+          {canDeleteEntity(row.itemType) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setDeletingItem(row)}
+              title="Delete Record"
+              style={{ padding: '4px', height: '28px', width: '28px', color: '#ef4444' }}
+            >
+              <IconTrash size={15} />
+            </Button>
+          )}
         </div>
       ),
     },
@@ -975,21 +1004,25 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
           <Button variant="outline" size="sm" onClick={handleExportCatalog} icon={<IconDownload size={15} />}>
             Export
           </Button>
-          <Button variant="outline" size="sm" onClick={() => setIsImportOpen(true)}>
-            Import
-          </Button>
+          {canCreateAnyProduct && (
+            <Button variant="outline" size="sm" onClick={() => setIsImportOpen(true)}>
+              Import
+            </Button>
+          )}
           <Button variant="outline" size="sm" onClick={loadData} icon={<IconRefresh size={15} />}>
             Refresh
           </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => handleOpenCreateModal()}
-            icon={<IconPlus size={15} />}
-            style={{ backgroundColor: '#0284c7', borderColor: '#0284c7' }}
-          >
-            {isParentActive ? '+ Add Product / Item' : '+ Add Product'}
-          </Button>
+          {canCreateAnyProduct && (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => handleOpenCreateModal()}
+              icon={<IconPlus size={15} />}
+              style={{ backgroundColor: '#0284c7', borderColor: '#0284c7' }}
+            >
+              {isParentActive ? '+ Add Product / Item' : '+ Add Product'}
+            </Button>
+          )}
         </div>
       }
     >
@@ -1196,15 +1229,21 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
                   ? `No matching records found for "${searchQuery}". Try modifying your search or clearing filters.`
                   : 'No items registered in this category yet. Click below to add a new product or item.'
               }
-              actionLabel={isParentActive ? '+ Add Product / Item' : '+ Add Product'}
-              onAction={() => handleOpenCreateModal()}
+              actionLabel={canCreateAnyProduct ? (isParentActive ? '+ Add Product / Item' : '+ Add Product') : undefined}
+              onAction={canCreateAnyProduct ? () => handleOpenCreateModal() : undefined}
             />
           </div>
         ) : (
           <DataTable
             columns={columns}
             data={filteredItems}
-            onRowDoubleClick={(row: UnifiedProductItem) => handleEditItem(row)}
+            onRowDoubleClick={(row: UnifiedProductItem) => {
+              if (canEditEntity(row.itemType)) {
+                handleEditItem(row);
+              } else {
+                setViewingItem(row);
+              }
+            }}
           />
         )}
       </Card>
@@ -1861,17 +1900,19 @@ export const AllProductsAndItemsView: React.FC<AllProductsAndItemsViewProps> = (
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  const it = viewingItem;
-                  setViewingItem(null);
-                  handleEditItem(it);
-                }}
-                icon={<IconEdit size={14} />}
-              >
-                Edit Item
-              </Button>
+              {canEditEntity(viewingItem.itemType) && (
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const it = viewingItem;
+                    setViewingItem(null);
+                    handleEditItem(it);
+                  }}
+                  icon={<IconEdit size={14} />}
+                >
+                  Edit Item
+                </Button>
+              )}
               <Button variant="primary" onClick={() => setViewingItem(null)}>
                 Close
               </Button>

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { RoleDto } from '@shehswar/types';
 import { ApiClient } from '../../lib/api-client';
 import { ERP_MODULES } from './mock-data';
+import { PermissionMatrixView } from './PermissionMatrixView';
 import { ListPageTemplate, DetailPageTemplate, FormPageTemplate } from '../templates';
 import {
   DataTable,
@@ -23,7 +24,6 @@ import {
 } from '../ui';
 import {
   IconPlus,
-  IconDownload,
   IconEye,
   IconEdit,
   IconShield,
@@ -33,6 +33,7 @@ import {
 import { useToast } from '../../context/toast-context';
 
 export const RolesView: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<'roles' | 'matrix'>('roles');
   const { showToast } = useToast();
   const [roles, setRoles] = useState<RoleDto[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -361,50 +362,95 @@ export const RolesView: React.FC = () => {
       }}
       secondaryActions={[
         {
+          label: activeTab === 'roles' ? 'Open Permission Matrix' : 'Back to Roles Overview',
+          icon: <IconShield size={16} />,
+          onClick: () => setActiveTab((t) => (t === 'roles' ? 'matrix' : 'roles')),
+        },
+        {
+          label: 'Sync Standard Roles',
+          icon: <IconRefresh size={16} />,
+          onClick: async () => {
+            try {
+              await ApiClient.post('/api/v1/master-data/roles/sync-defaults', {});
+              showToast({
+                title: 'Standard Roles Synced',
+                message: 'Admin, Accountant, and Warehouse Master roles and permissions verified.',
+                type: 'success',
+              });
+              fetchRoles();
+            } catch (err: any) {
+              showToast({
+                title: 'Sync Failed',
+                message: err?.message || 'Unable to sync default roles.',
+                type: 'error',
+              });
+            }
+          },
+        },
+        {
           label: 'Refresh',
           icon: <IconRefresh size={16} />,
           onClick: fetchRoles,
         },
-        {
-          label: 'Export Roles',
-          icon: <IconDownload size={16} />,
-          onClick: () => showToast({ title: 'Export Generated', message: 'Roles exported to CSV', type: 'info' }),
-        },
       ]}
     >
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
-        <KpiCard title="Configured Roles" value={roles.length} icon={<IconShield size={20} />} />
-        <KpiCard title="System Roles" value={`${roles.filter((r) => r.isSystem).length} Protected`} icon={<IconCheck size={20} />} />
-        <KpiCard title="Custom Roles" value={`${roles.filter((r) => !r.isSystem).length} Custom`} icon={<IconCheck size={20} />} />
+      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem' }}>
+        <Button
+          variant={activeTab === 'roles' ? 'primary' : 'outline'}
+          size="sm"
+          onClick={() => setActiveTab('roles')}
+        >
+          Roles Directory ({roles.length})
+        </Button>
+        <Button
+          variant={activeTab === 'matrix' ? 'primary' : 'outline'}
+          size="sm"
+          icon={<IconShield size={15} />}
+          onClick={() => setActiveTab('matrix')}
+        >
+          Interactive Permission Matrix
+        </Button>
       </div>
 
-      <Card style={{ marginBottom: '1.5rem' }}>
-        <CardContent style={{ padding: '1rem' }}>
-          <Input
-            placeholder="Search roles by title, code, or description..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-        </CardContent>
-      </Card>
-
-      {isLoading ? (
-        <TableSkeleton rows={5} columns={4} />
-      ) : error ? (
-        <ErrorState
-          title="Failed to Load Roles"
-          message={error}
-          onRetry={fetchRoles}
-        />
-      ) : filteredRoles.length === 0 ? (
-        <EmptyState
-          title="No Roles Found"
-          description={searchQuery ? 'No roles match your search criteria.' : 'No RBAC security roles configured yet.'}
-          actionLabel={searchQuery ? 'Clear Filter' : undefined}
-          onAction={searchQuery ? () => setSearchQuery('') : undefined}
-        />
+      {activeTab === 'matrix' ? (
+        <PermissionMatrixView />
       ) : (
-        <DataTable columns={columns} data={filteredRoles} />
+        <>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+            <KpiCard title="Configured Roles" value={roles.length} icon={<IconShield size={20} />} />
+            <KpiCard title="System Roles" value={`${roles.filter((r) => r.isSystem).length} Protected`} icon={<IconCheck size={20} />} />
+            <KpiCard title="Custom Roles" value={`${roles.filter((r) => !r.isSystem).length} Custom`} icon={<IconCheck size={20} />} />
+          </div>
+
+          <Card style={{ marginBottom: '1.5rem' }}>
+            <CardContent style={{ padding: '1rem' }}>
+              <Input
+                placeholder="Search roles by title, code, or description..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </CardContent>
+          </Card>
+
+          {isLoading ? (
+            <TableSkeleton rows={5} columns={4} />
+          ) : error ? (
+            <ErrorState
+              title="Failed to Load Roles"
+              message={error}
+              onRetry={fetchRoles}
+            />
+          ) : filteredRoles.length === 0 ? (
+            <EmptyState
+              title="No Roles Found"
+              description={searchQuery ? 'No roles match your search criteria.' : 'No RBAC security roles configured yet.'}
+              actionLabel={searchQuery ? 'Clear Filter' : undefined}
+              onAction={searchQuery ? () => setSearchQuery('') : undefined}
+            />
+          ) : (
+            <DataTable columns={columns} data={filteredRoles} />
+          )}
+        </>
       )}
     </ListPageTemplate>
   );

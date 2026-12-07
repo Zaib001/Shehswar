@@ -43,6 +43,8 @@ import {
 } from '../icons';
 import { useToast } from '../../context/toast-context';
 import { useCompany } from '../../context/company-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission, hasAnyPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { SalesInvoiceModal } from './SalesInvoiceModal';
 import {
@@ -138,6 +140,14 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
 }) => {
   const { showToast } = useToast();
   const { activeCompanyId, activeCompanyName } = useCompany();
+  const { user } = useAuth();
+  const canCreateOrder = hasPermission(user, 'sales_order:create');
+  const canEditOrder = hasPermission(user, 'sales_order:edit');
+  const canApproveOrder = hasPermission(user, 'sales_order:approve');
+  const canDeleteOrder = hasPermission(user, 'sales_order:delete');
+  const canConvertOrder =
+    hasAnyPermission(user, ['invoice:create', 'dispatch:create']) &&
+    (canEditOrder || hasPermission(user, 'dispatch:create'));
 
   const [orders, setOrders] = useState<SalesOrderRecord[]>([]);
   const [dealers, setDealers] = useState<any[]>([]);
@@ -2057,7 +2067,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
         return (
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', position: 'relative' }}>
             {/* 1. Primary Action: Convert to Sale (Auto-resolves Scheme, Rate List & Invoices) */}
-            {(pending || approved) && (
+            {(pending || approved) && canConvertOrder && canEditOrder && (
               <Button
                 variant="primary"
                 size="sm"
@@ -2079,7 +2089,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
             )}
 
             {/* 2. Customize Products / Quantities / Schemes */}
-            {(pending || approved) && (
+            {(pending || approved) && canEditOrder && (
               <Button
                 variant="secondary"
                 size="sm"
@@ -2103,7 +2113,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
             )}
 
             {/* 3. Quick Approve (if pending) */}
-            {pending && (
+            {pending && canApproveOrder && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -2272,7 +2282,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
           <span>View Details</span>
         </button>
 
-        {isOrderPendingOrApproved(o.status) && (
+        {isOrderPendingOrApproved(o.status) && canEditOrder && (
           <button
             type="button"
             onClick={() => {
@@ -2301,7 +2311,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
           </button>
         )}
 
-        {isOrderPending(o.status) && (
+        {isOrderPending(o.status) && canApproveOrder && (
           <button
             type="button"
             onClick={() => {
@@ -2330,7 +2340,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
           </button>
         )}
 
-        {isOrderPendingOrApproved(o.status) && (
+        {isOrderPendingOrApproved(o.status) && canConvertOrder && canEditOrder && (
           <button
             type="button"
             onClick={() => {
@@ -2418,7 +2428,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
           </button>
         )}
 
-        {o.status !== 'CONVERTED_TO_SALE' && (
+        {o.status !== 'CONVERTED_TO_SALE' && canDeleteOrder && (
           <>
             <div style={{ height: '1px', background: 'var(--border-subtle)', margin: '4px 0' }} />
             <button
@@ -4202,7 +4212,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
             <Button variant="secondary" onClick={() => setMode('list')}>
               Back to List
             </Button>
-            {isOrderPendingOrApproved(selectedOrder.status) && (
+            {isOrderPendingOrApproved(selectedOrder.status) && canEditOrder && (
               <Button
                 variant="secondary"
                 onClick={() => openCustomizeModal(selectedOrder)}
@@ -4218,36 +4228,44 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
             )}
             {isOrderPending(selectedOrder.status) ? (
               <>
+                {canApproveOrder && canEditOrder && (
+                  <Button
+                    variant="primary"
+                    onClick={() => openConvertModal(selectedOrder)}
+                    style={{
+                      background: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
+                      fontWeight: 600,
+                    }}
+                  >
+                    <IconCheck size={16} /> Approve & Convert to Invoice
+                  </Button>
+                )}
+                {canApproveOrder && (
+                  <Button variant="secondary" onClick={() => handleApproveOrder(selectedOrder.id)}>
+                    <IconCheck size={16} /> Approve Only
+                  </Button>
+                )}
+                {canApproveOrder && (
+                  <Button
+                    variant="danger"
+                    onClick={() => {
+                      setOrderToReject(selectedOrder);
+                      setIsRejectModalOpen(true);
+                    }}
+                  >
+                    Reject Order
+                  </Button>
+                )}
+              </>
+            ) : isOrderApproved(selectedOrder.status) ? (
+              canConvertOrder && canEditOrder ? (
                 <Button
                   variant="primary"
                   onClick={() => openConvertModal(selectedOrder)}
-                  style={{
-                    background: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
-                    fontWeight: 600,
-                  }}
                 >
-                  <IconCheck size={16} /> Approve & Convert to Invoice
+                  Convert to Sale & Dispatch
                 </Button>
-                <Button variant="secondary" onClick={() => handleApproveOrder(selectedOrder.id)}>
-                  <IconCheck size={16} /> Approve Only
-                </Button>
-                <Button
-                  variant="danger"
-                  onClick={() => {
-                    setOrderToReject(selectedOrder);
-                    setIsRejectModalOpen(true);
-                  }}
-                >
-                  Reject Order
-                </Button>
-              </>
-            ) : isOrderApproved(selectedOrder.status) ? (
-              <Button
-                variant="primary"
-                onClick={() => openConvertModal(selectedOrder)}
-              >
-                Convert to Sale & Dispatch
-              </Button>
+              ) : null
             ) : (
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <StatusBadge status={selectedOrder.status} variant="success" />
@@ -4263,7 +4281,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                 </Button>
               </div>
             )}
-            {selectedOrder.status !== 'CONVERTED_TO_SALE' && (
+            {selectedOrder.status !== 'CONVERTED_TO_SALE' && canDeleteOrder && (
               <Button
                 variant="ghost"
                 onClick={() => handleDeleteOrder(selectedOrder.id, selectedOrder.orderNumber)}
@@ -4304,7 +4322,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
               <div style={{ fontSize: '12px', color: '#92400e' }}>
                 Applied Scheme: <strong>{selectedOrder.appliedSchemeName || (selectedOrder as any).scheme?.name || 'Standard Rate List'}</strong>
               </div>
-              {(selectedOrder.status === 'PENDING' || selectedOrder.status === 'APPROVED') && (
+              {(selectedOrder.status === 'PENDING' || selectedOrder.status === 'APPROVED') && canEditOrder && (
                 <Button
                   size="sm"
                   variant="primary"
@@ -4465,9 +4483,11 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
               <IconFileText size={16} /> View Sales Invoices →
             </Button>
           )}
-          <Button variant="primary" onClick={() => setMode('create')}>
-            <IconPlus size={16} /> Book Sales Order
-          </Button>
+          {canCreateOrder && (
+            <Button variant="primary" onClick={() => setMode('create')}>
+              <IconPlus size={16} /> Book Sales Order
+            </Button>
+          )}
         </div>
       }
     >
@@ -4923,15 +4943,17 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                                     >
                                       <IconEye size={14} />
                                     </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      onClick={() => openConvertModal(o)}
-                                      title="Approve & Convert"
-                                      style={{ color: '#059669' }}
-                                    >
-                                      <IconCheck size={14} />
-                                    </Button>
+                                    {canConvertOrder && canEditOrder && (
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        onClick={() => openConvertModal(o)}
+                                        title="Approve & Convert"
+                                        style={{ color: '#059669' }}
+                                      >
+                                        <IconCheck size={14} />
+                                      </Button>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -4953,8 +4975,8 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
           <EmptyState
             title="No Sales Orders Found"
             description="Sales orders booked via the Sales Officer Mobile App or ERP web interface will appear here."
-            actionLabel="Book Sales Order"
-            onAction={() => setMode('create')}
+            actionLabel={canCreateOrder ? 'Book Sales Order' : undefined}
+            onAction={canCreateOrder ? () => setMode('create') : undefined}
           />
         ) : (
           <DataTable columns={columns} data={filteredOrders} />

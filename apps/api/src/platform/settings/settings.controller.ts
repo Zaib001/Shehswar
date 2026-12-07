@@ -4,6 +4,7 @@
 import { Controller, Get, Post, Body, Query } from '@nestjs/common';
 import { SettingsService } from './settings.service';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
+import { RequirePermissions } from '../../core/decorators/require-permissions.decorator';
 import { CurrentContext } from '../../core/decorators/current-context.decorator';
 import { AuthUser, SecurityContext, ConfigurationScope } from '@shehswar/types';
 
@@ -28,6 +29,7 @@ export class SettingsController {
   }
 
   @Post('set')
+  @RequirePermissions('setting:edit')
   async setSetting(
     @Body()
     body: {

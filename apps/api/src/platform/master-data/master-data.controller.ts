@@ -21,6 +21,7 @@ import { ProductImportService } from './product-import.service';
 import { CodeGenerationService, EntityCodeType } from '../code-generation/code-generation.service';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { CurrentContext } from '../../core/decorators/current-context.decorator';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { AuthUser, SecurityContext } from '@shehswar/types';
 import {
   CreateOrganizationDto,
@@ -100,6 +101,7 @@ export class MasterDataController {
   }
 
   @Post('unified-items')
+  @RequireAnyPermission('finished_product:create', 'raw_material:create', 'packing_material:create')
   async createUnifiedItem(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -158,6 +160,7 @@ export class MasterDataController {
   }
 
   @Post('products/import-confirm')
+  @RequireAnyPermission('finished_product:create', 'finished_product:import')
   async confirmProductImport(
     @Body() body: { records: any[]; categoryId: string; companyId?: string },
     @CurrentContext() ctx: SecurityContext,
@@ -206,6 +209,7 @@ export class MasterDataController {
   }
 
   @Post('organizations')
+  @RequirePermissions('organization:create')
   async createOrganization(
     @Body() dto: CreateOrganizationDto,
     @CurrentUser() user: AuthUser,
@@ -217,6 +221,7 @@ export class MasterDataController {
   }
 
   @Patch('organizations/:id')
+  @RequirePermissions('organization:edit')
   async updateOrganization(
     @Param('id') id: string,
     @Body() dto: UpdateOrganizationDto,
@@ -229,6 +234,7 @@ export class MasterDataController {
   }
 
   @Delete('organizations/:id')
+  @RequirePermissions('organization:delete')
   async deleteOrganization(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -322,6 +328,7 @@ export class MasterDataController {
   }
 
   @Post('companies')
+  @RequirePermissions('company:create')
   async createCompany(
     @Body() dto: CreateCompanyDto,
     @CurrentUser() user: AuthUser,
@@ -342,6 +349,7 @@ export class MasterDataController {
   }
 
   @Patch('companies/:id')
+  @RequirePermissions('company:edit')
   async updateCompany(
     @Param('id') id: string,
     @Body() dto: UpdateCompanyDto,
@@ -354,6 +362,7 @@ export class MasterDataController {
   }
 
   @Delete('companies/:id')
+  @RequirePermissions('company:delete')
   async deleteCompany(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -389,6 +398,7 @@ export class MasterDataController {
   }
 
   @Post('plants')
+  @RequirePermissions('plant:create')
   async createPlant(
     @Body() dto: CreatePlantDto,
     @CurrentUser() user: AuthUser,
@@ -405,6 +415,7 @@ export class MasterDataController {
   }
 
   @Patch('plants/:id')
+  @RequirePermissions('plant:edit')
   async updatePlant(
     @Param('id') id: string,
     @Body() dto: UpdatePlantDto,
@@ -417,6 +428,7 @@ export class MasterDataController {
   }
 
   @Delete('plants/:id')
+  @RequirePermissions('plant:delete')
   async deletePlant(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -448,6 +460,7 @@ export class MasterDataController {
   }
 
   @Post('branches')
+  @RequirePermissions('branch:create')
   async createBranch(
     @Body() dto: CreateBranchDto,
     @CurrentUser() user: AuthUser,
@@ -464,6 +477,7 @@ export class MasterDataController {
   }
 
   @Patch('branches/:id')
+  @RequirePermissions('branch:edit')
   async updateBranch(
     @Param('id') id: string,
     @Body() dto: UpdateBranchDto,
@@ -476,6 +490,7 @@ export class MasterDataController {
   }
 
   @Delete('branches/:id')
+  @RequirePermissions('branch:delete')
   async deleteBranch(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -507,6 +522,7 @@ export class MasterDataController {
   }
 
   @Post('departments')
+  @RequirePermissions('department:create')
   async createDepartment(
     @Body() dto: CreateDepartmentDto,
     @CurrentUser() user: AuthUser,
@@ -523,6 +539,7 @@ export class MasterDataController {
   }
 
   @Patch('departments/:id')
+  @RequirePermissions('department:edit')
   async updateDepartment(
     @Param('id') id: string,
     @Body() dto: UpdateDepartmentDto,
@@ -535,6 +552,7 @@ export class MasterDataController {
   }
 
   @Delete('departments/:id')
+  @RequirePermissions('department:delete')
   async deleteDepartment(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -576,6 +594,7 @@ export class MasterDataController {
   }
 
   @Post('warehouses')
+  @RequirePermissions('warehouse:create')
   async createWarehouse(
     @Body() dto: CreateWarehouseDto,
     @CurrentUser() user: AuthUser,
@@ -592,6 +611,7 @@ export class MasterDataController {
   }
 
   @Patch('warehouses/:id')
+  @RequirePermissions('warehouse:edit')
   async updateWarehouse(
     @Param('id') id: string,
     @Body() dto: UpdateWarehouseDto,
@@ -604,6 +624,7 @@ export class MasterDataController {
   }
 
   @Delete('warehouses/bulk')
+  @RequirePermissions('warehouse:delete')
   async deleteBulkWarehouses(
     @Body('ids') ids: string[],
     @CurrentUser() user: AuthUser,
@@ -615,6 +636,7 @@ export class MasterDataController {
   }
 
   @Delete('warehouses/purge/all')
+  @RequirePermissions('warehouse:delete')
   async purgeAllWarehouses(
     @Query('companyId') companyId: string,
     @CurrentUser() user: AuthUser,
@@ -626,6 +648,7 @@ export class MasterDataController {
   }
 
   @Delete('warehouses/:id')
+  @RequirePermissions('warehouse:delete')
   async deleteWarehouse(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -726,6 +749,7 @@ export class MasterDataController {
   }
 
   @Post('users')
+  @RequirePermissions('user:create')
   async createUser(
     @Body() dto: CreateUserDto,
     @CurrentUser() user: AuthUser,
@@ -746,6 +770,7 @@ export class MasterDataController {
   }
 
   @Patch('users/:id')
+  @RequirePermissions('user:edit')
   async updateUser(
     @Param('id') id: string,
     @Body() dto: UpdateUserDto,
@@ -758,6 +783,7 @@ export class MasterDataController {
   }
 
   @Delete('users/:id')
+  @RequirePermissions('user:delete')
   async deleteUser(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -783,6 +809,7 @@ export class MasterDataController {
   }
 
   @Post('roles')
+  @RequirePermissions('role:create')
   async createRole(
     @Body() dto: CreateRoleDto,
     @CurrentUser() user: AuthUser,
@@ -799,6 +826,7 @@ export class MasterDataController {
   }
 
   @Patch('roles/:id')
+  @RequirePermissions('role:edit')
   async updateRole(
     @Param('id') id: string,
     @Body() dto: UpdateRoleDto,
@@ -808,6 +836,12 @@ export class MasterDataController {
       id: user?.id || 'system',
       email: user?.email,
     });
+  }
+
+  @Post('roles/sync-defaults')
+  @RequirePermissions('role:edit')
+  async syncDefaultRoles() {
+    return this.masterDataService.ensureRbacCatalogAndDefaultRoles(true);
   }
 
   @Get('permissions')
@@ -830,6 +864,7 @@ export class MasterDataController {
   }
 
   @Post('uoms')
+  @RequirePermissions('unit_of_measure:create')
   async createUom(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -843,6 +878,7 @@ export class MasterDataController {
   }
 
   @Patch('uoms/:id')
+  @RequirePermissions('unit_of_measure:edit')
   async updateUom(
     @Param('id') id: string,
     @Body() dto: any,
@@ -852,6 +888,7 @@ export class MasterDataController {
   }
 
   @Delete('uoms/:id')
+  @RequirePermissions('unit_of_measure:delete')
   async deleteUom(@Param('id') id: string) {
     return this.masterDataService.deleteUom(id);
   }
@@ -895,6 +932,7 @@ export class MasterDataController {
   }
 
   @Post('material-categories')
+  @RequirePermissions('material_category:create')
   async createMaterialCategory(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -908,6 +946,7 @@ export class MasterDataController {
   }
 
   @Patch('material-categories/:id')
+  @RequirePermissions('material_category:edit')
   async updateMaterialCategory(
     @Param('id') id: string,
     @Body() dto: any,
@@ -951,6 +990,7 @@ export class MasterDataController {
   }
 
   @Post('raw-materials')
+  @RequirePermissions('raw_material:create')
   async createRawMaterial(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -965,6 +1005,7 @@ export class MasterDataController {
   }
 
   @Patch('raw-materials/:id')
+  @RequirePermissions('raw_material:edit')
   async updateRawMaterial(
     @Param('id') id: string,
     @Body() dto: any,
@@ -974,6 +1015,7 @@ export class MasterDataController {
   }
 
   @Delete('raw-materials/:id')
+  @RequirePermissions('raw_material:delete')
   async deleteRawMaterial(@Param('id') id: string) {
     return this.masterDataService.deleteRawMaterial(id);
   }
@@ -998,6 +1040,7 @@ export class MasterDataController {
   }
 
   @Post('packing-materials')
+  @RequirePermissions('packing_material:create')
   async createPackingMaterial(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -1012,6 +1055,7 @@ export class MasterDataController {
   }
 
   @Patch('packing-materials/:id')
+  @RequirePermissions('packing_material:edit')
   async updatePackingMaterial(
     @Param('id') id: string,
     @Body() dto: any,
@@ -1021,6 +1065,7 @@ export class MasterDataController {
   }
 
   @Delete('packing-materials/:id')
+  @RequirePermissions('packing_material:delete')
   async deletePackingMaterial(@Param('id') id: string) {
     return this.masterDataService.deletePackingMaterial(id);
   }
@@ -1036,6 +1081,7 @@ export class MasterDataController {
   }
 
   @Post('product-categories')
+  @RequirePermissions('product_category:create')
   async createProductCategory(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -1049,6 +1095,7 @@ export class MasterDataController {
   }
 
   @Patch('product-categories/:id')
+  @RequirePermissions('product_category:edit')
   async updateProductCategory(
     @Param('id') id: string,
     @Body() dto: any,
@@ -1068,6 +1115,7 @@ export class MasterDataController {
   }
 
   @Post('pack-sizes')
+  @RequirePermissions('pack_size:create')
   async createPackSize(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -1081,6 +1129,7 @@ export class MasterDataController {
   }
 
   @Patch('pack-sizes/:id')
+  @RequirePermissions('pack_size:edit')
   async updatePackSize(
     @Param('id') id: string,
     @Body() dto: any,
@@ -1090,6 +1139,7 @@ export class MasterDataController {
   }
 
   @Delete('pack-sizes/:id')
+  @RequirePermissions('pack_size:delete')
   async deletePackSize(@Param('id') id: string) {
     return this.masterDataService.deletePackSize(id);
   }
@@ -1150,6 +1200,7 @@ export class MasterDataController {
   }
 
   @Post('finished-products')
+  @RequirePermissions('finished_product:create')
   async createFinishedProduct(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -1168,6 +1219,7 @@ export class MasterDataController {
   }
 
   @Patch('finished-products/:id')
+  @RequirePermissions('finished_product:edit')
   async updateFinishedProduct(
     @Param('id') id: string,
     @Body() dto: any,
@@ -1177,11 +1229,13 @@ export class MasterDataController {
   }
 
   @Delete('finished-products/bulk')
+  @RequirePermissions('finished_product:delete')
   async deleteBulkFinishedProducts(@Body('ids') ids: string[]) {
     return this.masterDataService.deleteBulkFinishedProducts(ids);
   }
 
   @Delete('finished-products/purge/all')
+  @RequirePermissions('finished_product:delete')
   async purgeAllFinishedProducts(
     @CurrentContext() ctx: SecurityContext,
     @CurrentUser() user: AuthUser,
@@ -1195,6 +1249,7 @@ export class MasterDataController {
   }
 
   @Delete('finished-products/:id')
+  @RequirePermissions('finished_product:delete')
   async deleteFinishedProduct(@Param('id') id: string) {
     return this.masterDataService.deleteFinishedProduct(id);
   }
@@ -1206,6 +1261,7 @@ export class MasterDataController {
   }
 
   @Post('warehouse-locations')
+  @RequirePermissions('warehouse_location:create')
   async createWarehouseLocation(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -1214,6 +1270,7 @@ export class MasterDataController {
   }
 
   @Patch('warehouse-locations/:id')
+  @RequirePermissions('warehouse_location:edit')
   async updateWarehouseLocation(
     @Param('id') id: string,
     @Body() dto: any,
@@ -1310,6 +1367,7 @@ export class MasterDataController {
   }
 
   @Post('qc-specifications')
+  @RequirePermissions('qc_specification:create')
   async createQcSpecification(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -1324,6 +1382,7 @@ export class MasterDataController {
   }
 
   @Patch('qc-specifications/:id')
+  @RequirePermissions('qc_specification:edit')
   async updateQcSpecification(
     @Param('id') id: string,
     @Body() dto: any,
@@ -1352,6 +1411,7 @@ export class MasterDataController {
   }
 
   @Post('formula-boms')
+  @RequirePermissions('formula_bom:edit_formula')
   async createFormulaBom(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -1366,6 +1426,7 @@ export class MasterDataController {
   }
 
   @Patch('formula-boms/:id')
+  @RequirePermissions('formula_bom:edit_formula')
   async updateFormulaBom(
     @Param('id') id: string,
     @Body() dto: any,
@@ -1387,6 +1448,7 @@ export class MasterDataController {
   }
 
   @Post('payment-terms')
+  @RequireAnyPermission('payment_term:create', 'accounting:create')
   async createPaymentTerm(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -1400,6 +1462,7 @@ export class MasterDataController {
   }
 
   @Patch('payment-terms/:id')
+  @RequirePermissions('payment_term:edit')
   async updatePaymentTerm(
     @Param('id') id: string,
     @Body() dto: any,
@@ -1421,6 +1484,7 @@ export class MasterDataController {
   }
 
   @Post('tax-categories')
+  @RequireAnyPermission('tax_category:create', 'accounting:create')
   async createTaxCategory(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -1434,6 +1498,7 @@ export class MasterDataController {
   }
 
   @Patch('tax-categories/:id')
+  @RequirePermissions('tax_category:edit')
   async updateTaxCategory(
     @Param('id') id: string,
     @Body() dto: any,
@@ -1460,6 +1525,7 @@ export class MasterDataController {
   }
 
   @Post('intercompany-pricing-rules')
+  @RequireAnyPermission('intercompany_pricing:create', 'intercompany_pricing:modify_intercompany_price')
   async createIntercompanyPricingRule(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,

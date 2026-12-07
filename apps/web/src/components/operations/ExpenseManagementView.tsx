@@ -29,6 +29,8 @@ import {
 } from '../icons';
 import { useToast } from '../../context/toast-context';
 import { useCompany } from '../../context/company-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { SourceDocumentDrillDownModal } from './SourceDocumentDrillDownModal';
 import { exportExpenseLedgerToPdf } from '../../lib/pdf-export';
@@ -139,6 +141,9 @@ export interface ExpenseManagementViewProps {
 
 export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({ activeCompanyId: propCompanyId }) => {
   const companyCtx = useCompany();
+  const { user } = useAuth();
+  const canEditExpense = hasPermission(user, 'expense_control:edit');
+  const canDeleteExpense = hasPermission(user, 'expense_control:delete');
   const effectiveCompanyId = propCompanyId || companyCtx?.activeCompanyId || '';
   const effectiveCompanyName = companyCtx?.activeCompanyName || 'Current Operating Company';
   const { showToast } = useToast();
@@ -1206,39 +1211,43 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({ ac
                                         + Item
                                       </button>
 
-                                      <button
-                                        type="button"
-                                        onClick={() => handleOpenEditHead(head)}
-                                        style={{
-                                          padding: '4px 8px',
-                                          fontSize: '11px',
-                                          color: '#334155',
-                                          backgroundColor: '#ffffff',
-                                          border: '1px solid #cbd5e1',
-                                          borderRadius: '4px',
-                                          cursor: 'pointer',
-                                        }}
-                                        title="Edit Expense Head"
-                                      >
-                                        <IconEdit size={11} />
-                                      </button>
+                                      {canEditExpense && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenEditHead(head)}
+                                          style={{
+                                            padding: '4px 8px',
+                                            fontSize: '11px',
+                                            color: '#334155',
+                                            backgroundColor: '#ffffff',
+                                            border: '1px solid #cbd5e1',
+                                            borderRadius: '4px',
+                                            cursor: 'pointer',
+                                          }}
+                                          title="Edit Expense Head"
+                                        >
+                                          <IconEdit size={11} />
+                                        </button>
+                                      )}
 
-                                      <button
-                                        type="button"
-                                        onClick={() => setDeleteTarget({ type: 'HEAD', id: head.id, name: head.name })}
-                                        style={{
-                                          padding: '4px 8px',
-                                          fontSize: '11px',
-                                          color: '#dc2626',
-                                          backgroundColor: '#fef2f2',
-                                          border: '1px solid #fecaca',
-                                          borderRadius: '4px',
-                                          cursor: 'pointer',
-                                        }}
-                                        title="Deactivate / Delete Expense Head"
-                                      >
-                                        <IconTrash size={11} />
-                                      </button>
+                                      {canDeleteExpense && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setDeleteTarget({ type: 'HEAD', id: head.id, name: head.name })}
+                                          style={{
+                                            padding: '4px 8px',
+                                            fontSize: '11px',
+                                            color: '#dc2626',
+                                            backgroundColor: '#fef2f2',
+                                            border: '1px solid #fecaca',
+                                            borderRadius: '4px',
+                                            cursor: 'pointer',
+                                          }}
+                                          title="Deactivate / Delete Expense Head"
+                                        >
+                                          <IconTrash size={11} />
+                                        </button>
+                                      )}
                                     </div>
                                   </div>
 
@@ -1340,36 +1349,40 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({ ac
                                                 >
                                                   + Item
                                                 </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => handleOpenEditSubCat(sc)}
-                                                  style={{
-                                                    padding: '3px 6px',
-                                                    fontSize: '10.5px',
-                                                    color: '#475569',
-                                                    backgroundColor: '#ffffff',
-                                                    border: '1px solid #cbd5e1',
-                                                    borderRadius: '4px',
-                                                    cursor: 'pointer',
-                                                  }}
-                                                >
-                                                  Edit
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => setDeleteTarget({ type: 'SUBCAT', id: sc.id, name: sc.name })}
-                                                  style={{
-                                                    padding: '3px 6px',
-                                                    fontSize: '10.5px',
-                                                    color: '#dc2626',
-                                                    backgroundColor: '#fef2f2',
-                                                    border: '1px solid #fecaca',
-                                                    borderRadius: '4px',
-                                                    cursor: 'pointer',
-                                                  }}
-                                                >
-                                                  ✕
-                                                </button>
+                                                {canEditExpense && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => handleOpenEditSubCat(sc)}
+                                                    style={{
+                                                      padding: '3px 6px',
+                                                      fontSize: '10.5px',
+                                                      color: '#475569',
+                                                      backgroundColor: '#ffffff',
+                                                      border: '1px solid #cbd5e1',
+                                                      borderRadius: '4px',
+                                                      cursor: 'pointer',
+                                                    }}
+                                                  >
+                                                    Edit
+                                                  </button>
+                                                )}
+                                                {canDeleteExpense && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setDeleteTarget({ type: 'SUBCAT', id: sc.id, name: sc.name })}
+                                                    style={{
+                                                      padding: '3px 6px',
+                                                      fontSize: '10.5px',
+                                                      color: '#dc2626',
+                                                      backgroundColor: '#fef2f2',
+                                                      border: '1px solid #fecaca',
+                                                      borderRadius: '4px',
+                                                      cursor: 'pointer',
+                                                    }}
+                                                  >
+                                                    ✕
+                                                  </button>
+                                                )}
                                               </div>
                                             </div>
 
@@ -1415,22 +1428,26 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({ ac
                                                     >
                                                       Ledger
                                                     </button>
-                                                    <button
-                                                      type="button"
-                                                      onClick={() => handleOpenEditItem(it)}
-                                                      style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#4b5563', padding: '0 2px' }}
-                                                      title="Edit Item"
-                                                    >
-                                                      ✎
-                                                    </button>
-                                                    <button
-                                                      type="button"
-                                                      onClick={() => setDeleteTarget({ type: 'ITEM', id: it.id, name: it.name })}
-                                                      style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#ef4444', padding: '0 2px' }}
-                                                      title="Delete Item"
-                                                    >
-                                                      ✕
-                                                    </button>
+                                                    {canEditExpense && (
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => handleOpenEditItem(it)}
+                                                        style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#4b5563', padding: '0 2px' }}
+                                                        title="Edit Item"
+                                                      >
+                                                        ✎
+                                                      </button>
+                                                    )}
+                                                    {canDeleteExpense && (
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => setDeleteTarget({ type: 'ITEM', id: it.id, name: it.name })}
+                                                        style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#ef4444', padding: '0 2px' }}
+                                                        title="Delete Item"
+                                                      >
+                                                        ✕
+                                                      </button>
+                                                    )}
                                                   </div>
                                                 ))}
                                               </div>
@@ -1483,22 +1500,26 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({ ac
                                                   >
                                                     Ledger
                                                   </button>
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => handleOpenEditItem(it)}
-                                                    style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#4b5563', padding: '0 2px' }}
-                                                    title="Edit Item"
-                                                  >
-                                                    ✎
-                                                  </button>
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => setDeleteTarget({ type: 'ITEM', id: it.id, name: it.name })}
-                                                    style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#ef4444', padding: '0 2px' }}
-                                                    title="Delete Item"
-                                                  >
-                                                    ✕
-                                                  </button>
+                                                  {canEditExpense && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => handleOpenEditItem(it)}
+                                                      style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#4b5563', padding: '0 2px' }}
+                                                      title="Edit Item"
+                                                    >
+                                                      ✎
+                                                    </button>
+                                                  )}
+                                                  {canDeleteExpense && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => setDeleteTarget({ type: 'ITEM', id: it.id, name: it.name })}
+                                                      style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#ef4444', padding: '0 2px' }}
+                                                      title="Delete Item"
+                                                    >
+                                                      ✕
+                                                    </button>
+                                                  )}
                                                 </div>
                                               ))}
                                           </div>

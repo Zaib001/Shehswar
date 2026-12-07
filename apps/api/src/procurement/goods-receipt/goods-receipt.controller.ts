@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { GoodsReceiptService } from './goods-receipt.service';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentContext } from '../../core/decorators/current-context.decorator';
 import {
   AuthUser,
@@ -27,6 +28,7 @@ export class GoodsReceiptController {
   constructor(private readonly grnService: GoodsReceiptService) {}
 
   @Get()
+  @RequireAnyPermission('goods_receipt:view', 'qc_inspection:view', 'purchase_order:view')
   async getGoodsReceipts(
     @Query('organizationId') organizationId?: string,
     @Query('companyId') companyId?: string,
@@ -62,11 +64,13 @@ export class GoodsReceiptController {
   }
 
   @Get(':id')
+  @RequireAnyPermission('goods_receipt:view', 'qc_inspection:view', 'purchase_order:view')
   async getGoodsReceipt(@Param('id') id: string) {
     return this.grnService.findGoodsReceiptById(id);
   }
 
   @Post()
+  @RequirePermissions('goods_receipt:create')
   async createGoodsReceipt(
     @Body() dto: CreateGoodsReceiptNoteDto,
     @CurrentUser() user?: AuthUser,
@@ -80,6 +84,7 @@ export class GoodsReceiptController {
   }
 
   @Post(':id/qc-inspection')
+  @RequireAnyPermission('qc_inspection:create', 'qc_inspection:edit', 'goods_receipt:edit')
   async updateQcInspection(
     @Param('id') id: string,
     @Body() dto: Omit<UpdateQcStatusDto, 'grnId'>,

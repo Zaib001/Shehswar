@@ -13,6 +13,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { AuthUser } from '@shehswar/types';
 import { BatchesService, CreateBatchDto, UpdateBatchDto } from './batches.service';
@@ -23,6 +24,7 @@ export class BatchesController {
   constructor(private readonly batchesService: BatchesService) {}
 
   @Get('product/:productId')
+  @RequireAnyPermission('finished_batch:view', 'finished_product:view')
   async getBatchesForProduct(
     @Param('productId') productId: string,
     @CurrentUser() user: AuthUser,
@@ -34,6 +36,7 @@ export class BatchesController {
   }
 
   @Get(':id')
+  @RequireAnyPermission('finished_batch:view', 'finished_product:view')
   async getBatchById(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -44,6 +47,7 @@ export class BatchesController {
   }
 
   @Post()
+  @RequirePermissions('finished_batch:create')
   async createBatch(
     @Body() dto: CreateBatchDto,
     @CurrentUser() user: AuthUser,
@@ -52,6 +56,7 @@ export class BatchesController {
   }
 
   @Patch(':id')
+  @RequirePermissions('finished_batch:edit')
   async updateBatch(
     @Param('id') id: string,
     @Body() dto: UpdateBatchDto,
@@ -61,6 +66,7 @@ export class BatchesController {
   }
 
   @Patch(':id/set-active')
+  @RequirePermissions('finished_batch:edit')
   async setActiveBatch(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -69,6 +75,7 @@ export class BatchesController {
   }
 
   @Delete(':id')
+  @RequirePermissions('finished_batch:delete')
   async deleteBatch(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,

@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import {
   ProvisionalReceiptsService,
   CreateProvisionalReceiptDto,
@@ -22,6 +23,7 @@ import {
 @ApiTags('Provisional Receipts (PR)')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
+@RequireAnyPermission('provisional_receipt:view', 'collection:view', 'accounting:view')
 @Controller('api/v1/provisional-receipts')
 export class ProvisionalReceiptsController {
   constructor(private readonly service: ProvisionalReceiptsService) {}
@@ -117,6 +119,7 @@ export class ProvisionalReceiptsController {
   }
 
   @Post()
+  @RequireAnyPermission('provisional_receipt:create', 'collection:create', 'accounting:create')
   @ApiOperation({ summary: 'Create new Provisional Receipt (PR)' })
   async createProvisionalReceipt(
     @Body() dto: CreateProvisionalReceiptDto,
@@ -128,6 +131,7 @@ export class ProvisionalReceiptsController {
   }
 
   @Post(':id/allocate')
+  @RequireAnyPermission('provisional_receipt:create', 'collection:create', 'accounting:create')
   @ApiOperation({ summary: 'Allocate PR to Dealers (Reduces dealer outstanding & releases credit)' })
   async allocateProvisionalReceipt(
     @Param('id') id: string,
@@ -139,6 +143,7 @@ export class ProvisionalReceiptsController {
   }
 
   @Post(':id/reverse')
+  @RequirePermissions('provisional_receipt:delete')
   @ApiOperation({ summary: 'Reverse PR (Restores dealer outstanding & credit exposure)' })
   async reverseProvisionalReceipt(
     @Param('id') id: string,

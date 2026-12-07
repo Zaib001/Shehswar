@@ -4,6 +4,8 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Modal, Button, TableSkeleton } from '../ui';
 import { IconDownload, IconEdit, IconCheck, IconClose, IconTrash } from '../icons';
 import { useToast } from '../../context/toast-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { exportSourceDocumentToPdf } from '../../lib/pdf-export';
 
@@ -79,6 +81,9 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
   onUpdated,
 }) => {
   const { showToast } = useToast();
+  const { user } = useAuth();
+  const canEditDocument = hasPermission(user, 'accounting:edit');
+  const canDeleteDocument = hasPermission(user, 'accounting:delete');
   const [doc, setDoc] = useState<ResolvedSourceDocument | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isEditing, setIsEditing] = useState<boolean>(false);
@@ -420,7 +425,7 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
                   <IconDownload size={14} /> Print / Export PDF
                 </Button>
 
-                {isDeletableFinancialTx && !isEditing && (
+                {isDeletableFinancialTx && canDeleteDocument && !isEditing && (
                   <Button
                     variant="danger"
                     size="sm"
@@ -442,21 +447,23 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
                 )}
 
                 {!isEditing ? (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => setIsEditing(true)}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      height: '32px',
-                      backgroundColor: '#2563EB',
-                      borderColor: '#2563EB',
-                    }}
-                  >
-                    <IconEdit size={14} /> Edit Document / Adjust Values
-                  </Button>
+                  canEditDocument ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setIsEditing(true)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        height: '32px',
+                        backgroundColor: '#2563EB',
+                        borderColor: '#2563EB',
+                      }}
+                    >
+                      <IconEdit size={14} /> Edit Document / Adjust Values
+                    </Button>
+                  ) : null
                 ) : (
                   <>
                     <Button

@@ -37,6 +37,8 @@ import {
 } from '../icons';
 import { useToast } from '../../context/toast-context';
 import { useCompany } from '../../context/company-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import {
   exportPurchaseInvoiceToPdf,
@@ -115,6 +117,8 @@ export interface PurchasesViewProps {
 export const PurchasesView: React.FC<PurchasesViewProps> = ({ initialPoData, onClearPoData: _onClearPoData }) => {
   const { showToast } = useToast();
   const { activeCompanyId } = useCompany();
+  const { user } = useAuth();
+  const canDeletePurchase = hasPermission(user, 'purchase_order:delete');
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   const [invoices, setInvoices] = useState<PurchaseInvoiceRecord[]>([]);
@@ -1263,15 +1267,17 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({ initialPoData, onC
           >
             <IconRotateCcw size={15} /> Return
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => handleDeletePurchase(inv)}
-            title="Delete purchase voucher"
-            style={{ color: '#ef4444' }}
-          >
-            <IconTrash size={15} /> Delete
-          </Button>
+          {canDeletePurchase && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => handleDeletePurchase(inv)}
+              title="Delete purchase voucher"
+              style={{ color: '#ef4444' }}
+            >
+              <IconTrash size={15} /> Delete
+            </Button>
+          )}
         </div>
       ),
     },
@@ -1753,13 +1759,15 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({ initialPoData, onC
             >
               <IconRotateCcw size={15} /> Return Purchase
             </Button>
-            <Button
-              variant="danger"
-              onClick={() => handleDeletePurchase(selectedInvoice)}
-              style={{ backgroundColor: '#ef4444', color: '#fff' }}
-            >
-              <IconTrash size={15} /> Delete Purchase
-            </Button>
+            {canDeletePurchase && (
+              <Button
+                variant="danger"
+                onClick={() => handleDeletePurchase(selectedInvoice)}
+                style={{ backgroundColor: '#ef4444', color: '#fff' }}
+              >
+                <IconTrash size={15} /> Delete Purchase
+              </Button>
+            )}
           </div>
         }
       >

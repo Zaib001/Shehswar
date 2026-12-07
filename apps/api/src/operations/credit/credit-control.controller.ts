@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { AuthUser, CreditLevel } from '@shehswar/types';
 import {
@@ -58,6 +59,7 @@ export class CreditControlController {
   }
 
   @Post('limits')
+  @RequireAnyPermission('credit_control:create', 'dealer:modify_credit_limit')
   async setLimit(
     @Body() dto: SetCreditLimitDto,
     @CurrentUser() user: AuthUser,
@@ -76,6 +78,7 @@ export class CreditControlController {
   }
 
   @Post('overrides')
+  @RequireAnyPermission('credit_control:create', 'sales_order:create')
   async createOverride(
     @Body() dto: CreateCreditOverrideDto,
     @CurrentUser() user: AuthUser,
@@ -84,6 +87,7 @@ export class CreditControlController {
   }
 
   @Patch('overrides/:id/approve')
+  @RequireAnyPermission('credit_control:approve', 'dealer:approve_credit_override')
   async approveOverride(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -92,6 +96,7 @@ export class CreditControlController {
   }
 
   @Patch('overrides/:id/reject')
+  @RequireAnyPermission('credit_control:approve', 'dealer:approve_credit_override')
   async rejectOverride(
     @Param('id') id: string,
     @Body('reason') reason: string,

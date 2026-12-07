@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { OperationalPoService, CreateOperationalPoDto } from './purchase-order.service';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { CurrentContext } from '../../core/decorators/current-context.decorator';
 import { AuthUser, SecurityContext } from '@shehswar/types';
@@ -25,6 +26,7 @@ export class OperationalPoController {
   constructor(private readonly poService: OperationalPoService) {}
 
   @Get()
+  @RequireAnyPermission('purchase_order:view', 'goods_receipt:view', 'accounting:view')
   async getPurchaseOrders(
     @Query('companyId') companyId?: string,
     @Query('status') status?: string,
@@ -41,6 +43,7 @@ export class OperationalPoController {
   }
 
   @Get('next-number')
+  @RequireAnyPermission('purchase_order:view', 'purchase_order:create', 'accounting:create')
   async getNextPoNumber(
     @Query('companyId') companyId?: string,
     @CurrentUser() user?: AuthUser,
@@ -83,6 +86,7 @@ export class OperationalPoController {
   }
 
   @Get(':id')
+  @RequireAnyPermission('purchase_order:view', 'goods_receipt:view', 'accounting:view')
   async getPurchaseOrder(
     @Param('id') id: string,
     @Query('companyId') companyId?: string,
@@ -97,6 +101,7 @@ export class OperationalPoController {
   }
 
   @Post()
+  @RequireAnyPermission('purchase_order:create', 'accounting:create')
   async createPurchaseOrder(
     @Body() dto: CreateOperationalPoDto,
     @CurrentUser() user: AuthUser,
@@ -110,6 +115,7 @@ export class OperationalPoController {
   }
 
   @Put(':id')
+  @RequirePermissions('purchase_order:edit')
   async updatePurchaseOrder(
     @Param('id') id: string,
     @Body() dto: CreateOperationalPoDto,
@@ -124,6 +130,7 @@ export class OperationalPoController {
   }
 
   @Post('batch')
+  @RequireAnyPermission('purchase_order:create', 'accounting:create')
   async createBatch(
     @Body() body: { purchaseOrders: CreateOperationalPoDto[] } | CreateOperationalPoDto[],
     @CurrentUser() user: AuthUser,
@@ -141,6 +148,7 @@ export class OperationalPoController {
   }
 
   @Post(':id/confirm')
+  @RequireAnyPermission('purchase_order:edit', 'purchase_order:approve', 'purchase_order:submit')
   async confirmPurchaseOrder(
     @Param('id') id: string,
     @Query('companyId') companyId?: string,
@@ -155,6 +163,7 @@ export class OperationalPoController {
   }
 
   @Post(':id/cancel')
+  @RequirePermissions('purchase_order:edit')
   async cancelPurchaseOrder(
     @Param('id') id: string,
     @Query('companyId') companyId?: string,
@@ -169,6 +178,7 @@ export class OperationalPoController {
   }
 
   @Delete(':id')
+  @RequirePermissions('purchase_order:delete')
   async deletePurchaseOrder(
     @Param('id') id: string,
     @Query('companyId') companyId?: string,

@@ -13,6 +13,8 @@ import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import { v7 as uuidv7 } from 'uuid';
+import { STANDARD_ROLE_DEFINITIONS } from '@shehswar/types';
+import { seedSystem } from './seeds/system.seed';
 
 const prisma = new PrismaClient();
 
@@ -71,67 +73,56 @@ export async function seedAdmin() {
     });
   }
 
-  // Ensure system permissions exist without seeding any dummy client data
-  const permCount = await prisma.permission.count();
-  if (permCount === 0) {
-    const { seedSystem } = await import('./seeds/system.seed');
-    await seedSystem(prisma);
-  }
+  // Always ensure universal permissions exist cleanly (idempotent upsert)
+  await seedSystem(prisma);
 
-  // 1. Super Admin Role
-  let superAdminRole = await prisma.role.findFirst({
-    where: { organizationId: org.id, code: 'ROLE_SUPER_ADMIN' },
-  });
-
-  if (!superAdminRole) {
-    superAdminRole = await prisma.role.create({
-      data: {
-        id: uuidv7(),
-        organizationId: org.id,
-        code: 'ROLE_SUPER_ADMIN',
-        name: 'Super Administrator',
-        description: 'Complete unrestricted access across all enterprise modules',
-        isSystem: true,
-      },
-    });
-  }
-
-  // 2. Sales Officer Role
-  let salesOfficerRole = await prisma.role.findFirst({
-    where: { organizationId: org.id, code: 'ROLE_SALES_OFFICER' },
-  });
-
-  if (!salesOfficerRole) {
-    salesOfficerRole = await prisma.role.create({
-      data: {
-        id: uuidv7(),
-        organizationId: org.id,
-        code: 'ROLE_SALES_OFFICER',
-        name: 'Sales Officer / Field Officer',
-        description: 'Field execution: Dealer order booking, visit logging, territory performance',
-        isSystem: false,
-      },
-    });
-  }
-
-  // Attach relevant permissions to Sales Officer
   const permissions = await prisma.permission.findMany();
-  const soPermCodes = [
-    'dealer:view', 'dealer:create', 'dealer:edit', 'dealer:export',
-    'sales_order:view', 'sales_order:create', 'sales_order:edit', 'sales_order:submit', 'sales_order:export',
-    'dealer_payment:view', 'dealer_payment:create',
-    'financial_transaction:view', 'financial_transaction:create',
-    'provisional_receipt:view', 'provisional_receipt:create',
-    'credit_limit:view', 'credit_limit:check'
-  ];
-  const matchingPerms = permissions.filter((p) => soPermCodes.includes(p.code));
-  for (const perm of matchingPerms) {
-    await prisma.rolePermission.upsert({
-      where: { roleId_permissionId: { roleId: salesOfficerRole.id, permissionId: perm.id } },
-      update: {},
-      create: { roleId: salesOfficerRole.id, permissionId: perm.id },
+  const permByCode = new Map(permissions.map((p) => [p.code, p]));
+
+  // Ensure all standard RBAC roles exist (Admin, Accountant, Warehouse Master, Sales Officer, etc.)
+  const roleByCode = new Map<string, any>();
+  for (const roleDef of STANDARD_ROLE_DEFINITIONS) {
+    let role = await prisma.role.findFirst({
+      where: { organizationId: org.id, code: roleDef.code },
     });
+    const isNewRole = !role;
+    if (!role) {
+      role = await prisma.role.create({
+        data: {
+          id: uuidv7(),
+          organizationId: org.id,
+          code: roleDef.code,
+          name: roleDef.name,
+          description: roleDef.description,
+          isSystem: roleDef.isSystem,
+        },
+      });
+    }
+    roleByCode.set(roleDef.code, role);
+
+    const existingLinksCount = await prisma.rolePermission.count({ where: { roleId: role.id } });
+    // Populate permissions if newly created, currently empty, or full-access Admin/SuperAdmin role
+    if (isNewRole || existingLinksCount === 0 || roleDef.grantAll || roleDef.grantAllNonTenant) {
+      const targetPerms = roleDef.grantAll
+        ? permissions
+        : roleDef.grantAllNonTenant
+          ? permissions.filter((p) => !p.code.startsWith('tenant:'))
+          : roleDef.permissionCodes
+              .map((code) => permByCode.get(code))
+              .filter((p): p is NonNullable<typeof p> => Boolean(p));
+
+      for (const perm of targetPerms) {
+        await prisma.rolePermission.upsert({
+          where: { roleId_permissionId: { roleId: role.id, permissionId: perm.id } },
+          update: {},
+          create: { roleId: role.id, permissionId: perm.id },
+        });
+      }
+    }
   }
+
+  const superAdminRole = roleByCode.get('ROLE_SUPER_ADMIN')!;
+  const salesOfficerRole = roleByCode.get('ROLE_SALES_OFFICER')!;
 
   // 3. Upsert Admin User
   const adminEmail = 'admin@shehswar.com';

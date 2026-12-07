@@ -10,12 +10,14 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { AuthUser } from '@shehswar/types';
 import { FinanceService, CreateExpenseDto } from './finance.service';
 
 @Controller('api/v1/finance')
 @UseGuards(JwtAuthGuard)
+@RequirePermissions('accounting:view')
 export class FinanceController {
   constructor(private readonly financeService: FinanceService) {}
 

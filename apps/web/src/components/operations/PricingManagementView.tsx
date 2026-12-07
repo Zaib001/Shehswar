@@ -47,6 +47,8 @@ import {
 } from '../icons';
 import { useToast } from '../../context/toast-context';
 import { useCompany } from '../../context/company-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { exportRateListToPdf } from '../../lib/pdf-export';
 import { AddFinishedProductModal } from '../master-data/AddFinishedProductModal';
@@ -250,6 +252,9 @@ export const getCategoryBadgeStyle = (category: string): React.CSSProperties => 
 export const PricingManagementView: React.FC = () => {
   const { showToast } = useToast();
   const { isParentActive, activeCompany, activeCompanyId } = useCompany();
+  const { user } = useAuth();
+  const canEditPricing = hasPermission(user, 'sales_order:modify_price');
+  const canDeletePricing = hasPermission(user, 'sales_order:delete');
   const [activeTab, setActiveTab] = useState<PricingTab>('rate-lists');
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
@@ -2069,15 +2074,17 @@ export const PricingManagementView: React.FC = () => {
                         </td>
                         <td style={{ padding: '14px 16px', textAlign: 'right' }}>
                           <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => handleOpenEditRateList(rl)}
-                              title="Edit Rate List & Pricing Matrix"
-                              style={{ color: '#2563eb', borderColor: '#bfdbfe' }}
-                            >
-                              <IconEdit size={14} /> Edit
-                            </Button>
+                            {canEditPricing && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => handleOpenEditRateList(rl)}
+                                title="Edit Rate List & Pricing Matrix"
+                                style={{ color: '#2563eb', borderColor: '#bfdbfe' }}
+                              >
+                                <IconEdit size={14} /> Edit
+                              </Button>
+                            )}
                             <Button
                               variant="secondary"
                               size="sm"
@@ -2095,31 +2102,37 @@ export const PricingManagementView: React.FC = () => {
                             >
                               <IconPrinter size={14} /> PDF
                             </Button>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => handleAddNewProductsToRateList(rl.id)}
-                              title="Sync & Add Any Newly Created Finished Goods (Requirement 21)"
-                            >
-                              <IconPlus size={14} /> Sync FG
-                            </Button>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => handleOpenNewVersionModal(rl)}
-                              title="Create New Version (Preserves Historical Transactions)"
-                            >
-                              <IconClock size={14} /> +Ver
-                            </Button>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => setRateListToDelete(rl)}
-                              title="Delete Rate List"
-                              style={{ color: '#ef4444', borderColor: '#fca5a5' }}
-                            >
-                              <IconTrash size={14} />
-                            </Button>
+                            {canEditPricing && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => handleAddNewProductsToRateList(rl.id)}
+                                title="Sync & Add Any Newly Created Finished Goods (Requirement 21)"
+                              >
+                                <IconPlus size={14} /> Sync FG
+                              </Button>
+                            )}
+                            {canEditPricing && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => handleOpenNewVersionModal(rl)}
+                                title="Create New Version (Preserves Historical Transactions)"
+                              >
+                                <IconClock size={14} /> +Ver
+                              </Button>
+                            )}
+                            {canDeletePricing && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => setRateListToDelete(rl)}
+                                title="Delete Rate List"
+                                style={{ color: '#ef4444', borderColor: '#fca5a5' }}
+                              >
+                                <IconTrash size={14} />
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -2309,27 +2322,33 @@ export const PricingManagementView: React.FC = () => {
                         </td>
                         <td style={{ padding: '14px 16px', textAlign: 'right' }}>
                           <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
-                            <Button variant="secondary" size="sm" onClick={() => handleOpenEditScheme(sc)} title="Edit Scheme">
-                              <IconEdit size={14} /> Edit
-                            </Button>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => handleOpenCreateRateList(sc.id)}
-                              style={{ color: '#047857', borderColor: '#a7f3d0' }}
-                              title="Create Rate List from Scheme"
-                            >
-                              <IconPlus size={14} /> + Rate List
-                            </Button>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => setSchemeToDelete(sc)}
-                              style={{ color: '#ef4444', borderColor: '#fca5a5' }}
-                              title="Delete Scheme"
-                            >
-                              <IconTrash size={14} /> Delete
-                            </Button>
+                            {canEditPricing && (
+                              <Button variant="secondary" size="sm" onClick={() => handleOpenEditScheme(sc)} title="Edit Scheme">
+                                <IconEdit size={14} /> Edit
+                              </Button>
+                            )}
+                            {canEditPricing && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => handleOpenCreateRateList(sc.id)}
+                                style={{ color: '#047857', borderColor: '#a7f3d0' }}
+                                title="Create Rate List from Scheme"
+                              >
+                                <IconPlus size={14} /> + Rate List
+                              </Button>
+                            )}
+                            {canDeletePricing && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => setSchemeToDelete(sc)}
+                                style={{ color: '#ef4444', borderColor: '#fca5a5' }}
+                                title="Delete Scheme"
+                              >
+                                <IconTrash size={14} /> Delete
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </tr>

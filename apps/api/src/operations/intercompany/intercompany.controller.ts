@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { IntercompanyService, IntercompanyTransferDto } from './intercompany.service';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { AuthUser } from '@shehswar/types';
 
@@ -22,6 +23,7 @@ export class IntercompanyController {
   constructor(private readonly intercompanyService: IntercompanyService) {}
 
   @Post('transfer')
+  @RequirePermissions('intercompany_order:create')
   async executeTransfer(
     @Body() dto: IntercompanyTransferDto,
     @CurrentUser() user: AuthUser,
@@ -30,12 +32,14 @@ export class IntercompanyController {
   }
 
   @Get('source-stock')
+  @RequireAnyPermission('intercompany_order:view', 'warehouse:view')
   async getSourceStock(@Query('warehouseId') warehouseId: string) {
     if (!warehouseId) throw new BadRequestException('warehouseId is required');
     return this.intercompanyService.getSourceStock(warehouseId);
   }
 
   @Get('profit-report')
+  @RequireAnyPermission('intercompany_order:view', 'accounting:view', 'report:view')
   async getProfitReport(
     @Query('companyId') companyId?: string,
     @Query('startDate') startDate?: string,
@@ -61,6 +65,7 @@ export class IntercompanyController {
   }
 
   @Get('child-report')
+  @RequireAnyPermission('intercompany_order:view', 'accounting:view', 'report:view')
   async getChildReport(
     @Query('childCompanyId') childCompanyId: string,
     @Query('warehouseId') warehouseId?: string,
@@ -75,6 +80,7 @@ export class IntercompanyController {
   }
 
   @Get('history')
+  @RequireAnyPermission('intercompany_order:view', 'warehouse:view', 'accounting:view')
   async getTransferHistory(
     @Query('companyId') companyId?: string,
     @CurrentUser() user?: AuthUser,

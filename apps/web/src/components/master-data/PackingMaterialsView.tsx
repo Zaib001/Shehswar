@@ -5,6 +5,8 @@ import { ApiClient } from '../../lib/api-client';
 import { ListPageTemplate, FormPageTemplate } from '../templates';
 import { Card, CardContent, Button, Input, Select, DataTable, KpiCard, StatusBadge, TableSkeleton, EmptyState, ErrorState } from '../ui';
 import { useToast } from '../../context/toast-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { IconBox, IconPlus, IconRefresh, IconDownload, IconEdit, IconCheck, IconTrash } from '../icons';
 
 interface PackingMaterial {
@@ -42,6 +44,9 @@ export const PackingMaterialsView: React.FC = () => {
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [isSaving, setIsSaving] = useState(false);
   const { showToast } = useToast();
+  const { user } = useAuth();
+  const canEditMaterial = hasPermission(user, 'packing_material:edit');
+  const canDeleteMaterial = hasPermission(user, 'packing_material:delete');
 
   const [formData, setFormData] = useState({
     code: '',
@@ -243,40 +248,44 @@ export const PackingMaterialsView: React.FC = () => {
       label: '',
       render: (row: PackingMaterial) => (
         <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<IconEdit size={14} />}
-            onClick={() => {
-              setSelectedMaterial(row);
-              setFormData({
-                code: row.code,
-                name: row.name,
-                description: row.description || '',
-                categoryId: row.categoryId,
-                uomId: row.uomId,
-                purchaseUomId: row.purchaseUomId || row.uomId,
-                packagingType: row.packagingType || 'BAG',
-                printingRequired: row.printingRequired,
-                standardCost: row.standardCost !== undefined ? row.standardCost.toString() : '',
-                minStock: row.minStock?.toString() || '',
-                leadTimeDays: row.leadTimeDays?.toString() || '',
-                isActive: row.isActive,
-              });
-              setMode('edit');
-            }}
-          >
-            Edit
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            style={{ color: '#DC2626' }}
-            icon={<IconTrash size={14} />}
-            onClick={() => setDeletingMaterial(row)}
-          >
-            Delete
-          </Button>
+          {canEditMaterial && (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<IconEdit size={14} />}
+              onClick={() => {
+                setSelectedMaterial(row);
+                setFormData({
+                  code: row.code,
+                  name: row.name,
+                  description: row.description || '',
+                  categoryId: row.categoryId,
+                  uomId: row.uomId,
+                  purchaseUomId: row.purchaseUomId || row.uomId,
+                  packagingType: row.packagingType || 'BAG',
+                  printingRequired: row.printingRequired,
+                  standardCost: row.standardCost !== undefined ? row.standardCost.toString() : '',
+                  minStock: row.minStock?.toString() || '',
+                  leadTimeDays: row.leadTimeDays?.toString() || '',
+                  isActive: row.isActive,
+                });
+                setMode('edit');
+              }}
+            >
+              Edit
+            </Button>
+          )}
+          {canDeleteMaterial && (
+            <Button
+              variant="ghost"
+              size="sm"
+              style={{ color: '#DC2626' }}
+              icon={<IconTrash size={14} />}
+              onClick={() => setDeletingMaterial(row)}
+            >
+              Delete
+            </Button>
+          )}
         </div>
       ),
     },

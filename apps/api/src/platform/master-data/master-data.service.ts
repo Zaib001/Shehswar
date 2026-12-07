@@ -6,6 +6,8 @@
  */
 import {
   Injectable,
+  OnModuleInit,
+  Logger,
   NotFoundException,
   ConflictException,
   ForbiddenException,
@@ -43,7 +45,13 @@ import {
   CreateMarketAssignmentDto,
   UpdateMarketAssignmentDto,
 } from './dto';
-import { UserContextDto } from '@shehswar/types';
+import {
+  UserContextDto,
+  Resource,
+  RBAC_STANDARD_ACTIONS,
+  SENSITIVE_PERMISSION_DEFINITIONS,
+  STANDARD_ROLE_DEFINITIONS,
+} from '@shehswar/types';
 import { CodeGenerationService } from '../code-generation/code-generation.service';
 
 function cleanPackSize(raw?: string | null, fallbackUnit = 'KG'): string {
@@ -84,12 +92,163 @@ function cleanPackSize(raw?: string | null, fallbackUnit = 'KG'): string {
 }
 
 @Injectable()
-export class MasterDataService {
+export class MasterDataService implements OnModuleInit {
+  private readonly logger = new Logger(MasterDataService.name);
+  private rbacSynced = false;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
     private readonly codeGen: CodeGenerationService,
   ) { }
+
+  async onModuleInit() {
+    await this.ensureRbacCatalogAndDefaultRoles();
+  }
+
+  /**
+   * Idempotently ensures universal RBAC permissions and standard enterprise roles
+   * (Super Administrator, Admin, Accountant, Warehouse Master, etc.) exist in Postgres.
+   */
+  async ensureRbacCatalogAndDefaultRoles(forceSync = false): Promise<{ syncedRoles: number; permissionsCount: number }> {
+    if (this.rbacSynced && !forceSync) {
+      return { syncedRoles: 0, permissionsCount: 0 };
+    }
+
+    try {
+      const permissionsToEnsure: {
+        resource: string;
+        action: string;
+        code: string;
+        isSensitive: boolean;
+        description: string;
+      }[] = [];
+
+      for (const resource of Object.values(Resource)) {
+        for (const action of RBAC_STANDARD_ACTIONS) {
+          permissionsToEnsure.push({
+            resource,
+            action,
+            code: `${resource}:${action}`,
+            isSensitive: false,
+            description: `Can ${action} ${resource}`,
+          });
+        }
+      }
+
+      for (const sp of SENSITIVE_PERMISSION_DEFINITIONS) {
+        permissionsToEnsure.push({
+          resource: sp.resource,
+          action: sp.action,
+          code: sp.code,
+          isSensitive: true,
+          description: sp.description,
+        });
+      }
+
+      const existingPerms = await this.prisma.permission.findMany({
+        select: { id: true, code: true },
+      });
+      const existingCodes = new Set(existingPerms.map((p) => p.code));
+      const newPermCodes = permissionsToEnsure
+        .filter((p) => !existingCodes.has(p.code))
+        .map((p) => p.code);
+
+      if (newPermCodes.length > 0) {
+        for (const perm of permissionsToEnsure) {
+          if (!existingCodes.has(perm.code)) {
+            await this.prisma.permission.upsert({
+              where: { code: perm.code },
+              update: {
+                resource: perm.resource,
+                action: perm.action,
+                description: perm.description,
+                isSensitive: perm.isSensitive,
+              },
+              create: perm,
+            });
+          }
+        }
+      }
+
+      const allPerms = await this.prisma.permission.findMany();
+      const permByCode = new Map(allPerms.map((p) => [p.code, p]));
+      const newPermCodeSet = new Set(newPermCodes);
+      const organizations = await this.prisma.organization.findMany({
+        select: { id: true },
+      });
+
+      let syncedRoles = 0;
+      for (const org of organizations) {
+        for (const roleDef of STANDARD_ROLE_DEFINITIONS) {
+          let role = await this.prisma.role.findFirst({
+            where: { organizationId: org.id, code: roleDef.code },
+          });
+
+          const isNewRole = !role;
+          if (!role) {
+            role = await this.prisma.role.create({
+              data: {
+                id: uuidv7(),
+                organizationId: org.id,
+                code: roleDef.code,
+                name: roleDef.name,
+                description: roleDef.description,
+                isSystem: roleDef.isSystem,
+              },
+            });
+          }
+
+          const targetPerms = roleDef.grantAll
+            ? allPerms
+            : roleDef.grantAllNonTenant
+              ? allPerms.filter((p) => !p.code.startsWith('tenant:'))
+              : roleDef.permissionCodes
+                  .map((c) => permByCode.get(c))
+                  .filter((p): p is NonNullable<typeof p> => Boolean(p));
+
+          const existingLinks = await this.prisma.rolePermission.findMany({
+            where: { roleId: role.id },
+            select: { permissionId: true },
+          });
+          const existingLinkSet = new Set(existingLinks.map((l) => l.permissionId));
+
+          const shouldPopulateAll =
+            forceSync || isNewRole || existingLinks.length === 0 || Boolean(roleDef.grantAll) || Boolean(roleDef.grantAllNonTenant);
+
+          const permsToAttach = shouldPopulateAll
+            ? targetPerms.filter((p) => !existingLinkSet.has(p.id))
+            : targetPerms.filter((p) => newPermCodeSet.has(p.code) && !existingLinkSet.has(p.id));
+
+          if (permsToAttach.length > 0) {
+            await this.prisma.rolePermission.createMany({
+              data: permsToAttach.map((p) => ({ roleId: role!.id, permissionId: p.id })),
+              skipDuplicates: true,
+            });
+          }
+
+          // When forceSync is requested by an admin, trim stale permissions not in canonical template
+          if (forceSync && !roleDef.grantAll && !roleDef.grantAllNonTenant) {
+            const targetIdSet = new Set(targetPerms.map((p) => p.id));
+            const staleIds = existingLinks.map((l) => l.permissionId).filter((pid) => !targetIdSet.has(pid));
+            if (staleIds.length > 0) {
+              await this.prisma.rolePermission.deleteMany({
+                where: { roleId: role.id, permissionId: { in: staleIds } },
+              });
+            }
+          }
+
+          syncedRoles++;
+        }
+      }
+
+      this.rbacSynced = true;
+      return { syncedRoles, permissionsCount: allPerms.length };
+    } catch (error: any) {
+      this.logger.warn(`Deferred RBAC catalog bootstrap sync: ${error?.message || error}`);
+      return { syncedRoles: 0, permissionsCount: 0 };
+    }
+  }
 
   // ==========================================
   // 1. ORGANIZATION MANAGEMENT
@@ -1696,12 +1855,27 @@ export class MasterDataService {
       });
     }
 
+    const targetRoleIds = dto.roleIds !== undefined ? dto.roleIds : (dto.roleId ? [dto.roleId] : undefined);
+    if (targetRoleIds !== undefined) {
+      const assignedRoles = targetRoleIds.length > 0
+        ? await this.prisma.role.findMany({
+            where: { id: { in: targetRoleIds } },
+            select: { code: true },
+          })
+        : [];
+      const hasSuperAdminRole = assignedRoles.some((r) => r.code === 'ROLE_SUPER_ADMIN');
+      if ((dto as any).isSuperAdmin === undefined) {
+        updateData.isSuperAdmin = hasSuperAdminRole;
+      } else {
+        updateData.isSuperAdmin = Boolean((dto as any).isSuperAdmin);
+      }
+    }
+
     const updated = await this.prisma.user.update({
       where: { id },
       data: updateData,
     });
 
-    const targetRoleIds = dto.roleIds !== undefined ? dto.roleIds : (dto.roleId ? [dto.roleId] : undefined);
     if (targetRoleIds !== undefined) {
       await this.prisma.userRole.deleteMany({
         where: { userId: id },

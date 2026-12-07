@@ -47,6 +47,8 @@ import {
 import { DealerLedgerModal } from './DealerLedgerModal';
 import { useToast } from '../../context/toast-context';
 import { useCompany } from '../../context/company-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { exportDealerLedgerToPdf, exportDealersListPdf } from '../../lib/pdf-export';
 
@@ -467,6 +469,10 @@ export interface DealersViewProps {
 export const DealersView: React.FC<DealersViewProps> = ({ onNavigateToCreateOrder }) => {
   const { showToast } = useToast();
   const { activeCompanyId } = useCompany();
+  const { user } = useAuth();
+  const canCreateDealer = hasPermission(user, 'dealer:create');
+  const canEditDealer = hasPermission(user, 'dealer:edit');
+  const canDeleteDealer = hasPermission(user, 'dealer:delete');
   const [dealers, setDealers] = useState<DealerRecord[]>([]);
   const [salesOfficers, setSalesOfficers] = useState<any[]>([]);
   const [territories, setTerritories] = useState<any[]>([]);
@@ -1250,23 +1256,27 @@ export const DealersView: React.FC<DealersViewProps> = ({ onNavigateToCreateOrde
           }}
         />
 
-        <ActionMenuItem
-          icon={<IconEdit size={14} style={{ color: '#475569' }} />}
-          label="Edit Dealer Profile"
-          onClick={() => {
-            handleOpenEdit(d);
-            setMenuAnchor(null);
-          }}
-        />
+        {canEditDealer && (
+          <ActionMenuItem
+            icon={<IconEdit size={14} style={{ color: '#475569' }} />}
+            label="Edit Dealer Profile"
+            onClick={() => {
+              handleOpenEdit(d);
+              setMenuAnchor(null);
+            }}
+          />
+        )}
 
-        <ActionMenuItem
-          icon={<IconRefresh size={14} style={{ color: '#059669' }} />}
-          label="Reassign Officer / Territory"
-          onClick={() => {
-            handleOpenReassign(d);
-            setMenuAnchor(null);
-          }}
-        />
+        {canEditDealer && (
+          <ActionMenuItem
+            icon={<IconRefresh size={14} style={{ color: '#059669' }} />}
+            label="Reassign Officer / Territory"
+            onClick={() => {
+              handleOpenReassign(d);
+              setMenuAnchor(null);
+            }}
+          />
+        )}
 
         <ActionMenuItem
           icon={<IconClock size={14} style={{ color: '#6366f1' }} />}
@@ -1277,26 +1287,32 @@ export const DealersView: React.FC<DealersViewProps> = ({ onNavigateToCreateOrde
           }}
         />
 
-        <ActionMenuItem
-          icon={<IconCheck size={14} style={{ color: d.status === 'ACTIVE' ? '#ea580c' : '#16a34a' }} />}
-          label={d.status === 'ACTIVE' ? 'Deactivate Account' : 'Activate Account'}
-          onClick={() => {
-            handleToggleStatus(d);
-            setMenuAnchor(null);
-          }}
-        />
+        {canEditDealer && (
+          <ActionMenuItem
+            icon={<IconCheck size={14} style={{ color: d.status === 'ACTIVE' ? '#ea580c' : '#16a34a' }} />}
+            label={d.status === 'ACTIVE' ? 'Deactivate Account' : 'Activate Account'}
+            onClick={() => {
+              handleToggleStatus(d);
+              setMenuAnchor(null);
+            }}
+          />
+        )}
 
-        <div style={{ height: '1px', backgroundColor: '#e2e8f0', margin: '4px 0' }} />
+        {canDeleteDealer && (
+          <>
+            <div style={{ height: '1px', backgroundColor: '#e2e8f0', margin: '4px 0' }} />
 
-        <ActionMenuItem
-          danger
-          icon={<IconTrash size={14} style={{ color: '#dc2626' }} />}
-          label="Delete Dealer"
-          onClick={() => {
-            handleOpenDelete(d);
-            setMenuAnchor(null);
-          }}
-        />
+            <ActionMenuItem
+              danger
+              icon={<IconTrash size={14} style={{ color: '#dc2626' }} />}
+              label="Delete Dealer"
+              onClick={() => {
+                handleOpenDelete(d);
+                setMenuAnchor(null);
+              }}
+            />
+          </>
+        )}
       </div>,
       document.body
     );
@@ -1317,26 +1333,30 @@ export const DealersView: React.FC<DealersViewProps> = ({ onNavigateToCreateOrde
           <Button variant="outline" icon={<IconRefresh size={16} />} onClick={loadData}>
             Refresh
           </Button>
-          <Button
-            variant="outline"
-            style={{ color: '#ef4444', borderColor: '#fca5a5' }}
-            icon={<IconTrash size={15} />}
-            onClick={handlePurgeAllDealers}
-          >
-            Purge All Dealers
-          </Button>
-          <Button
-            variant="primary"
-            icon={<IconPlus size={16} />}
-            onClick={() => {
-              setIsCreateModalOpen(true);
-              setTimeout(() => {
-                inputRefs.name.current?.focus();
-              }, 100);
-            }}
-          >
-            Register New Dealer
-          </Button>
+          {canDeleteDealer && (
+            <Button
+              variant="outline"
+              style={{ color: '#ef4444', borderColor: '#fca5a5' }}
+              icon={<IconTrash size={15} />}
+              onClick={handlePurgeAllDealers}
+            >
+              Purge All Dealers
+            </Button>
+          )}
+          {canCreateDealer && (
+            <Button
+              variant="primary"
+              icon={<IconPlus size={16} />}
+              onClick={() => {
+                setIsCreateModalOpen(true);
+                setTimeout(() => {
+                  inputRefs.name.current?.focus();
+                }, 100);
+              }}
+            >
+              Register New Dealer
+            </Button>
+          )}
         </div>
       }
     >
@@ -1407,7 +1427,9 @@ export const DealersView: React.FC<DealersViewProps> = ({ onNavigateToCreateOrde
           <DataTable
             data={filteredDealers}
             columns={columns}
-            onRowDoubleClick={(d) => handleOpenEdit(d)}
+            onRowDoubleClick={(d) => {
+              if (canEditDealer) handleOpenEdit(d);
+            }}
           />
           {renderActionPortal()}
         </>

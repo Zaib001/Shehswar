@@ -15,6 +15,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { CurrentContext } from '../../core/decorators/current-context.decorator';
 import { AuthUser, SecurityContext } from '@shehswar/types';
@@ -26,6 +27,7 @@ export class LedgerDrilldownController {
   constructor(private readonly drilldownService: LedgerDrilldownService) {}
 
   @Get('source-document')
+  @RequireAnyPermission('accounting:view', 'dealer:view', 'vendor:view')
   async getSourceDocument(
     @Query('sourceType') sourceType?: string,
     @Query('sourceId') sourceId?: string,
@@ -53,6 +55,7 @@ export class LedgerDrilldownController {
   }
 
   @Put('source-document')
+  @RequirePermissions('accounting:edit')
   async updateSourceDocument(
     @Body() body: { sourceType: string; sourceId: string; data: any },
     @CurrentUser() user: AuthUser,
