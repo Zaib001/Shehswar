@@ -360,9 +360,8 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       return {
         value: String(p.id),
         label: cleanName,
-        badge: p.productCode || undefined,
         subtext: pSize ? `Pack: ${pSize}` : undefined,
-        searchTerms: `${cleanName} ${p.productCode || ''} ${pSize || ''} ${p.sku || ''}`,
+        searchTerms: `${cleanName} ${pSize || ''}`,
       };
     });
   }, [companyProducts]);
@@ -2651,7 +2650,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                           <option value="">{item.productName || 'Select Product...'}</option>
                           {products.map((p) => (
                             <option key={p.id} value={p.id}>
-                              {p.productCode ? `${p.productCode} - ` : ''}{p.productName}
+                              {p.productName}
                             </option>
                           ))}
                         </select>
@@ -3946,7 +3945,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                         <td style={{ padding: '10px 12px', minWidth: '240px' }}>
                           <SearchableCombobox
                             id={`field-item-product-${idx}`}
-                            placeholder="Search product name or code..."
+                            placeholder="Search product name..."
                             value={item.finishedProductId || ''}
                             options={productOptions}
                             onChange={(val) => updateItem(idx, 'finishedProductId', val)}
