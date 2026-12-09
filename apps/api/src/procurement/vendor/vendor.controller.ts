@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { VendorService } from './vendor.service';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentContext } from '../../core/decorators/current-context.decorator';
 import {
   AuthUser,
@@ -64,6 +65,7 @@ export class VendorController {
   }
 
   @Post()
+  @RequireAnyPermission('vendor:create', 'accounting:create')
   async createVendor(
     @Body() dto: CreateVendorDto,
     @CurrentUser() user?: AuthUser,
@@ -72,6 +74,7 @@ export class VendorController {
   }
 
   @Patch(':id')
+  @RequirePermissions('vendor:edit')
   async updateVendor(
     @Param('id') id: string,
     @Body() dto: UpdateVendorDto,
@@ -81,6 +84,7 @@ export class VendorController {
   }
 
   @Post(':id/submit')
+  @RequireAnyPermission('vendor:submit', 'vendor:create')
   async submitForApproval(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -89,6 +93,7 @@ export class VendorController {
   }
 
   @Post(':id/approve')
+  @RequirePermissions('vendor:approve')
   async approveVendor(
     @Param('id') id: string,
     @Body('comments') comments?: string,
@@ -98,6 +103,7 @@ export class VendorController {
   }
 
   @Post(':id/reject')
+  @RequirePermissions('vendor:approve')
   async rejectVendor(
     @Param('id') id: string,
     @Body('comments') comments?: string,
@@ -107,6 +113,7 @@ export class VendorController {
   }
 
   @Post(':id/block')
+  @RequirePermissions('vendor:edit')
   async blockVendor(
     @Param('id') id: string,
     @Body('reason') reason: string,
@@ -116,6 +123,7 @@ export class VendorController {
   }
 
   @Post(':id/activate')
+  @RequirePermissions('vendor:edit')
   async activateVendor(
     @Param('id') id: string,
     @CurrentUser() user?: AuthUser,
@@ -155,6 +163,7 @@ export class VendorController {
   }
 
   @Delete(':id/documents/:docId')
+  @RequirePermissions('vendor:delete')
   async deleteDocument(
     @Param('id') id: string,
     @Param('docId') docId: string,
@@ -169,6 +178,7 @@ export class VendorController {
   }
 
   @Post(':id/deactivate')
+  @RequirePermissions('vendor:edit')
   async deactivateVendor(
     @Param('id') id: string,
     @CurrentUser() user?: AuthUser,
@@ -177,6 +187,7 @@ export class VendorController {
   }
 
   @Delete(':id')
+  @RequirePermissions('vendor:delete')
   async deleteVendor(
     @Param('id') id: string,
     @CurrentUser() user?: AuthUser,

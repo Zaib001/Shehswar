@@ -14,6 +14,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { CurrentContext } from '../../core/decorators/current-context.decorator';
 import { PurchaseService } from './purchase.service';
@@ -26,6 +27,7 @@ export class PurchaseController {
 
   // GET /api/v1/purchases
   @Get()
+  @RequireAnyPermission('purchase_order:view', 'accounting:view', 'goods_receipt:view')
   async findAll(
     @CurrentUser() user: AuthUser,
     @CurrentContext() ctx: SecurityContext,
@@ -57,6 +59,7 @@ export class PurchaseController {
 
   // POST /api/v1/purchases/returns  — purchase return
   @Post('returns')
+  @RequireAnyPermission('purchase_order:create', 'accounting:create')
   async createReturn(
     @Body() dto: CreatePurchaseReturnDto,
     @CurrentUser() user: AuthUser,
@@ -71,6 +74,7 @@ export class PurchaseController {
 
   // GET /api/v1/purchases/returns
   @Get('returns')
+  @RequireAnyPermission('purchase_order:view', 'accounting:view')
   async findAllReturns(
     @CurrentUser() user: AuthUser,
     @CurrentContext() ctx?: SecurityContext,
@@ -161,6 +165,7 @@ export class PurchaseController {
 
   // POST /api/v1/purchases  — create DRAFT
   @Post()
+  @RequireAnyPermission('purchase_order:create', 'accounting:create')
   async create(
     @Body() dto: CreatePurchaseDto,
     @CurrentUser() user: AuthUser,
@@ -175,6 +180,7 @@ export class PurchaseController {
 
   // POST /api/v1/purchases/batch  — batch create from multi-date sheet
   @Post('batch')
+  @RequireAnyPermission('purchase_order:create', 'accounting:create')
   async createBatch(
     @Body() body: { purchases: CreatePurchaseDto[] } | CreatePurchaseDto[],
     @CurrentUser() user: AuthUser,
@@ -193,6 +199,7 @@ export class PurchaseController {
 
   // PATCH /api/v1/purchases/:id
   @Patch(':id')
+  @RequirePermissions('purchase_order:edit')
   async update(
     @Param('id') id: string,
     @Body() dto: Partial<CreatePurchaseDto>,
@@ -203,12 +210,14 @@ export class PurchaseController {
 
   // DELETE /api/v1/purchases/:id — reverse stock & ledger and delete
   @Delete(':id')
+  @RequirePermissions('purchase_order:delete')
   async delete(@Param('id') id: string, @CurrentUser() user: AuthUser) {
     return this.purchaseService.deletePurchase(id, user);
   }
 
   // POST /api/v1/purchases/:id/post  — atomic posting
   @Post(':id/post')
+  @RequireAnyPermission('purchase_order:create', 'purchase_order:submit', 'accounting:create')
   async post(@Param('id') id: string, @CurrentUser() user: AuthUser) {
     return this.purchaseService.postPurchase(id, user);
   }
@@ -221,6 +230,7 @@ export class PurchaseReturnsController {
   constructor(private readonly purchaseService: PurchaseService) {}
 
   @Get()
+  @RequireAnyPermission('purchase_order:view', 'accounting:view')
   async findAll(
     @CurrentUser() user: AuthUser,
     @CurrentContext() ctx?: SecurityContext,
@@ -239,6 +249,7 @@ export class PurchaseReturnsController {
   }
 
   @Post()
+  @RequireAnyPermission('purchase_order:create', 'accounting:create')
   async create(
     @Body() dto: CreatePurchaseReturnDto,
     @CurrentUser() user: AuthUser,

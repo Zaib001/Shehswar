@@ -30,6 +30,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { CurrentContext } from '../../core/decorators/current-context.decorator';
 import {
@@ -89,6 +90,7 @@ export class PricingController {
   }
 
   @Post('rate-lists')
+  @RequireAnyPermission('sales_order:modify_price', 'sales_order:create')
   async createRateList(
     @Body() dto: CreateRateListDto | UpsertRateListDto,
     @CurrentUser() user: AuthUser,
@@ -104,6 +106,7 @@ export class PricingController {
   }
 
   @Put('rate-lists/:id')
+  @RequirePermissions('sales_order:modify_price')
   async updateRateList(
     @Param('id') id: string,
     @Body() dto: UpdateRateListDto,
@@ -116,6 +119,7 @@ export class PricingController {
   }
 
   @Post('rate-lists/:id/versions')
+  @RequirePermissions('sales_order:modify_price')
   async createRateListVersion(
     @Param('id') id: string,
     @Body() dto: CreateRateListVersionDto,
@@ -128,6 +132,7 @@ export class PricingController {
   }
 
   @Post('rate-lists/:id/duplicate')
+  @RequirePermissions('sales_order:modify_price')
   async duplicateRateList(
     @Param('id') id: string,
     @Body() body: { newCode: string; newName: string },
@@ -137,6 +142,7 @@ export class PricingController {
   }
 
   @Delete('rate-lists/:id')
+  @RequirePermissions('sales_order:delete')
   async archiveRateList(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -148,6 +154,7 @@ export class PricingController {
   }
 
   @Post('rate-lists/:id/add-products')
+  @RequirePermissions('sales_order:modify_price')
   async addNewProductsToRateList(
     @Param('id') id: string,
     @Body() body: { productIds: string[] },
@@ -275,6 +282,7 @@ export class PricingController {
   }
 
   @Post('schemes')
+  @RequirePermissions('sales_order:modify_price')
   async createPricingScheme(
     @Body() dto: CreatePricingSchemeDto,
     @CurrentUser() user: AuthUser,
@@ -285,6 +293,7 @@ export class PricingController {
   }
 
   @Put('schemes/:id')
+  @RequirePermissions('sales_order:modify_price')
   async updatePricingScheme(
     @Param('id') id: string,
     @Body() dto: UpdatePricingSchemeDto,
@@ -294,6 +303,7 @@ export class PricingController {
   }
 
   @Delete('schemes/:id')
+  @RequirePermissions('sales_order:delete')
   async deletePricingScheme(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -316,6 +326,7 @@ export class PricingController {
   }
 
   @Put('authority-limits')
+  @RequirePermissions('sales_order:modify_price')
   async updateAuthorityLimit(
     @Body() dto: UpdatePricingAuthorityLimitDto,
     @CurrentUser() user: AuthUser,

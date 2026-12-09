@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions } from '../../core/decorators/require-permissions.decorator';
 import {
   VehiclesService,
   CreateVehicleDto,
@@ -78,6 +79,7 @@ export class VehiclesController {
   }
 
   @Post()
+  @RequirePermissions('vehicle:create')
   @ApiOperation({ summary: 'Create new vehicle in company fleet' })
   async createVehicle(@Body() dto: CreateVehicleDto, @Req() req: any) {
     const orgId = req.user?.organizationId || req.user?.orgId;
@@ -86,12 +88,14 @@ export class VehiclesController {
   }
 
   @Put(':id')
+  @RequirePermissions('vehicle:edit')
   @ApiOperation({ summary: 'Update vehicle record' })
   async updateVehicle(@Param('id') id: string, @Body() dto: Partial<CreateVehicleDto>) {
     return this.vehiclesService.updateVehicle(id, dto);
   }
 
   @Post(':id/assign')
+  @RequirePermissions('vehicle:edit')
   @ApiOperation({ summary: 'Vehicle Takeover / Assignment to Employee' })
   async assignVehicle(
     @Param('id') id: string,

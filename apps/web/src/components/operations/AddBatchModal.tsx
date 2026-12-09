@@ -12,6 +12,8 @@ import {
   IconTag,
 } from '../icons';
 import { useToast } from '../../context/toast-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 
 export interface BatchRecord {
@@ -50,6 +52,10 @@ export const AddBatchModal: React.FC<AddBatchModalProps> = ({
 }) => {
   const { showToast } = useToast();
 
+  const { user } = useAuth();
+  const canCreateBatch = hasPermission(user, 'finished_batch:create');
+  const canEditBatch = hasPermission(user, 'finished_batch:edit');
+  const canDeleteBatch = hasPermission(user, 'finished_batch:delete');
   const [batches, setBatches] = useState<BatchRecord[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -711,24 +717,26 @@ export const AddBatchModal: React.FC<AddBatchModalProps> = ({
                   </Button>
                 )}
 
-                <Button
-                  ref={saveButtonRef}
-                  variant="primary"
-                  size="sm"
-                  type="submit"
-                  isLoading={isSaving}
-                  style={{
-                    backgroundColor: editingBatchId ? '#2563eb' : '#059669',
-                    borderColor: editingBatchId ? '#2563eb' : '#059669',
-                    color: '#ffffff',
-                    fontWeight: 700,
-                    padding: '0 16px',
-                    height: '36px',
-                  }}
-                >
-                  <IconCheck size={14} />
-                  {editingBatchId ? 'Update Batch' : 'Save & Assign Batch'}
-                </Button>
+                {(editingBatchId ? canEditBatch : canCreateBatch) && (
+                  <Button
+                    ref={saveButtonRef}
+                    variant="primary"
+                    size="sm"
+                    type="submit"
+                    isLoading={isSaving}
+                    style={{
+                      backgroundColor: editingBatchId ? '#2563eb' : '#059669',
+                      borderColor: editingBatchId ? '#2563eb' : '#059669',
+                      color: '#ffffff',
+                      fontWeight: 700,
+                      padding: '0 16px',
+                      height: '36px',
+                    }}
+                  >
+                    <IconCheck size={14} />
+                    {editingBatchId ? 'Update Batch' : 'Save & Assign Batch'}
+                  </Button>
+                )}
               </div>
             </div>
           </form>
@@ -814,7 +822,9 @@ export const AddBatchModal: React.FC<AddBatchModalProps> = ({
                     return (
                       <tr
                         key={b.id}
-                        onDoubleClick={() => handleEditClick(b)}
+                        onDoubleClick={() => {
+                          if (canEditBatch) handleEditClick(b);
+                        }}
                         title="Double-click to edit batch details"
                         style={{
                           borderBottom: '1px solid #f1f5f9',
@@ -930,42 +940,46 @@ export const AddBatchModal: React.FC<AddBatchModalProps> = ({
 
                         <td style={{ padding: '8px 14px', textAlign: 'right' }}>
                           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px' }}>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleEditClick(b);
-                              }}
-                              style={{
-                                background: 'none',
-                                border: 'none',
-                                color: '#2563eb',
-                                cursor: 'pointer',
-                                padding: '3px',
-                                borderRadius: '4px',
-                              }}
-                              title="Edit batch specifications"
-                            >
-                              <IconEdit size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDelete(b.id);
-                              }}
-                              style={{
-                                background: 'none',
-                                border: 'none',
-                                color: '#dc2626',
-                                cursor: 'pointer',
-                                padding: '3px',
-                                borderRadius: '4px',
-                              }}
-                              title="Delete batch"
-                            >
-                              <IconTrash size={14} />
-                            </button>
+                            {canEditBatch && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleEditClick(b);
+                                }}
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  color: '#2563eb',
+                                  cursor: 'pointer',
+                                  padding: '3px',
+                                  borderRadius: '4px',
+                                }}
+                                title="Edit batch specifications"
+                              >
+                                <IconEdit size={14} />
+                              </button>
+                            )}
+                            {canDeleteBatch && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDelete(b.id);
+                                }}
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  color: '#dc2626',
+                                  cursor: 'pointer',
+                                  padding: '3px',
+                                  borderRadius: '4px',
+                                }}
+                                title="Delete batch"
+                              >
+                                <IconTrash size={14} />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>

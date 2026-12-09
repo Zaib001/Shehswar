@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import {
   FinancialTransactionsService,
   CreateFinancialTransactionDto,
@@ -28,12 +29,14 @@ export class FinancialTransactionsController {
   constructor(private readonly service: FinancialTransactionsService) {}
 
   @Get('bank-accounts')
+  @RequireAnyPermission('accounting:view', 'collection:view', 'provisional_receipt:view')
   @ApiOperation({ summary: 'List all dynamic bank accounts with authoritative balances' })
   async getBankAccounts(@Query('companyId') companyId?: string) {
     return this.service.getBankAccounts(companyId);
   }
 
   @Post('bank-accounts')
+  @RequirePermissions('accounting:create')
   @ApiOperation({ summary: 'Create new dynamic Bank Account' })
   async createBankAccount(@Body() dto: CreateBankAccountDto, @Req() req: any) {
     const orgId = req.user?.organizationId || req.user?.orgId;
@@ -52,6 +55,7 @@ export class FinancialTransactionsController {
   }
 
   @Get('reports')
+  @RequireAnyPermission('accounting:view', 'collection:view', 'report:view')
   @ApiOperation({ summary: 'Cash & Bank Reports with Bank-Wise Comparison and Period Filters' })
   async getCashBankReports(
     @Query('companyId') companyId?: string,
@@ -142,6 +146,7 @@ export class FinancialTransactionsController {
   }
 
   @Post('cash-receipt')
+  @RequireAnyPermission('accounting:create', 'collection:create')
   @ApiOperation({ summary: 'Record Cash Receipt (Debit Cash 101000, Credit Contra Account)' })
   async createCashReceipt(@Body() dto: Omit<CreateFinancialTransactionDto, 'transactionType'>, @Req() req: any) {
     const orgId = req.user?.organizationId || req.user?.orgId;
@@ -155,6 +160,7 @@ export class FinancialTransactionsController {
   }
 
   @Post('cash-payment')
+  @RequirePermissions('accounting:create')
   @ApiOperation({ summary: 'Record Cash Payment (Debit Contra Account, Credit Cash 101000)' })
   async createCashPayment(@Body() dto: Omit<CreateFinancialTransactionDto, 'transactionType'>, @Req() req: any) {
     const orgId = req.user?.organizationId || req.user?.orgId;
@@ -168,6 +174,7 @@ export class FinancialTransactionsController {
   }
 
   @Post('bank-receipt')
+  @RequireAnyPermission('accounting:create', 'collection:create')
   @ApiOperation({ summary: 'Record Bank Receipt (Debit Bank 102000, Credit Contra Account)' })
   async createBankReceipt(@Body() dto: Omit<CreateFinancialTransactionDto, 'transactionType'>, @Req() req: any) {
     const orgId = req.user?.organizationId || req.user?.orgId;
@@ -181,6 +188,7 @@ export class FinancialTransactionsController {
   }
 
   @Post('bank-payment')
+  @RequirePermissions('accounting:create')
   @ApiOperation({ summary: 'Record Bank Payment (Debit Contra Account, Credit Bank 102000)' })
   async createBankPayment(@Body() dto: Omit<CreateFinancialTransactionDto, 'transactionType'>, @Req() req: any) {
     const orgId = req.user?.organizationId || req.user?.orgId;
@@ -194,6 +202,7 @@ export class FinancialTransactionsController {
   }
 
   @Post('salary-payment')
+  @RequireAnyPermission('accounting:create', 'employee_cost:create')
   @ApiOperation({ summary: 'Record Employee Salary Payment with GL Posting' })
   async createSalaryPayment(@Body() dto: any, @Req() req: any) {
     const orgId = req.user?.organizationId || req.user?.orgId;
@@ -212,6 +221,7 @@ export class FinancialTransactionsController {
   }
 
   @Delete(':id')
+  @RequirePermissions('accounting:delete')
   @ApiOperation({ summary: 'Delete financial transaction, reverse GL entries, and restore party balances' })
   async deleteTransaction(@Param('id') id: string, @Req() req: any) {
     const actor = req.user;

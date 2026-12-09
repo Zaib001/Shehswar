@@ -45,11 +45,15 @@ import {
 } from '../icons';
 import { useToast } from '../../context/toast-context';
 import { useCompany } from '../../context/company-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { exportProvisionalReceiptToPdf } from '../../lib/pdf-export';
 
 export const ProvisionalReceiptsView: React.FC = () => {
   const { showToast } = useToast();
+  const { user } = useAuth();
+  const canReversePr = hasPermission(user, 'provisional_receipt:delete');
   const notify = (message: string, type: 'success' | 'error' | 'info' | 'warning' = 'info') => {
     showToast({ title: type === 'error' ? 'Error' : type === 'success' ? 'Success' : 'Notice', message, type });
   };
@@ -1085,7 +1089,7 @@ const extractArray = (res: any): any[] => {
                             <IconDownload size={13} /> PDF
                           </Button>
 
-                          {pr.status !== 'REVERSED' && (
+                          {pr.status !== 'REVERSED' && canReversePr && (
                             <Button
                               variant="secondary"
                               size="sm"

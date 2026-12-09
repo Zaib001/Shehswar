@@ -120,6 +120,7 @@ export enum Resource {
   CREDIT_CONTROL = 'credit_control',
   EMPLOYEE_COST = 'employee_cost',
   EXPENSE_CONTROL = 'expense_control',
+  PROVISIONAL_RECEIPT = 'provisional_receipt',
 }
 
 export enum EmployeeCostStatus {

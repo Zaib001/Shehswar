@@ -35,6 +35,8 @@ import {
 } from '../icons';
 import { useToast } from '../../context/toast-context';
 import { useCompany } from '../../context/company-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { cleanPackSize } from './PurchaseOrdersView';
 
@@ -230,6 +232,8 @@ export function getTypeBadgeInfo(itemType: string): {
 export const WarehouseStockView: React.FC = () => {
   const { showToast } = useToast();
   const { activeCompanyId } = useCompany();
+  const { user } = useAuth();
+  const canDeleteStock = hasPermission(user, 'warehouse:delete');
   const [stocks, setStocks] = useState<WarehouseStockRecord[]>([]);
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -808,27 +812,28 @@ export const WarehouseStockView: React.FC = () => {
     {
       key: 'actions',
       header: '',
-      render: (s) => (
-        <button
-          type="button"
-          disabled={isActionLoading}
-          onClick={() => handleDeleteStockItem(s)}
-          style={{
-            border: 'none',
-            background: 'none',
-            color: '#94a3b8',
-            cursor: 'pointer',
-            padding: '4px 6px',
-            borderRadius: '4px',
-            transition: 'color 0.15s ease',
-          }}
-          onMouseEnter={(e) => (e.currentTarget.style.color = '#ef4444')}
-          onMouseLeave={(e) => (e.currentTarget.style.color = '#94a3b8')}
-          title="Delete Stock Record"
-        >
-          <IconTrash size={13} />
-        </button>
-      ),
+      render: (s) =>
+        canDeleteStock ? (
+          <button
+            type="button"
+            disabled={isActionLoading}
+            onClick={() => handleDeleteStockItem(s)}
+            style={{
+              border: 'none',
+              background: 'none',
+              color: '#94a3b8',
+              cursor: 'pointer',
+              padding: '4px 6px',
+              borderRadius: '4px',
+              transition: 'color 0.15s ease',
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.color = '#ef4444')}
+            onMouseLeave={(e) => (e.currentTarget.style.color = '#94a3b8')}
+            title="Delete Stock Record"
+          >
+            <IconTrash size={13} />
+          </button>
+        ) : null,
     },
   ];
 
@@ -841,14 +846,16 @@ export const WarehouseStockView: React.FC = () => {
           <Button variant="secondary" onClick={() => loadData()} disabled={isActionLoading}>
             <IconRefresh size={15} /> Refresh Stock
           </Button>
-          <Button
-            variant="outline"
-            onClick={handlePurgeAllStock}
-            disabled={isActionLoading || stocks.length === 0}
-            style={{ color: '#ef4444', borderColor: '#fca5a5' }}
-          >
-            <IconTrash size={15} /> Purge All
-          </Button>
+          {canDeleteStock && (
+            <Button
+              variant="outline"
+              onClick={handlePurgeAllStock}
+              disabled={isActionLoading || stocks.length === 0}
+              style={{ color: '#ef4444', borderColor: '#fca5a5' }}
+            >
+              <IconTrash size={15} /> Purge All
+            </Button>
+          )}
         </div>
       }
     >
@@ -884,7 +891,7 @@ export const WarehouseStockView: React.FC = () => {
       </div>
 
       {/* ── Bulk Action Toolbar ──────────────────────────────────────────── */}
-      {selectedStockIds.length > 0 && (
+      {selectedStockIds.length > 0 && canDeleteStock && (
         <div
           style={{
             display: 'flex',

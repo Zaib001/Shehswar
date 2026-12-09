@@ -5,6 +5,8 @@ import { ApiClient } from '../../lib/api-client';
 import { ListPageTemplate, FormPageTemplate } from '../templates';
 import { Card, CardContent, Button, Input, Select, DataTable, KpiCard, StatusBadge, TableSkeleton, EmptyState, ErrorState, SearchableCombobox } from '../ui';
 import { useToast } from '../../context/toast-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { IconPackage, IconPlus, IconRefresh, IconDownload, IconEdit, IconCheck, IconTrash } from '../icons';
 
 interface RawMaterial {
@@ -52,6 +54,9 @@ export const RawMaterialsView: React.FC = () => {
   const [hazardFilter, setHazardFilter] = useState('ALL');
   const [isSaving, setIsSaving] = useState(false);
   const { showToast } = useToast();
+  const { user } = useAuth();
+  const canEditMaterial = hasPermission(user, 'raw_material:edit');
+  const canDeleteMaterial = hasPermission(user, 'raw_material:delete');
 
   const [formData, setFormData] = useState({
     code: '',
@@ -460,51 +465,55 @@ export const RawMaterialsView: React.FC = () => {
       label: '',
       render: (row: RawMaterial) => (
         <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<IconEdit size={14} />}
-            onClick={() => {
-              setSelectedMaterial(row);
-              const custom = (row as any).customFields || {};
-              setFormData({
-                code: row.code,
-                name: row.name,
-                description: row.description || '',
-                categoryId: row.categoryId,
-                uomId: row.uomId,
-                purchaseUomId: row.purchaseUomId || row.uomId,
-                purchaseConversionFactor: row.purchaseConversionFactor ? row.purchaseConversionFactor.toString() : '1',
-                grade: row.grade || '',
-                specifications: row.specifications || '',
-                minStock: row.minStock !== undefined ? row.minStock.toString() : '',
-                reorderPoint: row.reorderPoint !== undefined ? row.reorderPoint.toString() : '',
-                leadTimeDays: row.leadTimeDays !== undefined ? row.leadTimeDays.toString() : '',
-                isHazardous: row.isHazardous,
-                storageRequirements: row.storageRequirements || '',
-                standardCost: row.standardCost !== undefined ? row.standardCost.toString() : '',
-                isActive: row.isActive,
-                purchaseMode: custom.purchaseMode || (Number(row.purchaseConversionFactor) > 1 ? 'PACKAGED' : 'BULK'),
-                containerType: custom.containerType || 'Drum (200L)',
-                packageCount: custom.packageCount !== undefined && custom.packageCount !== null ? custom.packageCount.toString() : '',
-                capacityPerPackage: custom.capacityPerPackage !== undefined && custom.capacityPerPackage !== null ? custom.capacityPerPackage.toString() : (row.purchaseConversionFactor ? row.purchaseConversionFactor.toString() : '200'),
-                totalPurchasedVolume: custom.totalPurchasedVolume !== undefined && custom.totalPurchasedVolume !== null ? custom.totalPurchasedVolume.toString() : (row.totalBulkVolume ? row.totalBulkVolume.toString() : ''),
-                totalPurchaseValue: custom.totalPurchaseValue !== undefined && custom.totalPurchaseValue !== null ? custom.totalPurchaseValue.toString() : (row.totalPurchasedValue ? row.totalPurchasedValue.toString() : ''),
-              });
-              setMode('edit');
-            }}
-          >
-            Edit
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            style={{ color: '#DC2626' }}
-            icon={<IconTrash size={14} />}
-            onClick={() => setDeletingMaterial(row)}
-          >
-            Delete
-          </Button>
+          {canEditMaterial && (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<IconEdit size={14} />}
+              onClick={() => {
+                setSelectedMaterial(row);
+                const custom = (row as any).customFields || {};
+                setFormData({
+                  code: row.code,
+                  name: row.name,
+                  description: row.description || '',
+                  categoryId: row.categoryId,
+                  uomId: row.uomId,
+                  purchaseUomId: row.purchaseUomId || row.uomId,
+                  purchaseConversionFactor: row.purchaseConversionFactor ? row.purchaseConversionFactor.toString() : '1',
+                  grade: row.grade || '',
+                  specifications: row.specifications || '',
+                  minStock: row.minStock !== undefined ? row.minStock.toString() : '',
+                  reorderPoint: row.reorderPoint !== undefined ? row.reorderPoint.toString() : '',
+                  leadTimeDays: row.leadTimeDays !== undefined ? row.leadTimeDays.toString() : '',
+                  isHazardous: row.isHazardous,
+                  storageRequirements: row.storageRequirements || '',
+                  standardCost: row.standardCost !== undefined ? row.standardCost.toString() : '',
+                  isActive: row.isActive,
+                  purchaseMode: custom.purchaseMode || (Number(row.purchaseConversionFactor) > 1 ? 'PACKAGED' : 'BULK'),
+                  containerType: custom.containerType || 'Drum (200L)',
+                  packageCount: custom.packageCount !== undefined && custom.packageCount !== null ? custom.packageCount.toString() : '',
+                  capacityPerPackage: custom.capacityPerPackage !== undefined && custom.capacityPerPackage !== null ? custom.capacityPerPackage.toString() : (row.purchaseConversionFactor ? row.purchaseConversionFactor.toString() : '200'),
+                  totalPurchasedVolume: custom.totalPurchasedVolume !== undefined && custom.totalPurchasedVolume !== null ? custom.totalPurchasedVolume.toString() : (row.totalBulkVolume ? row.totalBulkVolume.toString() : ''),
+                  totalPurchaseValue: custom.totalPurchaseValue !== undefined && custom.totalPurchaseValue !== null ? custom.totalPurchaseValue.toString() : (row.totalPurchasedValue ? row.totalPurchasedValue.toString() : ''),
+                });
+                setMode('edit');
+              }}
+            >
+              Edit
+            </Button>
+          )}
+          {canDeleteMaterial && (
+            <Button
+              variant="ghost"
+              size="sm"
+              style={{ color: '#DC2626' }}
+              icon={<IconTrash size={14} />}
+              onClick={() => setDeletingMaterial(row)}
+            >
+              Delete
+            </Button>
+          )}
         </div>
       ),
     },

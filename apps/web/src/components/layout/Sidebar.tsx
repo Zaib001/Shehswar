@@ -14,6 +14,7 @@
 import React, { useState, useMemo } from 'react';
 import { useAuth } from '../../context/auth-context';
 import { useCompany } from '../../context/company-context';
+import { isRoutePermittedForUser } from '../../lib/rbac';
 import {
   IconDashboard,
   IconShield,
@@ -50,93 +51,7 @@ export interface SidebarProps {
 }
 
 function isRoutePermitted(routeId: string, user: any): boolean {
-  if (!user) return false;
-  if (user.isSuperAdmin) return true;
-
-  const permissions: string[] = user.permissions || [];
-
-  switch (routeId) {
-    case 'organizations':
-    case 'companies':
-    case 'plants':
-    case 'branches':
-    case 'departments':
-    case 'warehouses':
-    case 'employees':
-    case 'material-categories':
-    case 'raw-materials':
-    case 'packing-materials':
-    case 'intercompany-pricing':
-      return permissions.includes('company:view') || permissions.includes('organization:view') || user.isSuperAdmin;
-    case 'all-products':
-    case 'finished-products':
-      return (
-        permissions.includes('finished_product:view') ||
-        permissions.includes('finished_product:create') ||
-        permissions.includes('finished_product:edit') ||
-        permissions.includes('company:view') ||
-        permissions.includes('organization:view') ||
-        user.isSuperAdmin
-      );
-    case 'product-categories':
-      return (
-        permissions.includes('product_category:view') ||
-        permissions.includes('finished_product:view') ||
-        permissions.includes('finished_product:create') ||
-        permissions.includes('company:view') ||
-        permissions.includes('organization:view') ||
-        user.isSuperAdmin
-      );
-    case 'pack-sizes':
-      return (
-        permissions.includes('pack_size:view') ||
-        permissions.includes('finished_product:view') ||
-        permissions.includes('finished_product:create') ||
-        permissions.includes('company:view') ||
-        permissions.includes('organization:view') ||
-        user.isSuperAdmin
-      );
-    case 'uoms':
-      return (
-        permissions.includes('uom:view') ||
-        permissions.includes('finished_product:view') ||
-        permissions.includes('finished_product:create') ||
-        permissions.includes('company:view') ||
-        permissions.includes('organization:view') ||
-        user.isSuperAdmin
-      );
-    case 'users':
-    case 'roles':
-    case 'permissions':
-      return permissions.includes('user:view') || permissions.includes('role:view');
-    case 'document-numbering':
-    case 'settings':
-      return permissions.includes('setting:view') || permissions.includes('document_sequence:view');
-    case 'audit-logs':
-      return permissions.includes('audit_log:view');
-    case 'approvals':
-      return permissions.includes('approval_workflow:view') || permissions.includes('approval_workflow:approve');
-    case 'dashboard':
-    case 'purchases':
-    case 'purchase-orders':
-    case 'purchase-cash-payments':
-    case 'purchase-returns':
-    case 'dealers':
-    case 'rate-lists':
-    case 'sales-orders':
-    case 'sales-invoices':
-    case 'sales-returns':
-    case 'dealer-payments':
-    case 'market-management':
-    case 'market-performance':
-    case 'intercompany-transfers':
-    case 'warehouse-stock':
-    case 'gate-passes':
-    case 'notifications':
-      return true;
-    default:
-      return true;
-  }
+  return isRoutePermittedForUser(routeId, user).permitted;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -299,6 +214,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         children: [
           { id: 'warehouses', label: 'Warehouses Master' },
           { id: 'warehouse-stock', label: 'Stock On Hand & Valuation' },
+          { id: 'procurement-grn', label: 'Goods Receipt (GRN / QC)' },
           { id: 'intercompany-transfers', label: 'Intercompany Transfers' },
           { id: 'gate-passes', label: 'Gate Passes (In/Out)' },
         ],

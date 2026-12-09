@@ -16,6 +16,8 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { ApiClient } from '../../lib/api-client';
 import { useToast } from '../../context/toast-context';
 import { useCompany } from '../../context/company-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { ListPageTemplate } from '../templates';
 import {
   Card,
@@ -88,6 +90,10 @@ interface FinishedProductItem {
 export const FinishedProductsView: React.FC = () => {
   const { showToast } = useToast();
   const { activeCompany, isParentActive, activeCompanyId } = useCompany();
+  const { user } = useAuth();
+  const canCreateProduct = hasPermission(user, 'finished_product:create');
+  const canEditProduct = hasPermission(user, 'finished_product:edit');
+  const canDeleteProduct = hasPermission(user, 'finished_product:delete');
   const [products, setProducts] = useState<FinishedProductItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -590,11 +596,11 @@ export const FinishedProductsView: React.FC = () => {
               title={
                 breakdowns.length > 0
                   ? breakdowns
-                      .map((b) => `${b.warehouseName}: ${Number(b.quantityOnHand).toLocaleString()} ${row.packingUnit || 'Units'}`)
-                      .join('\n')
+                    .map((b) => `${b.warehouseName}: ${Number(b.quantityOnHand).toLocaleString()} ${row.packingUnit || 'Units'}`)
+                    .join('\n')
                   : hasStock
-                  ? `${stockQty.toLocaleString()} ${row.packingUnit || 'Units'} available`
-                  : 'Zero stock in warehouse'
+                    ? `${stockQty.toLocaleString()} ${row.packingUnit || 'Units'} available`
+                    : 'Zero stock in warehouse'
               }
             >
               {hasStock ? (
@@ -815,16 +821,18 @@ export const FinishedProductsView: React.FC = () => {
       align: 'right' as const,
       render: (row: FinishedProductItem) => (
         <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<IconEdit size={14} />}
-            onClick={() => setEditingProduct(row)}
-            title="Edit Finished Product & PPC (or Double-Click row)"
-            style={{ color: '#047857', backgroundColor: '#f0fdf4', borderColor: '#bbf7d0', fontSize: '0.75rem', height: '28px', padding: '0 8px' }}
-          >
-            Edit
-          </Button>
+          {canEditProduct && (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<IconEdit size={14} />}
+              onClick={() => setEditingProduct(row)}
+              title="Edit Finished Product & PPC (or Double-Click row)"
+              style={{ color: '#047857', backgroundColor: '#f0fdf4', borderColor: '#bbf7d0', fontSize: '0.75rem', height: '28px', padding: '0 8px' }}
+            >
+              Edit
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="sm"
@@ -844,22 +852,24 @@ export const FinishedProductsView: React.FC = () => {
               Cost Engine
             </Button>
           )}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setProductToDelete(row)}
-            style={{
-              color: '#DC2626',
-              backgroundColor: '#FEF2F2',
-              borderColor: '#FEE2E2',
-              fontSize: '0.75rem',
-              height: '28px',
-              padding: '0 8px',
-            }}
-            title="Delete Finished Product"
-          >
-            Delete
-          </Button>
+          {canDeleteProduct && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setProductToDelete(row)}
+              style={{
+                color: '#DC2626',
+                backgroundColor: '#FEF2F2',
+                borderColor: '#FEE2E2',
+                fontSize: '0.75rem',
+                height: '28px',
+                padding: '0 8px',
+              }}
+              title="Delete Finished Product"
+            >
+              Delete
+            </Button>
+          )}
         </div>
       ),
     },
@@ -879,15 +889,17 @@ export const FinishedProductsView: React.FC = () => {
       ]}
       actions={
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <Button
-            variant="outline"
-            size="sm"
-            startIcon={<IconDownload size={14} />}
-            onClick={() => setIsImportOpen(true)}
-          >
-            Import Products
-          </Button>
-          {isParentActive && (
+          {canCreateProduct && (
+            <Button
+              variant="outline"
+              size="sm"
+              startIcon={<IconDownload size={14} />}
+              onClick={() => setIsImportOpen(true)}
+            >
+              Import Products
+            </Button>
+          )}
+          {isParentActive && canDeleteProduct && (
             <Button
               variant="outline"
               size="sm"
@@ -907,15 +919,17 @@ export const FinishedProductsView: React.FC = () => {
           >
             Refresh
           </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            startIcon={<IconPlus size={14} />}
-            onClick={() => setIsAddItemOpen(true)}
-            style={{ backgroundColor: '#10B981', borderColor: '#10B981', color: '#fff' }}
-          >
-            + Add Product
-          </Button>
+          {canCreateProduct && (
+            <Button
+              variant="primary"
+              size="sm"
+              startIcon={<IconPlus size={14} />}
+              onClick={() => setIsAddItemOpen(true)}
+              style={{ backgroundColor: '#10B981', borderColor: '#10B981', color: '#fff' }}
+            >
+              + Add Product
+            </Button>
+          )}
         </div>
       }
     >
@@ -980,15 +994,17 @@ export const FinishedProductsView: React.FC = () => {
             <Button size="sm" variant="ghost" onClick={() => setSelectedProductIds([])}>
               Deselect All
             </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              style={{ backgroundColor: '#DC2626', borderColor: '#DC2626', color: '#fff' }}
-              startIcon={<IconTrash size={14} />}
-              onClick={handleDeleteSelected}
-            >
-              Delete Selected ({selectedProductIds.length})
-            </Button>
+            {canDeleteProduct && (
+              <Button
+                size="sm"
+                variant="primary"
+                style={{ backgroundColor: '#DC2626', borderColor: '#DC2626', color: '#fff' }}
+                startIcon={<IconTrash size={14} />}
+                onClick={handleDeleteSelected}
+              >
+                Delete Selected ({selectedProductIds.length})
+              </Button>
+            )}
           </div>
         </div>
       )}
@@ -1064,8 +1080,8 @@ export const FinishedProductsView: React.FC = () => {
               ? 'No products match your current search or filter criteria.'
               : 'No finished products have been registered yet.'
           }
-          actionLabel="+ Add First Item"
-          onAction={() => setIsAddItemOpen(true)}
+          actionLabel={canCreateProduct ? '+ Add First Item' : undefined}
+          onAction={canCreateProduct ? () => setIsAddItemOpen(true) : undefined}
         />
       ) : (
         <DataTable
@@ -1073,7 +1089,10 @@ export const FinishedProductsView: React.FC = () => {
           data={filteredProducts}
           searchable={false}
           pageSize={10}
-          onRowDoubleClick={(row) => setEditingProduct(row)}
+          onRowDoubleClick={(row) => {
+            if (canEditProduct) setEditingProduct(row);
+            else setViewingProduct(row);
+          }}
         />
       )}
 
@@ -1103,18 +1122,20 @@ export const FinishedProductsView: React.FC = () => {
                 Delete Product
               </Button>
               <div style={{ display: 'flex', gap: '8px' }}>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => {
-                    const target = viewingProduct;
-                    setViewingProduct(null);
-                    setEditingProduct(target);
-                  }}
-                  style={{ backgroundColor: '#059669', borderColor: '#059669', color: '#fff' }}
-                >
-                  <IconEdit size={14} /> Edit Product
-                </Button>
+                {canEditProduct && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      const target = viewingProduct;
+                      setViewingProduct(null);
+                      setEditingProduct(target);
+                    }}
+                    style={{ backgroundColor: '#059669', borderColor: '#059669', color: '#fff' }}
+                  >
+                    <IconEdit size={14} /> Edit Product
+                  </Button>
+                )}
                 {isParentActive && (
                   <Button
                     variant="secondary"

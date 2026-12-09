@@ -23,6 +23,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { CurrentContext } from '../../core/decorators/current-context.decorator';
 import { SalesService } from './sales.service';
@@ -120,6 +121,7 @@ export class DealersController {
   }
 
   @Post()
+  @RequireAnyPermission('dealer:create', 'accounting:create')
   async create(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -135,6 +137,7 @@ export class DealersController {
   }
 
   @Patch(':id')
+  @RequirePermissions('dealer:edit')
   async update(
     @Param('id') id: string,
     @Body() dto: any,
@@ -151,11 +154,13 @@ export class DealersController {
   }
 
   @Delete('purge/all')
+  @RequirePermissions('dealer:delete')
   async purgeAllDealers(@CurrentUser() user: AuthUser) {
     return this.salesService.deleteAllDealers(user);
   }
 
   @Delete(':id')
+  @RequirePermissions('dealer:delete')
   async delete(
     @Param('id') id: string,
     @Query('force') force: string,
@@ -171,6 +176,7 @@ export class DealersController {
   }
 
   @Post(':id/assign-officers')
+  @RequirePermissions('dealer:edit')
   async assignOfficers(
     @Param('id') id: string,
     @Body('userIds') userIds: string[],
@@ -296,6 +302,7 @@ export class SalesOrdersController {
   }
 
   @Patch(':id/acknowledgement')
+  @RequireAnyPermission('dispatch:create', 'sales_order:edit')
   async toggleAcknowledgement(
     @Param('id') id: string,
     @Body('isAcknowledged') isAcknowledged: boolean,
@@ -319,6 +326,7 @@ export class SalesOrdersController {
   }
 
   @Post()
+  @RequireAnyPermission('sales_order:create', 'accounting:create')
   async create(
     @Body() dto: CreateSalesOrderDto,
     @CurrentUser() user: AuthUser,
@@ -334,6 +342,7 @@ export class SalesOrdersController {
   }
 
   @Patch(':id')
+  @RequirePermissions('sales_order:edit')
   async update(
     @Param('id') id: string,
     @Body() dto: any,
@@ -344,6 +353,7 @@ export class SalesOrdersController {
   }
 
   @Put(':id')
+  @RequirePermissions('sales_order:edit')
   async replace(
     @Param('id') id: string,
     @Body() dto: any,
@@ -354,6 +364,7 @@ export class SalesOrdersController {
   }
 
   @Patch(':id/approve')
+  @RequireAnyPermission('sales_order:approve', 'invoice:create')
   async approve(
     @Param('id') id: string,
     @Body() dto: ApproveSalesOrderDto,
@@ -364,6 +375,7 @@ export class SalesOrdersController {
   }
 
   @Patch(':id/reject')
+  @RequirePermissions('sales_order:approve')
   async reject(
     @Param('id') id: string,
     @Body('rejectionReason') rejectionReason: string,
@@ -374,6 +386,7 @@ export class SalesOrdersController {
   }
 
   @Post(':id/convert-to-sale')
+  @RequireAnyPermission('invoice:create', 'dispatch:create', 'sales_order:create')
   async convertToSale(
     @Param('id') id: string,
     @Body() body: { warehouseId: string; items?: any[]; netAmount?: number; notes?: string; companyId?: string },
@@ -384,6 +397,7 @@ export class SalesOrdersController {
   }
 
   @Delete(':id')
+  @RequirePermissions('sales_order:delete')
   async deleteOrder(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -447,6 +461,7 @@ export class SalesInvoicesController {
   }
 
   @Post()
+  @RequireAnyPermission('invoice:create', 'sales_order:create', 'accounting:create')
   async create(
     @Body() dto: CreateSalesInvoiceDto,
     @CurrentUser() user: AuthUser,
@@ -462,11 +477,13 @@ export class SalesInvoicesController {
   }
 
   @Post(':id/post')
+  @RequireAnyPermission('invoice:create', 'accounting:create')
   async postInvoice(@Param('id') id: string, @CurrentUser() user: AuthUser) {
     return this.salesService.postInvoice(id, user);
   }
 
   @Delete(':id')
+  @RequirePermissions('invoice:delete')
   async deleteInvoice(@Param('id') id: string, @CurrentUser() user: AuthUser) {
     return this.salesService.deleteInvoice(id, user);
   }
@@ -502,6 +519,7 @@ export class SalesReturnsController {
   }
 
   @Post()
+  @RequireAnyPermission('invoice:create', 'sales_order:create', 'accounting:create')
   async create(@Body() dto: CreateSalesReturnDto, @CurrentUser() user: AuthUser) {
     return this.salesService.createSalesReturn(dto, user);
   }
@@ -539,6 +557,7 @@ export class DealerPaymentsController {
   }
 
   @Post()
+  @RequireAnyPermission('collection:create', 'accounting:create')
   async create(@Body() dto: any, @CurrentUser() user: AuthUser) {
     return this.salesService.createDealerPayment(dto, user);
   }
@@ -570,6 +589,7 @@ export class VendorPaymentsController {
   }
 
   @Post()
+  @RequireAnyPermission('collection:create', 'accounting:create')
   async create(@Body() dto: any, @CurrentUser() user: AuthUser) {
     return this.salesService.createVendorPayment(dto, user);
   }
@@ -648,6 +668,7 @@ export class WarehouseStockController {
   }
 
   @Delete('bulk')
+  @RequirePermissions('warehouse:delete')
   async deleteBulkStock(
     @Body('ids') ids: string[],
     @CurrentUser() user: AuthUser,
@@ -662,6 +683,7 @@ export class WarehouseStockController {
   }
 
   @Delete('purge/all')
+  @RequirePermissions('warehouse:delete')
   async purgeAllStock(
     @CurrentUser() user: AuthUser,
     @CurrentContext() ctx?: SecurityContext,
@@ -676,6 +698,7 @@ export class WarehouseStockController {
   }
 
   @Delete(':id')
+  @RequirePermissions('warehouse:delete')
   async deleteStockRecord(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,

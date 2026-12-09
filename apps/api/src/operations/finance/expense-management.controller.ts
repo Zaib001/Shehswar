@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions } from '../../core/decorators/require-permissions.decorator';
 import {
   ExpenseManagementService,
   CreateExpenseHeadDto,
@@ -33,6 +34,7 @@ export class ExpenseManagementController {
   constructor(private readonly service: ExpenseManagementService) {}
 
   @Get('hierarchy')
+  @RequirePermissions('expense_control:view')
   @ApiOperation({ summary: 'Get full Expense & Liability hierarchy grouped by 4 Main Divisions' })
   async getHierarchy(@Query('companyId') companyId?: string, @Req() req?: any) {
     const resolvedCompanyId = companyId || req?.user?.companyId || req?.headers?.['x-company-id'];
@@ -40,6 +42,7 @@ export class ExpenseManagementController {
   }
 
   @Get('heads')
+  @RequirePermissions('expense_control:view')
   @ApiOperation({ summary: 'List Expense Heads with optional Division and Status filters' })
   async getHeads(
     @Query('companyId') companyId?: string,
@@ -53,6 +56,7 @@ export class ExpenseManagementController {
   }
 
   @Post('heads')
+  @RequirePermissions('expense_control:create')
   @ApiOperation({ summary: 'Create new Expense Head' })
   async createHead(@Body() dto: CreateExpenseHeadDto, @Req() req: any) {
     const companyId = dto.companyId || req.user?.companyId || req.headers?.['x-company-id'];
@@ -61,6 +65,7 @@ export class ExpenseManagementController {
   }
 
   @Patch('heads/:id')
+  @RequirePermissions('expense_control:edit')
   @ApiOperation({ summary: 'Update Expense Head' })
   async updateHead(
     @Param('id') id: string,
@@ -72,6 +77,7 @@ export class ExpenseManagementController {
   }
 
   @Delete('heads/:id')
+  @RequirePermissions('expense_control:delete')
   @ApiOperation({ summary: 'Delete or Deactivate Expense Head' })
   async deleteHead(@Param('id') id: string, @Req() req: any) {
     const companyId = req.user?.companyId || req.headers?.['x-company-id'];
@@ -79,6 +85,7 @@ export class ExpenseManagementController {
   }
 
   @Post('sub-categories')
+  @RequirePermissions('expense_control:create')
   @ApiOperation({ summary: 'Create Sub-Category under an Expense Head' })
   async createSubCategory(@Body() dto: CreateExpenseSubCategoryDto, @Req() req: any) {
     const companyId = dto.companyId || req.user?.companyId || req.headers?.['x-company-id'];
@@ -87,6 +94,7 @@ export class ExpenseManagementController {
   }
 
   @Patch('sub-categories/:id')
+  @RequirePermissions('expense_control:edit')
   @ApiOperation({ summary: 'Update Sub-Category' })
   async updateSubCategory(
     @Param('id') id: string,
@@ -98,12 +106,14 @@ export class ExpenseManagementController {
   }
 
   @Delete('sub-categories/:id')
+  @RequirePermissions('expense_control:delete')
   @ApiOperation({ summary: 'Delete or Deactivate Sub-Category' })
   async deleteSubCategory(@Param('id') id: string) {
     return this.service.deleteSubCategory(id);
   }
 
   @Post('items')
+  @RequirePermissions('expense_control:create')
   @ApiOperation({ summary: 'Create Expense Item under Head or Sub-Category' })
   async createItem(@Body() dto: CreateExpenseItemDto, @Req() req: any) {
     const companyId = dto.companyId || req.user?.companyId || req.headers?.['x-company-id'];
@@ -112,6 +122,7 @@ export class ExpenseManagementController {
   }
 
   @Patch('items/:id')
+  @RequirePermissions('expense_control:edit')
   @ApiOperation({ summary: 'Update Expense Item' })
   async updateItem(
     @Param('id') id: string,
@@ -123,12 +134,14 @@ export class ExpenseManagementController {
   }
 
   @Delete('items/:id')
+  @RequirePermissions('expense_control:delete')
   @ApiOperation({ summary: 'Delete or Deactivate Expense Item' })
   async deleteItem(@Param('id') id: string) {
     return this.service.deleteExpenseItem(id);
   }
 
   @Get('reports')
+  @RequirePermissions('expense_control:view')
   @ApiOperation({ summary: 'Get Expense & Liability Reports by Division, Head, Sub-Category, Item and Date' })
   async getReports(
     @Query('companyId') companyId?: string,
@@ -153,6 +166,7 @@ export class ExpenseManagementController {
   }
 
   @Get('ledger')
+  @RequirePermissions('expense_control:view')
   @ApiOperation({ summary: 'Get Expense Ledger with running balances, opening balance, and item breakdown' })
   async getLedger(
     @Query('companyId') companyId?: string,
@@ -183,6 +197,7 @@ export class ExpenseManagementController {
   }
 
   @Get('cash-pr-summary')
+  @RequirePermissions('expense_control:view')
   @ApiOperation({ summary: 'Get Cash Movement & Provisional Receipt (PR) integration summary' })
   async getCashPrSummary(
     @Query('companyId') companyId?: string,

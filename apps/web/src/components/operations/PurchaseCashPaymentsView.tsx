@@ -22,6 +22,8 @@ import {
 } from '../icons';
 import { useToast } from '../../context/toast-context';
 import { useCompany } from '../../context/company-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { SourceDocumentDrillDownModal } from './SourceDocumentDrillDownModal';
 
@@ -120,6 +122,8 @@ export const PurchaseCashPaymentsView: React.FC<PurchaseCashPaymentsViewProps> =
 }) => {
   const { showToast } = useToast();
   const companyCtx = useCompany();
+  const { user: authUser } = useAuth();
+  const canDeleteCashPayment = hasPermission(authUser, 'accounting:delete');
 
   // Company selection state
   const [companies, setCompanies] = useState<any[]>([]);
@@ -1319,29 +1323,31 @@ export const PurchaseCashPaymentsView: React.FC<PurchaseCashPaymentsViewProps> =
                           >
                             <IconEye size={12} /> View
                           </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenDeleteModal(p);
-                            }}
-                            style={{
-                              padding: '4px 8px',
-                              borderRadius: '4px',
-                              border: '1px solid #fecaca',
-                              backgroundColor: '#fef2f2',
-                              cursor: 'pointer',
-                              fontSize: '11px',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              color: '#dc2626',
-                              fontWeight: 600,
-                            }}
-                            title="Delete Cash Payment voucher & reverse GL"
-                          >
-                            <IconTrash size={12} /> Delete
-                          </button>
+                          {canDeleteCashPayment && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenDeleteModal(p);
+                              }}
+                              style={{
+                                padding: '4px 8px',
+                                borderRadius: '4px',
+                                border: '1px solid #fecaca',
+                                backgroundColor: '#fef2f2',
+                                cursor: 'pointer',
+                                fontSize: '11px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                color: '#dc2626',
+                                fontWeight: 600,
+                              }}
+                              title="Delete Cash Payment voucher & reverse GL"
+                            >
+                              <IconTrash size={12} /> Delete
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

@@ -3,6 +3,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { ApiClient } from '../../lib/api-client';
 import { useToast } from '../../context/toast-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import {
   Card,
   CardHeader,
@@ -37,6 +39,9 @@ export interface InvoiceItemRow {
 
 export const SalesInvoicesView: React.FC<SalesInvoicesViewProps> = ({ onNavigateToOrders }) => {
   const { showToast } = useToast();
+  const { user } = useAuth();
+  const canCreateInvoice = hasPermission(user, 'invoice:create');
+  const canDeleteInvoice = hasPermission(user, 'invoice:delete');
   const [invoices, setInvoices] = useState<any[]>([]);
   const [dealers, setDealers] = useState<any[]>([]);
   const [warehouses, setWarehouses] = useState<any[]>([]);
@@ -509,40 +514,44 @@ export const SalesInvoicesView: React.FC<SalesInvoicesViewProps> = ({ onNavigate
             <IconFileText size={14} />
             View
           </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => openReturnModal(inv)}
-            style={{
-              fontWeight: 600,
-              fontSize: '12px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-            }}
-            title="Return items from this sales invoice"
-          >
-            <IconRotateCcw size={14} />
-            Return
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => handleDeleteInvoice(inv)}
-            style={{
-              fontWeight: 600,
-              fontSize: '12px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              color: '#ef4444',
-              borderColor: '#fca5a5',
-            }}
-            title="Delete this sales invoice"
-          >
-            <IconTrash size={14} />
-            Delete
-          </Button>
+          {canCreateInvoice && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => openReturnModal(inv)}
+              style={{
+                fontWeight: 600,
+                fontSize: '12px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+              }}
+              title="Return items from this sales invoice"
+            >
+              <IconRotateCcw size={14} />
+              Return
+            </Button>
+          )}
+          {canDeleteInvoice && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => handleDeleteInvoice(inv)}
+              style={{
+                fontWeight: 600,
+                fontSize: '12px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                color: '#ef4444',
+                borderColor: '#fca5a5',
+              }}
+              title="Delete this sales invoice"
+            >
+              <IconTrash size={14} />
+              Delete
+            </Button>
+          )}
         </div>
       ),
     },
@@ -607,23 +616,25 @@ export const SalesInvoicesView: React.FC<SalesInvoicesViewProps> = ({ onNavigate
             </Button>
           )}
 
-          <Button
-            variant="primary"
-            onClick={() => setIsCreateModalOpen(true)}
-            style={{
-              backgroundColor: '#10b981',
-              color: '#ffffff',
-              borderColor: '#059669',
-              fontWeight: 700,
-              boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-            }}
-          >
-            <IconPlus size={16} />
-            + Create Direct Sale Invoice
-          </Button>
+          {canCreateInvoice && (
+            <Button
+              variant="primary"
+              onClick={() => setIsCreateModalOpen(true)}
+              style={{
+                backgroundColor: '#10b981',
+                color: '#ffffff',
+                borderColor: '#059669',
+                fontWeight: 700,
+                boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+              }}
+            >
+              <IconPlus size={16} />
+              + Create Direct Sale Invoice
+            </Button>
+          )}
 
           <Button
             variant="secondary"

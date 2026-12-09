@@ -3,6 +3,7 @@
  */
 
 export * from './enums.js';
+export * from './rbac.js';
 export * from './security.js';
 export * from './api.js';
 export * from './events.js';

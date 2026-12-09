@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { GatePassService, CreateGatePassDto } from './gate-pass.service';
 import { AuthUser } from '@shehswar/types';
@@ -22,6 +23,7 @@ export class GatePassController {
   constructor(private readonly gatePassService: GatePassService) {}
 
   @Get()
+  @RequireAnyPermission('dispatch:view', 'warehouse:view')
   async findAll(
     @CurrentUser() user: AuthUser,
     @Query('gatePassType') gatePassType?: string,
@@ -40,11 +42,13 @@ export class GatePassController {
   }
 
   @Get(':id')
+  @RequireAnyPermission('dispatch:view', 'warehouse:view')
   async findOne(@Param('id') id: string, @CurrentUser() user: AuthUser) {
     return this.gatePassService.findOne(id, user.companyId);
   }
 
   @Post()
+  @RequirePermissions('dispatch:create')
   async create(@Body() dto: CreateGatePassDto, @CurrentUser() user: AuthUser) {
     return this.gatePassService.create(dto, user);
   }

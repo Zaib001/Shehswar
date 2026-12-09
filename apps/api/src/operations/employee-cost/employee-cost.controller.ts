@@ -20,6 +20,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { AuthUser } from '@shehswar/types';
 import {
@@ -84,6 +85,7 @@ export class EmployeeCostController {
   }
 
   @Post('record-expense')
+  @RequireAnyPermission('employee_cost:create', 'accounting:create')
   async recordExpense(
     @Body() dto: RecordEmployeeExpenseDto,
     @CurrentUser() user: AuthUser,
@@ -122,6 +124,7 @@ export class EmployeeCostController {
   }
 
   @Post('policies/cost')
+  @RequirePermissions('employee_cost:edit')
   async saveCostPolicy(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,
@@ -130,6 +133,7 @@ export class EmployeeCostController {
   }
 
   @Post('policies/category')
+  @RequirePermissions('employee_cost:edit')
   async saveCategoryPolicy(
     @Body() dto: any,
     @CurrentUser() user: AuthUser,

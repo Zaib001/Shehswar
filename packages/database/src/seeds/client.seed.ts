@@ -13,7 +13,9 @@
  *  - Complete Procurement Lifecycle: PRs, RFQ, Quotations, PO, and GRN
  */
 import { PrismaClient } from '@prisma/client';
+import { v7 as uuidv7 } from 'uuid';
 import bcrypt from 'bcryptjs';
+import { STANDARD_ROLE_DEFINITIONS } from '@shehswar/types';
 
 export async function seedClient(prisma: PrismaClient) {
   console.log('🏢 [Client Bootstrap] Initializing Shehswar Group enterprise structure...');
@@ -539,6 +541,41 @@ export async function seedClient(prisma: PrismaClient) {
         where: { roleId_permissionId: { roleId: businessMgrRole.id, permissionId: perm.id } },
         update: {},
         create: { roleId: businessMgrRole.id, permissionId: perm.id },
+      });
+    }
+  }
+
+  // Ensure standard Accountant, Warehouse Master, and canonical Admin roles are also synced cleanly
+  const permByCode = new Map(allPermissions.map((p) => [p.code, p]));
+  for (const roleDef of STANDARD_ROLE_DEFINITIONS.filter((r) =>
+    ['ROLE_COMPANY_ADMIN', 'ROLE_ACCOUNTANT', 'ROLE_WAREHOUSE_MASTER'].includes(r.code),
+  )) {
+    let role = await prisma.role.findFirst({
+      where: { organizationId: organization.id, code: roleDef.code },
+    });
+    if (!role) {
+      role = await prisma.role.create({
+        data: {
+          id: uuidv7(),
+          organizationId: organization.id,
+          code: roleDef.code,
+          name: roleDef.name,
+          description: roleDef.description,
+          isSystem: roleDef.isSystem,
+        },
+      });
+    }
+    const targetPerms = roleDef.grantAllNonTenant
+      ? allPermissions.filter((p) => !p.code.startsWith('tenant:'))
+      : roleDef.permissionCodes
+          .map((code) => permByCode.get(code))
+          .filter((p): p is NonNullable<typeof p> => Boolean(p));
+
+    for (const perm of targetPerms) {
+      await prisma.rolePermission.upsert({
+        where: { roleId_permissionId: { roleId: role.id, permissionId: perm.id } },
+        update: {},
+        create: { roleId: role.id, permissionId: perm.id },
       });
     }
   }

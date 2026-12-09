@@ -3,7 +3,7 @@
  */
 import { Injectable, CanActivate, ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { PERMISSIONS_KEY } from '../decorators/require-permissions.decorator';
+import { PERMISSIONS_KEY, ANY_PERMISSIONS_KEY } from '../decorators/require-permissions.decorator';
 import { AuthUser } from '@shehswar/types';
 
 @Injectable()
@@ -15,8 +15,15 @@ export class RbacGuard implements CanActivate {
       context.getHandler(),
       context.getClass(),
     ]);
+    const anyPermissions = this.reflector.getAllAndOverride<string[]>(ANY_PERMISSIONS_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
 
-    if (!requiredPermissions || requiredPermissions.length === 0) {
+    const hasAllConstraint = Boolean(requiredPermissions && requiredPermissions.length > 0);
+    const hasAnyConstraint = Boolean(anyPermissions && anyPermissions.length > 0);
+
+    if (!hasAllConstraint && !hasAnyConstraint) {
       return true;
     }
 
@@ -28,16 +35,28 @@ export class RbacGuard implements CanActivate {
     }
 
     // Super Admin has unrestricted bypass
-    if (user.isSuperAdmin) {
+    if (user.isSuperAdmin || user.roles?.includes('ROLE_SUPER_ADMIN')) {
       return true;
     }
 
-    const hasPermission = requiredPermissions.every((perm) => user.permissions.includes(perm));
+    const userPermissions = Array.isArray(user.permissions) ? user.permissions : [];
 
-    if (!hasPermission) {
-      throw new ForbiddenException(
-        `Insufficient permissions. Required: [${requiredPermissions.join(', ')}]`,
-      );
+    if (hasAllConstraint) {
+      const hasAll = requiredPermissions!.every((perm) => userPermissions.includes(perm));
+      if (!hasAll) {
+        throw new ForbiddenException(
+          `Insufficient permissions. Required: [${requiredPermissions!.join(', ')}]`,
+        );
+      }
+    }
+
+    if (hasAnyConstraint) {
+      const hasAny = anyPermissions!.some((perm) => userPermissions.includes(perm));
+      if (!hasAny) {
+        throw new ForbiddenException(
+          `Insufficient permissions. Required one of: [${anyPermissions!.join(', ')}]`,
+        );
+      }
     }
 
     return true;

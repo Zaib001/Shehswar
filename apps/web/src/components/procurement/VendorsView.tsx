@@ -48,6 +48,8 @@ import {
   IconTrash,
 } from '../icons';
 import { useToast } from '../../context/toast-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { VendorLedgerModal } from './VendorLedgerModal';
 
@@ -136,6 +138,11 @@ export interface VendorRecord {
 
 export const VendorsView: React.FC = () => {
   const { showToast } = useToast();
+  const { user } = useAuth();
+  const canCreateVendor = hasPermission(user, 'vendor:create');
+  const canEditVendor = hasPermission(user, 'vendor:edit');
+  const canDeleteVendor = hasPermission(user, 'vendor:delete');
+  const canApproveVendor = hasPermission(user, 'vendor:approve');
   const [vendors, setVendors] = useState<VendorRecord[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [selectedVendor, setSelectedVendor] = useState<VendorRecord | null>(null);
@@ -728,14 +735,16 @@ export const VendorsView: React.FC = () => {
           >
             <IconEye size={14} /> View
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => handleOpenEdit(row.original)}
-            title="Edit Vendor Registration"
-          >
-            <IconEdit size={14} /> Edit
-          </Button>
+          {canEditVendor && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => handleOpenEdit(row.original)}
+              title="Edit Vendor Registration"
+            >
+              <IconEdit size={14} /> Edit
+            </Button>
+          )}
           <Button
             variant="secondary"
             size="sm"
@@ -745,15 +754,17 @@ export const VendorsView: React.FC = () => {
           >
             <IconFileText size={13} /> Ledger
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => handleInitiateDelete(row.original)}
-            title="Delete or Deactivate Vendor"
-            style={{ color: '#ef4444' }}
-          >
-            <IconTrash size={14} />
-          </Button>
+          {canDeleteVendor && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => handleInitiateDelete(row.original)}
+              title="Delete or Deactivate Vendor"
+              style={{ color: '#ef4444' }}
+            >
+              <IconTrash size={14} />
+            </Button>
+          )}
         </div>
       ),
     },
@@ -803,15 +814,17 @@ export const VendorsView: React.FC = () => {
               >
                 <IconFileText size={15} /> View & Download Ledger
               </Button>
-              <Button variant="secondary" onClick={() => handleOpenEdit(v)}>
-                <IconEdit size={14} /> Edit Vendor
-              </Button>
-              {v.status === VendorStatus.DRAFT && (
+              {canEditVendor && (
+                <Button variant="secondary" onClick={() => handleOpenEdit(v)}>
+                  <IconEdit size={14} /> Edit Vendor
+                </Button>
+              )}
+              {canCreateVendor && v.status === VendorStatus.DRAFT && (
                 <Button variant="primary" onClick={() => handleSubmitForApproval(v)}>
                   <IconCheck size={16} /> Submit for Approval
                 </Button>
               )}
-              {v.status === VendorStatus.PENDING_APPROVAL && (
+              {canApproveVendor && v.status === VendorStatus.PENDING_APPROVAL && (
                 <>
                   <Button variant="primary" onClick={() => handleApprove(v)}>
                     <IconCheck size={16} /> Approve & Activate
@@ -821,24 +834,26 @@ export const VendorsView: React.FC = () => {
                   </Button>
                 </>
               )}
-              {v.status === VendorStatus.APPROVED && (
+              {canEditVendor && v.status === VendorStatus.APPROVED && (
                 <Button variant="danger" onClick={() => setIsBlockModalOpen(true)}>
                   <IconAlertTriangle size={16} /> Block Vendor
                 </Button>
               )}
-              {(v.status === VendorStatus.BLOCKED || v.status === VendorStatus.INACTIVE) && (
+              {canEditVendor && (v.status === VendorStatus.BLOCKED || v.status === VendorStatus.INACTIVE) && (
                 <Button variant="primary" onClick={() => handleActivate(v)}>
                   <IconCheck size={16} /> Re-activate
                 </Button>
               )}
-              <Button
-                variant="danger"
-                onClick={() => handleInitiateDelete(v)}
-                title="Delete or Deactivate Vendor"
-                style={{ backgroundColor: '#dc2626' }}
-              >
-                <IconTrash size={15} /> Delete / Deactivate
-              </Button>
+              {canDeleteVendor && (
+                <Button
+                  variant="danger"
+                  onClick={() => handleInitiateDelete(v)}
+                  title="Delete or Deactivate Vendor"
+                  style={{ backgroundColor: '#dc2626' }}
+                >
+                  <IconTrash size={15} /> Delete / Deactivate
+                </Button>
+              )}
             </div>
           }
           tabs={[

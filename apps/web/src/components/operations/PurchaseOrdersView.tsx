@@ -31,6 +31,8 @@ import {
 import { IconPlus, IconRefresh, IconCheck, IconClose, IconTrash, IconEye, IconFileText, IconArrowLeft, IconEdit } from '../icons';
 import { useToast } from '../../context/toast-context';
 import { useCompany } from '../../context/company-context';
+import { useAuth } from '../../context/auth-context';
+import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 
 /**
@@ -548,6 +550,10 @@ interface PurchaseOrdersViewProps {
 export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConvertToPurchase: _onConvertToPurchase }) => {
   const { showToast } = useToast();
   const { activeCompanyId, isParentActive } = useCompany();
+  const { user } = useAuth();
+  const canCreatePo = hasPermission(user, 'purchase_order:create');
+  const canEditPo = hasPermission(user, 'purchase_order:edit');
+  const canDeletePo = hasPermission(user, 'purchase_order:delete');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [orders, setOrders] = useState<PurchaseOrderRecord[]>([]);
@@ -1894,15 +1900,17 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
           >
             <IconEye size={15} /> View
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => handleOpenEditOrder(o)}
-            title="Edit Purchase Order"
-          >
-            <IconEdit size={15} /> Edit
-          </Button>
-          {o.status !== 'CONVERTED_TO_PURCHASE' && o.status !== 'CANCELLED' && (
+          {canEditPo && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => handleOpenEditOrder(o)}
+              title="Edit Purchase Order"
+            >
+              <IconEdit size={15} /> Edit
+            </Button>
+          )}
+          {canCreatePo && o.status !== 'CONVERTED_TO_PURCHASE' && o.status !== 'CANCELLED' && (
             <Button
               size="sm"
               variant="primary"
@@ -1911,15 +1919,17 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
               Create Purchase
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => handleDeletePo(o)}
-            style={{ color: '#ef4444' }}
-            title="Delete Purchase Order"
-          >
-            <IconTrash size={15} /> Delete
-          </Button>
+          {canDeletePo && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => handleDeletePo(o)}
+              style={{ color: '#ef4444' }}
+              title="Delete Purchase Order"
+            >
+              <IconTrash size={15} /> Delete
+            </Button>
+          )}
         </div>
       ),
     },
@@ -3707,51 +3717,55 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
             </p>
           </div>
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setFormPoNumber(selectedOrder.poNumber);
-                setFormPoDate(selectedOrder.orderDate ? selectedOrder.orderDate.slice(0, 10) : (selectedOrder.poDate ? selectedOrder.poDate.slice(0, 10) : selectedOrder.createdAt.slice(0, 10)));
-                setFormVendorId(selectedOrder.vendorId || selectedOrder.vendor?.id || '');
-                setFormWarehouseId(selectedOrder.warehouseId || selectedOrder.warehouse?.id || '');
-                setFormExpectedDate(selectedOrder.expectedDeliveryDate ? selectedOrder.expectedDeliveryDate.slice(0, 10) : '');
-                setFormNotes(selectedOrder.notes || '');
-                setFormItems(
-                  selectedOrder.items && selectedOrder.items.length > 0
-                    ? selectedOrder.items.map((it) => {
-                      const parsed = parsePackSize(it.packSize, it.unit);
-                      const packCap = it.packCapacity || parsed.capacity;
-                      const packs = it.numberOfPacks || (packCap > 0 ? (Number(it.quantity) || 1) / packCap : 1);
-                      return {
-                        ...it,
-                        packSize: it.packSize || `${packCap} ${it.unit || 'KG'}`,
-                        packCapacity: packCap,
-                        numberOfPacks: packs,
-                        totalPurchaseAmount: it.totalPurchaseAmount || it.lineTotal || (Number(it.quantity || 1) * Number(it.unitRate || 0)),
-                        costPerPack: it.costPerPack || (packs > 0 ? (Number(it.totalPurchaseAmount || it.lineTotal || 0) / packs) : 0),
-                      };
-                    })
-                    : [{ itemName: '', materialType: 'RAW_MATERIAL', packSize: '25 KG', packCapacity: 25, numberOfPacks: 10, quantity: 250, unit: 'KG', totalPurchaseAmount: 0, costPerPack: 0, unitRate: 0, lineTotal: 0 }]
-                );
-                setMode('create_manual');
-              }}
-              icon={<IconFileText size={16} />}
-            >
-              Edit PO
-            </Button>
-            {selectedOrder.status !== 'CONVERTED_TO_PURCHASE' && selectedOrder.status !== 'CANCELLED' && (
+            {canEditPo && (
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setFormPoNumber(selectedOrder.poNumber);
+                  setFormPoDate(selectedOrder.orderDate ? selectedOrder.orderDate.slice(0, 10) : (selectedOrder.poDate ? selectedOrder.poDate.slice(0, 10) : selectedOrder.createdAt.slice(0, 10)));
+                  setFormVendorId(selectedOrder.vendorId || selectedOrder.vendor?.id || '');
+                  setFormWarehouseId(selectedOrder.warehouseId || selectedOrder.warehouse?.id || '');
+                  setFormExpectedDate(selectedOrder.expectedDeliveryDate ? selectedOrder.expectedDeliveryDate.slice(0, 10) : '');
+                  setFormNotes(selectedOrder.notes || '');
+                  setFormItems(
+                    selectedOrder.items && selectedOrder.items.length > 0
+                      ? selectedOrder.items.map((it) => {
+                        const parsed = parsePackSize(it.packSize, it.unit);
+                        const packCap = it.packCapacity || parsed.capacity;
+                        const packs = it.numberOfPacks || (packCap > 0 ? (Number(it.quantity) || 1) / packCap : 1);
+                        return {
+                          ...it,
+                          packSize: it.packSize || `${packCap} ${it.unit || 'KG'}`,
+                          packCapacity: packCap,
+                          numberOfPacks: packs,
+                          totalPurchaseAmount: it.totalPurchaseAmount || it.lineTotal || (Number(it.quantity || 1) * Number(it.unitRate || 0)),
+                          costPerPack: it.costPerPack || (packs > 0 ? (Number(it.totalPurchaseAmount || it.lineTotal || 0) / packs) : 0),
+                        };
+                      })
+                      : [{ itemName: '', materialType: 'RAW_MATERIAL', packSize: '25 KG', packCapacity: 25, numberOfPacks: 10, quantity: 250, unit: 'KG', totalPurchaseAmount: 0, costPerPack: 0, unitRate: 0, lineTotal: 0 }]
+                  );
+                  setMode('create_manual');
+                }}
+                icon={<IconFileText size={16} />}
+              >
+                Edit PO
+              </Button>
+            )}
+            {canCreatePo && selectedOrder.status !== 'CONVERTED_TO_PURCHASE' && selectedOrder.status !== 'CANCELLED' && (
               <Button variant="primary" onClick={() => openVerifyModalFromOrder(selectedOrder)} icon={<IconCheck size={16} />}>
                 Verify &amp; Create Purchase
               </Button>
             )}
-            <Button
-              variant="danger"
-              onClick={() => handleDeletePo(selectedOrder)}
-              style={{ backgroundColor: '#ef4444', color: '#fff' }}
-              icon={<IconTrash size={16} />}
-            >
-              Delete PO
-            </Button>
+            {canDeletePo && (
+              <Button
+                variant="danger"
+                onClick={() => handleDeletePo(selectedOrder)}
+                style={{ backgroundColor: '#ef4444', color: '#fff' }}
+                icon={<IconTrash size={16} />}
+              >
+                Delete PO
+              </Button>
+            )}
           </div>
         </div>
 
@@ -3922,7 +3936,14 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
           columns={columns}
           data={filteredOrders}
           keyExtractor={(o) => o.id}
-          onRowDoubleClick={(order: PurchaseOrderRecord) => handleOpenEditOrder(order)}
+          onRowDoubleClick={(order: PurchaseOrderRecord) => {
+            if (canEditPo) {
+              handleOpenEditOrder(order);
+            } else {
+              setSelectedOrder(order);
+              setMode('detail');
+            }
+          }}
         />
       )}
       {renderVerifyModal()}
