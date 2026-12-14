@@ -30,6 +30,7 @@ import {
   Modal,
   TableSkeleton,
   EmptyState,
+  SearchableCombobox,
 } from '../ui';
 import {
   IconPlus,
@@ -389,6 +390,27 @@ export const PricingManagementView: React.FC = () => {
     effectiveTo: '',
     notes: '',
   });
+
+  // Single-Product Add Modal State (for any Rate List or any Scheme anytime)
+  const [singleProductModal, setSingleProductModal] = useState<{
+    type: 'RATE_LIST' | 'SCHEME';
+    id: string;
+    title: string;
+    subtitle?: string;
+    schemeDiscountPct: number;
+    existingItems: any[];
+  } | null>(null);
+  const [singleProductId, setSingleProductId] = useState('');
+  const [singleProductBaseRate, setSingleProductBaseRate] = useState('');
+  const [singleProductDiscountPct, setSingleProductDiscountPct] = useState('');
+  const [singleProductSchemeRate, setSingleProductSchemeRate] = useState('');
+  const [isSavingSingleProduct, setIsSavingSingleProduct] = useState(false);
+
+  // Inline Single-Product Adder inside Create / Edit Rate List Modal
+  const [modalQuickProductId, setModalQuickProductId] = useState('');
+  const [modalQuickBaseRate, setModalQuickBaseRate] = useState('');
+  const [modalQuickDiscountPct, setModalQuickDiscountPct] = useState('');
+  const [modalQuickSchemeRate, setModalQuickSchemeRate] = useState('');
 
   // Deletion Modals State
   const [rateListToDelete, setRateListToDelete] = useState<any | null>(null);
@@ -1479,7 +1501,10 @@ export const PricingManagementView: React.FC = () => {
    */
   const handleAddNewProductsToRateList = async (rateListId: string) => {
     try {
-      const res = await ApiClient.post<any>(`/api/v1/pricing/rate-lists/${rateListId}/add-products`, {});
+      const effectiveCompId = activeCompany?.id || activeCompanyId;
+      const res = await ApiClient.post<any>(`/api/v1/pricing/rate-lists/${rateListId}/add-products`, {
+        companyId: effectiveCompId,
+      });
       const data = res.data?.data || res.data;
       showToast({
         title: 'Finished Products Synced',
@@ -1497,6 +1522,268 @@ export const PricingManagementView: React.FC = () => {
         type: 'error',
       });
     }
+  };
+
+  const resetSingleProductFields = (defaultDisc = 0) => {
+    setSingleProductId('');
+    setSingleProductBaseRate('');
+    setSingleProductDiscountPct(defaultDisc > 0 ? String(defaultDisc) : '0');
+    setSingleProductSchemeRate('');
+  };
+
+  const handleOpenSingleProductForRateList = async (rateListOrFull: any) => {
+    if (!rateListOrFull?.id) return;
+    try {
+      const res = await ApiClient.get<any>(`/api/v1/pricing/rate-lists/${rateListOrFull.id}`);
+      const fullRl = res.data?.data || res.data || rateListOrFull;
+      const activeVersion = fullRl.versions?.find((v: any) => v.status === 'ACTIVE') || fullRl.versions?.[0];
+      const existingItems = activeVersion?.items || fullRl.items || [];
+      const disc = Number(
+        fullRl.scheme?.discountPct ||
+        fullRl.scheme?.defaultDiscountPct ||
+        fullRl.scheme?.cashDiscountPct ||
+        0,
+      );
+      resetSingleProductFields(disc);
+      setSingleProductModal({
+        type: 'RATE_LIST',
+        id: fullRl.id,
+        title: `Add Product to Rate List: ${fullRl.name || fullRl.code}`,
+        subtitle: `Code: ${fullRl.code}${fullRl.schemeName ? ` • Linked Scheme: ${fullRl.schemeName}` : ''} (${existingItems.length} product(s) currently listed)`,
+        schemeDiscountPct: disc,
+        existingItems,
+      });
+    } catch (err: any) {
+      showToast({
+        title: 'Error',
+        message: err?.message || 'Failed to load rate list details.',
+        type: 'error',
+      });
+    }
+  };
+
+  const handleOpenSingleProductForScheme = async (scheme: any) => {
+    if (!scheme?.id) return;
+    try {
+      const attachedRl = rateLists.find((rl) => rl.schemeId === scheme.id || rl.id === scheme.baseRateListId);
+      let existingItems: any[] = [];
+      if (attachedRl?.id) {
+        const res = await ApiClient.get<any>(`/api/v1/pricing/rate-lists/${attachedRl.id}`).catch(() => null);
+        const fullRl = res?.data?.data || res?.data;
+        const activeVer = fullRl?.versions?.find((v: any) => v.status === 'ACTIVE') || fullRl?.versions?.[0];
+        existingItems = activeVer?.items || fullRl?.items || [];
+      }
+      const disc = Number(scheme.discountPct ?? scheme.defaultDiscountPct ?? scheme.cashDiscountPct ?? 0);
+      resetSingleProductFields(disc);
+      setSingleProductModal({
+        type: 'SCHEME',
+        id: scheme.id,
+        title: `Add Product to Scheme: ${scheme.name}`,
+        subtitle: attachedRl
+          ? `Linked Rate List: ${attachedRl.code} (${existingItems.length} product(s) listed)`
+          : 'No rate list linked yet — an active Rate List will be created & linked automatically.',
+        schemeDiscountPct: disc,
+        existingItems,
+      });
+    } catch (err: any) {
+      showToast({
+        title: 'Error',
+        message: err?.message || 'Failed to prepare scheme product addition.',
+        type: 'error',
+      });
+    }
+  };
+
+  const handleSingleProductPick = (prodId: string) => {
+    setSingleProductId(prodId);
+    if (!prodId || !singleProductModal) return;
+
+    const existing = singleProductModal.existingItems.find(
+      (it: any) => (it.finishedProductId || it.finishedProduct?.id) === prodId,
+    );
+    const prod = allProducts.find((p) => (p.finishedProductId || p.id) === prodId);
+
+    if (existing) {
+      const base = Number(existing.baseRate ?? existing.basePrice ?? prod?.baseRate ?? 0);
+      const disc = Number(existing.discountPercent ?? existing.discountValue ?? singleProductModal.schemeDiscountPct ?? 0);
+      const net = Number(
+        existing.schemeRate ?? existing.fixedNetRate ?? (disc > 0 ? Math.round(base * (1 - disc / 100)) : base),
+      );
+      setSingleProductBaseRate(base > 0 ? String(base) : '');
+      setSingleProductDiscountPct(String(disc));
+      setSingleProductSchemeRate(net > 0 ? String(net) : '');
+    } else {
+      const base = !isParentActive ? Number(prod?.baseRate || 0) : Number(prod?.baseRate || prod?.baseSellingPrice || 0);
+      const disc = singleProductModal.schemeDiscountPct || 0;
+      const net = disc > 0 ? Math.round(base * (1 - disc / 100)) : base;
+      setSingleProductBaseRate(base > 0 ? String(base) : '');
+      setSingleProductDiscountPct(String(disc));
+      setSingleProductSchemeRate(net > 0 ? String(net) : '');
+    }
+  };
+
+  const handleSaveSingleProduct = async (keepOpen = false) => {
+    if (!singleProductModal) return;
+    if (!singleProductId) {
+      showToast({ title: 'Product Required', message: 'Please select a finished product first.', type: 'warning' });
+      return;
+    }
+
+    const baseRate = Number(singleProductBaseRate || 0);
+    const discountPercent = Number(singleProductDiscountPct || 0);
+    const schemeRate =
+      singleProductSchemeRate !== ''
+        ? Number(singleProductSchemeRate)
+        : discountPercent > 0
+          ? Math.round(baseRate * (1 - discountPercent / 100))
+          : baseRate;
+
+    if (isNaN(baseRate) || baseRate < 0 || isNaN(schemeRate) || schemeRate < 0) {
+      showToast({ title: 'Invalid Price', message: 'Please enter valid non-negative rates.', type: 'error' });
+      return;
+    }
+
+    setIsSavingSingleProduct(true);
+    try {
+      const effectiveCompId = activeCompany?.id || activeCompanyId;
+      const endpoint =
+        singleProductModal.type === 'RATE_LIST'
+          ? `/api/v1/pricing/rate-lists/${singleProductModal.id}/add-products`
+          : `/api/v1/pricing/schemes/${singleProductModal.id}/add-product`;
+
+      const res = await ApiClient.post<any>(endpoint, {
+        finishedProductId: singleProductId,
+        baseRate,
+        discountPercent,
+        schemeRate,
+        updateExisting: true,
+        companyId: effectiveCompId,
+      });
+
+      const payload = res.data?.data || res.data || {};
+      showToast({
+        title: 'Product Added',
+        message: payload.message || 'Product pricing saved successfully.',
+        type: 'success',
+      });
+
+      await loadData();
+      if (isRateListDetailModalOpen && selectedRateList?.id) {
+        handleViewRateListDetail(selectedRateList.id);
+      }
+
+      if (keepOpen) {
+        if (singleProductModal.type === 'RATE_LIST') {
+          await handleOpenSingleProductForRateList({ id: singleProductModal.id });
+        } else {
+          const schemeObj = schemes.find((s) => s.id === singleProductModal.id) || { id: singleProductModal.id };
+          await handleOpenSingleProductForScheme(schemeObj);
+        }
+      } else {
+        setSingleProductModal(null);
+        resetSingleProductFields(0);
+      }
+    } catch (err: any) {
+      showToast({
+        title: 'Save Failed',
+        message: err?.message || 'Unable to add product.',
+        type: 'error',
+      });
+    } finally {
+      setIsSavingSingleProduct(false);
+    }
+  };
+
+  const handleModalQuickProductPick = (prodId: string) => {
+    setModalQuickProductId(prodId);
+    if (!prodId) {
+      setModalQuickBaseRate('');
+      setModalQuickDiscountPct('');
+      setModalQuickSchemeRate('');
+      return;
+    }
+    const existing = rateListItems.find((it) => it.finishedProductId === prodId);
+    const prod = allProducts.find((p) => (p.finishedProductId || p.id) === prodId);
+    const defaultDisc = Number(
+      bulkAdjustmentPct !== ''
+        ? bulkAdjustmentPct
+        : selectedSchemeInfo?.discountPct || selectedSchemeInfo?.defaultDiscountPct || 0,
+    );
+    if (existing) {
+      setModalQuickBaseRate(String(existing.baseRate ?? 0));
+      setModalQuickDiscountPct(String(existing.discountPercent ?? defaultDisc));
+      setModalQuickSchemeRate(String(existing.schemeRate ?? existing.baseRate ?? 0));
+    } else {
+      const base = !isParentActive ? Number(prod?.baseRate || 0) : Number(prod?.baseRate || prod?.baseSellingPrice || 0);
+      const net = defaultDisc > 0 ? Math.round(base * (1 - defaultDisc / 100)) : base;
+      setModalQuickBaseRate(base > 0 ? String(base) : '');
+      setModalQuickDiscountPct(String(defaultDisc));
+      setModalQuickSchemeRate(net > 0 ? String(net) : '');
+    }
+  };
+
+  const handleAddSingleProductToModalGrid = () => {
+    if (!modalQuickProductId) {
+      showToast({ title: 'Select Product', message: 'Please pick a finished product to add.', type: 'warning' });
+      return;
+    }
+    const prod = allProducts.find((p) => (p.finishedProductId || p.id) === modalQuickProductId);
+    if (!prod) return;
+
+    const baseRate = Number(modalQuickBaseRate || prod.baseRate || 0);
+    const discountPercent = Number(modalQuickDiscountPct || 0);
+    const schemeRate =
+      modalQuickSchemeRate !== ''
+        ? Number(modalQuickSchemeRate)
+        : discountPercent > 0
+          ? Math.round(baseRate * (1 - discountPercent / 100))
+          : baseRate;
+
+    const existsIdx = rateListItems.findIndex((it) => it.finishedProductId === modalQuickProductId);
+    if (existsIdx >= 0) {
+      setRateListItems((prev) =>
+        prev.map((it, idx) =>
+          idx === existsIdx
+            ? {
+                ...it,
+                baseRate,
+                discountPercent,
+                schemeRate,
+                rateType: discountPercent > 0 ? 'DISCOUNT' : it.rateType || 'DIRECT',
+                minAllowedRate: Math.round((schemeRate || baseRate) * 0.8),
+              }
+            : it,
+        ),
+      );
+      showToast({
+        title: 'Product Updated',
+        message: `Updated '${prod.productName}' pricing in the rate list.`,
+        type: 'success',
+      });
+    } else {
+      const newRow = {
+        ...prod,
+        finishedProductId: prod.finishedProductId || prod.id,
+        baseRate,
+        baseSellingPrice: baseRate,
+        discountPercent,
+        discountValue: discountPercent,
+        schemeRate,
+        rateType: discountPercent > 0 ? 'DISCOUNT' : 'DIRECT',
+        minAllowedRate: Math.round((schemeRate || baseRate) * 0.8),
+      };
+      setRateListItems((prev) => [newRow, ...prev]);
+      showToast({
+        title: 'Product Added',
+        message: `Added '${prod.productName}' to this rate list. Save/Update to persist.`,
+        type: 'success',
+      });
+    }
+
+    setModalQuickProductId('');
+    setModalQuickBaseRate('');
+    setModalQuickDiscountPct('');
+    setModalQuickSchemeRate('');
   };
 
   const handleViewRateListDetail = async (id: string) => {
@@ -2106,10 +2393,21 @@ export const PricingManagementView: React.FC = () => {
                               <Button
                                 variant="secondary"
                                 size="sm"
-                                onClick={() => handleAddNewProductsToRateList(rl.id)}
-                                title="Sync & Add Any Newly Created Finished Goods (Requirement 21)"
+                                onClick={() => handleOpenSingleProductForRateList(rl)}
+                                title="Add or update a single finished product in this Rate List"
+                                style={{ color: '#059669', borderColor: '#a7f3d0', backgroundColor: '#ecfdf5' }}
                               >
-                                <IconPlus size={14} /> Sync FG
+                                <IconPlus size={14} /> Add Product
+                              </Button>
+                            )}
+                            {canEditPricing && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => handleAddNewProductsToRateList(rl.id)}
+                                title="Sync & Add All Newly Created Finished Goods (Requirement 21)"
+                              >
+                                <IconRefresh size={14} /> Sync All
                               </Button>
                             )}
                             {canEditPricing && (
@@ -2325,6 +2623,17 @@ export const PricingManagementView: React.FC = () => {
                             {canEditPricing && (
                               <Button variant="secondary" size="sm" onClick={() => handleOpenEditScheme(sc)} title="Edit Scheme">
                                 <IconEdit size={14} /> Edit
+                              </Button>
+                            )}
+                            {canEditPricing && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => handleOpenSingleProductForScheme(sc)}
+                                style={{ color: '#2563eb', borderColor: '#bfdbfe', backgroundColor: '#eff6ff' }}
+                                title="Add a single finished product directly to this scheme"
+                              >
+                                <IconPlus size={14} /> Add Product
                               </Button>
                             )}
                             {canEditPricing && (
@@ -3324,6 +3633,118 @@ export const PricingManagementView: React.FC = () => {
               )}
             </div>
 
+            {/* Add Single Product Inline Quick-Add Bar */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'minmax(220px, 2fr) 110px 90px 120px auto',
+                gap: '8px',
+                alignItems: 'end',
+                padding: '10px 12px',
+                marginBottom: '12px',
+                backgroundColor: '#f8fafc',
+                borderRadius: '8px',
+                border: '1px solid #cbd5e1',
+              }}
+            >
+              <div>
+                <label style={{ fontSize: '11px', fontWeight: 700, display: 'block', marginBottom: '3px', color: '#334155' }}>
+                  + Add Single Product Anytime
+                </label>
+                <SearchableCombobox
+                  id="quick-add-rate-list-product"
+                  placeholder="Search finished product to add..."
+                  value={modalQuickProductId}
+                  compact
+                  options={allProducts
+                    .filter((p) => {
+                      const effCompId = activeCompany?.id || activeCompanyId;
+                      return isParentActive || !effCompId || !p.companyId || p.companyId === effCompId;
+                    })
+                    .map((p) => {
+                      const pid = p.finishedProductId || p.id;
+                      const inList = rateListItems.some((it) => it.finishedProductId === pid);
+                      return {
+                        value: pid,
+                        label: p.productName,
+                        badge: inList ? 'In List (Update)' : 'New',
+                        subtext: p.packSize ? `Pack: ${p.packSize}` : undefined,
+                        searchTerms: `${p.productName} ${p.productCode || ''} ${p.packSize || ''}`,
+                      };
+                    })}
+                  onChange={handleModalQuickProductPick}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', fontWeight: 700, display: 'block', marginBottom: '3px', color: '#334155' }}>
+                  Base Rate
+                </label>
+                <Input
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={modalQuickBaseRate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setModalQuickBaseRate(val);
+                    const b = Number(val || 0);
+                    const d = Number(modalQuickDiscountPct || 0);
+                    setModalQuickSchemeRate(String(d > 0 ? Math.round(b * (1 - d / 100)) : b));
+                  }}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', fontWeight: 700, display: 'block', marginBottom: '3px', color: '#334155' }}>
+                  Disc %
+                </label>
+                <Input
+                  type="number"
+                  min="0"
+                  max="100"
+                  placeholder="0"
+                  value={modalQuickDiscountPct}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setModalQuickDiscountPct(val);
+                    const b = Number(modalQuickBaseRate || 0);
+                    const d = Number(val || 0);
+                    setModalQuickSchemeRate(String(d > 0 ? Math.round(b * (1 - d / 100)) : b));
+                  }}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', fontWeight: 700, display: 'block', marginBottom: '3px', color: '#065f46' }}>
+                  Scheme Rate
+                </label>
+                <Input
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={modalQuickSchemeRate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setModalQuickSchemeRate(val);
+                    const b = Number(modalQuickBaseRate || 0);
+                    const s = Number(val || 0);
+                    if (b > 0 && s < b) {
+                      setModalQuickDiscountPct(String(Math.round(((b - s) / b) * 1000) / 10));
+                    } else {
+                      setModalQuickDiscountPct('0');
+                    }
+                  }}
+                />
+              </div>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={handleAddSingleProductToModalGrid}
+                style={{ backgroundColor: '#059669', borderColor: '#059669', height: '34px' }}
+              >
+                <IconPlus size={14} /> Add
+              </Button>
+            </div>
+
             {isLoadingSchemeProducts ? (
               <div style={{ padding: '40px', textAlign: 'center' }}>
                 <p style={{ fontWeight: 600, color: '#047857' }}>Auto-loading active finished goods for scheme...</p>
@@ -3331,7 +3752,7 @@ export const PricingManagementView: React.FC = () => {
             ) : rateListItems.length === 0 ? (
               <div
                 style={{
-                  padding: '36px',
+                  padding: '28px',
                   textAlign: 'center',
                   backgroundColor: 'var(--bg-surface)',
                   borderRadius: '6px',
@@ -3339,10 +3760,7 @@ export const PricingManagementView: React.FC = () => {
                 }}
               >
                 <p style={{ margin: '0 0 6px 0', fontSize: '14px', fontWeight: 600, color: 'var(--text-secondary)' }}>
-                  Please select a Scheme above to auto-generate the product rate list.
-                </p>
-                <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-muted)' }}>
-                  The user does NOT manually add products one by one. All active finished products are loaded automatically.
+                  Select a Scheme above to auto-load finished products, or use "+ Add Single Product" above to add individual products anytime.
                 </p>
               </div>
             ) : (
@@ -3363,6 +3781,8 @@ export const PricingManagementView: React.FC = () => {
                   </thead>
                   <tbody>
                     {filteredModalItems.map((item, idx) => {
+                      const actualIdx = rateListItems.findIndex((x) => x.finishedProductId === item.finishedProductId);
+                      const rowIdx = actualIdx >= 0 ? actualIdx : idx;
                       const basePrice = Number(item.baseRate || 0);
                       const schemeRate = item.schemeRate !== undefined && item.schemeRate !== null ? item.schemeRate : basePrice;
 
@@ -3532,7 +3952,7 @@ export const PricingManagementView: React.FC = () => {
                               }}
                               onChange={(e) => {
                                 const val = e.target.value === '' ? 0 : Number(e.target.value);
-                                handleItemBaseRateChange(idx, val);
+                                handleItemBaseRateChange(rowIdx, val);
                               }}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
@@ -3574,7 +3994,7 @@ export const PricingManagementView: React.FC = () => {
                               onBlur={(e) => {
                                 e.currentTarget.style.borderColor = '#a7f3d0';
                               }}
-                              onChange={(e) => handleItemRateChange(idx, Number(e.target.value))}
+                              onChange={(e) => handleItemRateChange(rowIdx, Number(e.target.value))}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
@@ -3633,7 +4053,7 @@ export const PricingManagementView: React.FC = () => {
                 <div><strong>Short Code:</strong> {selectedRateList.schemeShortCode || selectedRateList.code}</div>
                 <div><strong>Status:</strong> <StatusBadge status={selectedRateList.status} /></div>
               </div>
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <Button
                   variant="secondary"
                   size="sm"
@@ -3642,13 +4062,25 @@ export const PricingManagementView: React.FC = () => {
                 >
                   <IconPrinter size={14} /> Print / Export PDF
                 </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => handleAddNewProductsToRateList(selectedRateList.id)}
-                >
-                  <IconPlus size={14} /> Sync New Finished Goods
-                </Button>
+                {canEditPricing && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => handleOpenSingleProductForRateList(selectedRateList)}
+                    style={{ backgroundColor: '#059669', borderColor: '#059669' }}
+                  >
+                    <IconPlus size={14} /> Add Single Product
+                  </Button>
+                )}
+                {canEditPricing && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => handleAddNewProductsToRateList(selectedRateList.id)}
+                  >
+                    <IconRefresh size={14} /> Sync All New Products
+                  </Button>
+                )}
               </div>
             </div>
 
@@ -4193,18 +4625,35 @@ export const PricingManagementView: React.FC = () => {
             />
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
-            <Button variant="secondary" onClick={() => setIsSchemeModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              ref={saveSchemeBtnRef}
-              variant="primary"
-              onClick={handleSaveScheme}
-              style={{ backgroundColor: '#059669' }}
-            >
-              Save Scheme
-            </Button>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', marginTop: '6px', flexWrap: 'wrap' }}>
+            <div>
+              {selectedScheme && canEditPricing && (
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const target = selectedScheme;
+                    setIsSchemeModalOpen(false);
+                    handleOpenSingleProductForScheme(target);
+                  }}
+                  style={{ color: '#2563eb', borderColor: '#bfdbfe', backgroundColor: '#eff6ff' }}
+                >
+                  <IconPlus size={14} /> Add Single Product to Scheme
+                </Button>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '10px' }}>
+              <Button variant="secondary" onClick={() => setIsSchemeModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                ref={saveSchemeBtnRef}
+                variant="primary"
+                onClick={handleSaveScheme}
+                style={{ backgroundColor: '#059669' }}
+              >
+                Save Scheme
+              </Button>
+            </div>
           </div>
         </div>
       </Modal>
@@ -4563,6 +5012,150 @@ export const PricingManagementView: React.FC = () => {
           product={batchModalProduct}
           onBatchSaved={handleBatchSaved}
         />
+      )}
+
+      {/* Unified Add Single Product to Any Rate List or Scheme Modal */}
+      {singleProductModal && (
+        <Modal
+          isOpen={Boolean(singleProductModal)}
+          onClose={() => setSingleProductModal(null)}
+          title={singleProductModal.title}
+          size="md"
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            {singleProductModal.subtitle && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  backgroundColor: singleProductModal.type === 'SCHEME' ? '#eff6ff' : '#ecfdf5',
+                  border: `1px solid ${singleProductModal.type === 'SCHEME' ? '#bfdbfe' : '#a7f3d0'}`,
+                  color: singleProductModal.type === 'SCHEME' ? '#1e40af' : '#065f46',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                {singleProductModal.subtitle}
+              </div>
+            )}
+
+            <div>
+              <label style={{ fontSize: '12px', fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                Select Finished Product *
+              </label>
+              <SearchableCombobox
+                id="modal-single-product-select"
+                placeholder="Search finished product by name or pack size..."
+                value={singleProductId}
+                options={allProducts
+                  .filter((p) => {
+                    const effCompId = activeCompany?.id || activeCompanyId;
+                    return isParentActive || !effCompId || !p.companyId || p.companyId === effCompId;
+                  })
+                  .map((p) => {
+                    const pid = p.finishedProductId || p.id;
+                    const exists = singleProductModal.existingItems.some(
+                      (it: any) => (it.finishedProductId || it.finishedProduct?.id) === pid,
+                    );
+                    return {
+                      value: pid,
+                      label: p.productName,
+                      badge: exists ? 'Already Listed (Will Update)' : 'New',
+                      subtext: p.packSize ? `Pack: ${p.packSize}` : undefined,
+                      searchTerms: `${p.productName} ${p.productCode || ''} ${p.packSize || ''}`,
+                    };
+                  })}
+                onChange={handleSingleProductPick}
+              />
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+              <div>
+                <label style={{ fontSize: '12px', fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  Base Price (PKR) *
+                </label>
+                <Input
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={singleProductBaseRate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSingleProductBaseRate(val);
+                    const b = Number(val || 0);
+                    const d = Number(singleProductDiscountPct || 0);
+                    setSingleProductSchemeRate(String(d > 0 ? Math.round(b * (1 - d / 100)) : b));
+                  }}
+                />
+              </div>
+
+              <div>
+                <label style={{ fontSize: '12px', fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                  Discount %
+                </label>
+                <Input
+                  type="number"
+                  min="0"
+                  max="100"
+                  placeholder="0"
+                  value={singleProductDiscountPct}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSingleProductDiscountPct(val);
+                    const b = Number(singleProductBaseRate || 0);
+                    const d = Number(val || 0);
+                    setSingleProductSchemeRate(String(d > 0 ? Math.round(b * (1 - d / 100)) : b));
+                  }}
+                />
+              </div>
+
+              <div>
+                <label style={{ fontSize: '12px', fontWeight: 700, display: 'block', marginBottom: '4px', color: '#047857' }}>
+                  Scheme Net Rate (PKR) *
+                </label>
+                <Input
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={singleProductSchemeRate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSingleProductSchemeRate(val);
+                    const b = Number(singleProductBaseRate || 0);
+                    const s = Number(val || 0);
+                    if (b > 0 && s < b) {
+                      setSingleProductDiscountPct(String(Math.round(((b - s) / b) * 1000) / 10));
+                    } else {
+                      setSingleProductDiscountPct('0');
+                    }
+                  }}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px', flexWrap: 'wrap' }}>
+              <Button variant="secondary" onClick={() => setSingleProductModal(null)} disabled={isSavingSingleProduct}>
+                Cancel
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => handleSaveSingleProduct(true)}
+                disabled={isSavingSingleProduct || !singleProductId}
+              >
+                Save &amp; Add Another
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => handleSaveSingleProduct(false)}
+                isLoading={isSavingSingleProduct}
+                disabled={!singleProductId}
+                style={{ backgroundColor: '#059669', borderColor: '#059669' }}
+              >
+                Add Product Now
+              </Button>
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   );

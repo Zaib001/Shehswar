@@ -157,13 +157,13 @@ export class PricingController {
   @RequirePermissions('sales_order:modify_price')
   async addNewProductsToRateList(
     @Param('id') id: string,
-    @Body() body: { productIds: string[] },
+    @Body() body: any,
     @CurrentUser() user: AuthUser,
     @CurrentContext() ctx: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
   ) {
-    const effectiveCompanyId = queryCompanyId || ctx?.companyId || user.companyId;
-    return this.pricingService.addNewProductsToRateList(id, body.productIds || [], user, effectiveCompanyId);
+    const effectiveCompanyId = body?.companyId || queryCompanyId || ctx?.companyId || user.companyId;
+    return this.pricingService.addNewProductsToRateList(id, body || {}, user, effectiveCompanyId);
   }
 
   @Get('rate-lists/:id/pdf')
@@ -292,14 +292,39 @@ export class PricingController {
     return this.pricingService.createPricingScheme(dto, user, targetCompanyId);
   }
 
+  @Post('schemes/:id/add-product')
+  @RequirePermissions('sales_order:modify_price')
+  async addProductToScheme(
+    @Param('id') id: string,
+    @Body()
+    body: {
+      finishedProductId: string;
+      baseRate?: number;
+      discountPercent?: number;
+      schemeRate?: number;
+      rateType?: string;
+      rateListId?: string;
+      companyId?: string;
+    },
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const targetCompanyId = body?.companyId || queryCompanyId || ctx?.companyId || user.companyId;
+    return this.pricingService.addProductToScheme(id, body, user, targetCompanyId);
+  }
+
   @Put('schemes/:id')
   @RequirePermissions('sales_order:modify_price')
   async updatePricingScheme(
     @Param('id') id: string,
     @Body() dto: UpdatePricingSchemeDto,
     @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
   ) {
-    return this.pricingService.updatePricingScheme(id, dto, user);
+    const targetCompanyId = (dto as any).companyId || queryCompanyId || ctx?.companyId || user.companyId;
+    return this.pricingService.updatePricingScheme(id, dto, user, targetCompanyId);
   }
 
   @Delete('schemes/:id')
