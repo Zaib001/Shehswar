@@ -1090,10 +1090,102 @@ export class PricingService {
     return this.getRateListById(rateList.id, targetCompanyId);
   }
 
+  private buildRateListItemFields(
+    product: any,
+    scheme: any,
+    overrides?: {
+      baseRate?: number;
+      discountPercent?: number;
+      schemeRate?: number;
+      rateType?: string;
+    },
+  ) {
+    const schemeType = (scheme?.schemeTypeCode || scheme?.schemeType || 'SR').toUpperCase();
+    const baseRate =
+      overrides?.baseRate !== undefined && overrides.baseRate !== null && !isNaN(Number(overrides.baseRate))
+        ? Number(overrides.baseRate)
+        : Number(product.defaultSellingPrice || product.standardCost || 0);
+
+    const schemeDefaultDiscount =
+      schemeType === 'CA'
+        ? Number(scheme?.cashDiscountPct || 15)
+        : schemeType === 'ABC'
+          ? Number(scheme?.cashDiscountPct || 0) + Number(scheme?.additionalBookingPct || 0)
+          : Number(scheme?.discountPct || scheme?.defaultDiscountPct || scheme?.cashDiscountPct || 0);
+
+    let discountPercent =
+      overrides?.discountPercent !== undefined && overrides.discountPercent !== null && !isNaN(Number(overrides.discountPercent))
+        ? Number(overrides.discountPercent)
+        : schemeType === 'NNR'
+          ? 0
+          : schemeDefaultDiscount;
+
+    let schemeRate =
+      overrides?.schemeRate !== undefined && overrides.schemeRate !== null && !isNaN(Number(overrides.schemeRate))
+        ? Number(overrides.schemeRate)
+        : discountPercent > 0
+          ? Math.round(baseRate * (1 - discountPercent / 100))
+          : baseRate;
+
+    // If caller supplied an explicit schemeRate without explicit discountPercent, derive discount % cleanly
+    if (
+      overrides?.schemeRate !== undefined &&
+      overrides?.schemeRate !== null &&
+      (overrides?.discountPercent === undefined || overrides?.discountPercent === null) &&
+      baseRate > 0 &&
+      schemeRate < baseRate
+    ) {
+      discountPercent = Number((((baseRate - schemeRate) / baseRate) * 100).toFixed(2));
+    }
+
+    const rateType =
+      overrides?.rateType ||
+      (schemeType === 'NNR'
+        ? 'NET_NET'
+        : discountPercent > 0
+          ? 'DISCOUNT'
+          : 'DIRECT');
+
+    return {
+      packSizeId: product.packSizeId || null,
+      baseRate,
+      schemeRate,
+      discountPercent,
+      discountValue: discountPercent,
+      rateType,
+      unit: product.salesUom?.code || product.packingUnit || 'BAG',
+      fixedNetRate: rateType === 'NET_NET' ? schemeRate : null,
+      minAllowedRate: Math.round((schemeRate || baseRate) * 0.8),
+    };
+  }
+
   /**
-   * Add new products to an existing Rate List without rebuilding (Requirement 21)
+   * Add new products (all missing products or explicit single/multiple products with optional rates)
+   * to an existing Rate List without rebuilding (Requirement 21)
    */
-  async addNewProductsToRateList(rateListId: string, productIds: string[], actor: AuthUser, explicitCompanyId?: string) {
+  async addNewProductsToRateList(
+    rateListId: string,
+    input:
+      | string[]
+      | {
+          productIds?: string[];
+          finishedProductId?: string;
+          baseRate?: number;
+          discountPercent?: number;
+          schemeRate?: number;
+          rateType?: string;
+          updateExisting?: boolean;
+          items?: Array<{
+            finishedProductId: string;
+            baseRate?: number;
+            discountPercent?: number;
+            schemeRate?: number;
+            rateType?: string;
+          }>;
+        },
+    actor: AuthUser,
+    explicitCompanyId?: string,
+  ) {
     const targetCompanyId = explicitCompanyId || actor.companyId;
     const allowedCompanyIds = await this.resolveAllowedCompanyIds(targetCompanyId);
 
@@ -1129,77 +1221,334 @@ export class PricingService {
     }
 
     if (!rateList) throw new NotFoundException('Rate list not found');
-    const activeVersion = rateList.versions[0];
-    if (!activeVersion) throw new BadRequestException('No active version found in rate list');
 
-    const existingProductIds = new Set(activeVersion.items.map((it) => it.finishedProductId));
-    const missingProductIds = productIds.filter((pid) => !existingProductIds.has(pid));
-
-    if (missingProductIds.length === 0) {
-      return this.getRateListById(rateList.id, targetCompanyId);
+    let activeVersion = rateList.versions[0];
+    if (!activeVersion) {
+      const latestVersion = await this.prisma.rateListVersion.findFirst({
+        where: { rateListId: rateList.id },
+        orderBy: { versionNumber: 'desc' },
+      });
+      activeVersion = await this.prisma.rateListVersion.create({
+        data: {
+          id: uuidv7(),
+          rateListId: rateList.id,
+          versionNumber: (latestVersion?.versionNumber || 0) + 1,
+          effectiveFrom: new Date(),
+          effectiveTo: null,
+          status: 'ACTIVE',
+          notes: 'Activated automatically for product addition',
+          createdById: actor.id,
+          publishedAt: new Date(),
+        },
+        include: { items: true },
+      });
     }
 
-    const productsToAdd = await this.prisma.finishedProduct.findMany({
+    const existingItemsMap = new Map(activeVersion.items.map((it) => [it.finishedProductId, it]));
+
+    // Normalize input into explicit override specs or fallback to "sync all missing company products"
+    const normalizedItems: Array<{
+      finishedProductId: string;
+      baseRate?: number;
+      discountPercent?: number;
+      schemeRate?: number;
+      rateType?: string;
+    }> = [];
+    let updateExisting = false;
+
+    if (Array.isArray(input)) {
+      input.forEach((pid) => {
+        if (pid) normalizedItems.push({ finishedProductId: pid });
+      });
+    } else if (input) {
+      updateExisting = input.updateExisting ?? Boolean(input.finishedProductId || (input.items && input.items.length > 0));
+      if (input.finishedProductId) {
+        normalizedItems.push({
+          finishedProductId: input.finishedProductId,
+          baseRate: input.baseRate,
+          discountPercent: input.discountPercent,
+          schemeRate: input.schemeRate,
+          rateType: input.rateType,
+        });
+      }
+      if (Array.isArray(input.items)) {
+        input.items.forEach((it) => {
+          if (it?.finishedProductId) normalizedItems.push(it);
+        });
+      }
+      if (Array.isArray(input.productIds)) {
+        input.productIds.forEach((pid) => {
+          if (pid && !normalizedItems.some((n) => n.finishedProductId === pid)) {
+            normalizedItems.push({ finishedProductId: pid });
+          }
+        });
+      }
+    }
+
+    // If no explicit productIds/items given ("Sync FG"), find all active finished products for company not yet in rate list
+    let overrideMap = new Map<string, typeof normalizedItems[number]>();
+    let targetProductIds: string[] = [];
+
+    if (normalizedItems.length === 0) {
+      const companyProducts = await this.prisma.finishedProduct.findMany({
+        where: {
+          companyId: rateList.companyId,
+          status: 'ACTIVE',
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      targetProductIds = companyProducts.map((p) => p.id).filter((pid) => !existingItemsMap.has(pid));
+    } else {
+      normalizedItems.forEach((item) => overrideMap.set(item.finishedProductId, item));
+      targetProductIds = Array.from(overrideMap.keys());
+    }
+
+    if (targetProductIds.length === 0) {
+      const rl = await this.getRateListById(rateList.id, targetCompanyId);
+      return {
+        ...rl,
+        addedCount: 0,
+        updatedCount: 0,
+        message: 'All active finished products are already included in this rate list.',
+      };
+    }
+
+    const productsToProcess = await this.prisma.finishedProduct.findMany({
       where: {
-        id: { in: missingProductIds },
+        id: { in: targetProductIds },
         status: 'ACTIVE',
         deletedAt: null,
       },
+      include: {
+        salesUom: { select: { code: true } },
+      },
     });
 
+    if (normalizedItems.length > 0 && productsToProcess.length === 0) {
+      throw new NotFoundException('Selected finished product not found or inactive');
+    }
+
     const scheme = rateList.scheme;
-    const schemeType = scheme?.schemeTypeCode || scheme?.schemeType || 'SR';
+    const toInsert: any[] = [];
+    let updatedCount = 0;
 
-    const newItems = productsToAdd.map((p) => {
-      const baseRate = Number(p.defaultSellingPrice || p.standardCost || 0);
-      let discountPercent = 0;
-      let schemeRate = baseRate;
-      let rateType = 'DIRECT';
+    for (const p of productsToProcess) {
+      const overrides = overrideMap.get(p.id);
+      const computed = this.buildRateListItemFields(p, scheme, overrides);
+      const existingItem = existingItemsMap.get(p.id);
 
-      if (schemeType === 'CA') {
-        discountPercent = Number(scheme?.cashDiscountPct || 15);
-        schemeRate = Math.round(baseRate * (1 - discountPercent / 100));
-        rateType = 'DISCOUNT';
-      } else if (schemeType === 'ABC') {
-        discountPercent = Number(scheme?.cashDiscountPct || 0) + Number(scheme?.additionalBookingPct || 0);
-        schemeRate = Math.round(baseRate * (1 - discountPercent / 100));
-        rateType = 'DISCOUNT';
-      } else if (schemeType === 'NNR') {
-        schemeRate = baseRate;
-        rateType = 'NET_NET';
-      } else {
-        discountPercent = Number(scheme?.defaultDiscountPct || 0);
-        schemeRate = discountPercent > 0 ? Math.round(baseRate * (1 - discountPercent / 100)) : baseRate;
-        rateType = 'DIRECT';
+      if (existingItem) {
+        if (updateExisting) {
+          await this.prisma.rateListItem.update({
+            where: { id: existingItem.id },
+            data: {
+              ...computed,
+              isActive: true,
+            },
+          });
+          updatedCount++;
+        }
+        continue;
       }
 
-      return {
+      toInsert.push({
         id: uuidv7(),
         rateListVersionId: activeVersion.id,
         finishedProductId: p.id,
-        packSizeId: p.packSizeId || null,
-        baseRate,
-        schemeRate,
-        discountPercent,
-        discountValue: discountPercent,
-        rateType,
-        unit: 'BAG',
-        fixedNetRate: rateType === 'NET_NET' ? schemeRate : null,
-        minAllowedRate: Math.round(baseRate * 0.8),
+        ...computed,
         quantityFrom: 1,
         quantityTo: null,
         freeQuantity: 0,
         commercialCondition: null,
         isActive: true,
-      };
+      });
+    }
+
+    if (toInsert.length > 0) {
+      await this.prisma.rateListItem.createMany({
+        data: toInsert,
+      });
+    }
+
+    this.logger.log(
+      `Synced products for Rate List ${rateList.code}: added=${toInsert.length}, updated=${updatedCount}`,
+    );
+
+    const updatedRateList = await this.getRateListById(rateList.id, targetCompanyId);
+    return {
+      ...updatedRateList,
+      addedCount: toInsert.length,
+      updatedCount,
+      message:
+        toInsert.length > 0 && updatedCount > 0
+          ? `Added ${toInsert.length} and updated ${updatedCount} product(s) in ${rateList.name}.`
+          : toInsert.length > 0
+            ? `Added ${toInsert.length} product(s) to ${rateList.name}.`
+            : updatedCount > 0
+              ? `Updated pricing for ${updatedCount} product(s) in ${rateList.name}.`
+              : 'All products are already up to date in this rate list.',
+    };
+  }
+
+  /**
+   * Add or update a single finished product directly inside any Pricing Scheme (and its linked Rate List).
+   * If the scheme has no active Rate List yet, an active Rate List is created and linked automatically.
+   */
+  async addProductToScheme(
+    schemeId: string,
+    dto: {
+      finishedProductId: string;
+      baseRate?: number;
+      discountPercent?: number;
+      schemeRate?: number;
+      rateType?: string;
+      rateListId?: string;
+      companyId?: string;
+    },
+    actor: AuthUser,
+    explicitCompanyId?: string,
+  ) {
+    if (!dto?.finishedProductId) {
+      throw new BadRequestException('finishedProductId is required');
+    }
+
+    const targetCompanyId = explicitCompanyId || dto.companyId || actor.companyId;
+    const allowedCompanyIds = await this.resolveAllowedCompanyIds(targetCompanyId);
+
+    let scheme = await this.prisma.pricingScheme.findFirst({
+      where: {
+        id: schemeId,
+        ...(allowedCompanyIds.length > 0 ? { companyId: { in: allowedCompanyIds } } : { companyId: targetCompanyId }),
+      },
+      include: { schemeTypeRef: true },
+    });
+    if (!scheme) {
+      scheme = await this.prisma.pricingScheme.findFirst({
+        where: { id: schemeId, organizationId: actor.organizationId },
+        include: { schemeTypeRef: true },
+      });
+    }
+    if (!scheme) throw new NotFoundException('Pricing scheme not found');
+
+    const schemeCompanyId = scheme.companyId;
+
+    // Resolve target active rate lists attached to this scheme
+    const candidateConditions: any[] = [];
+    if (dto.rateListId) {
+      candidateConditions.push({ id: dto.rateListId });
+    } else {
+      candidateConditions.push({ schemeId: scheme.id });
+      if (scheme.baseRateListId) {
+        candidateConditions.push({ id: scheme.baseRateListId });
+      }
+    }
+
+    let linkedRateLists = await this.prisma.rateList.findMany({
+      where: {
+        OR: candidateConditions,
+        companyId: schemeCompanyId,
+        status: 'ACTIVE',
+      },
+      orderBy: { createdAt: 'desc' },
     });
 
-    await this.prisma.rateListItem.createMany({
-      data: newItems,
-    });
+    // If scheme has no active rate list yet, provision one automatically so resolvePrice finds this product immediately
+    if (linkedRateLists.length === 0) {
+      const baseCode = `RL-${(scheme.shortCode || scheme.code || 'SCH').replace(/[^A-Za-z0-9_-]/g, '').toUpperCase()}`;
+      let rlCode = baseCode;
+      const collision = await this.prisma.rateList.findFirst({
+        where: { companyId: schemeCompanyId, code: rlCode },
+      });
+      if (collision) {
+        rlCode = `${baseCode}-${Date.now().toString().slice(-4)}`;
+      }
 
-    this.logger.log(`Added ${newItems.length} products to Rate List ${rateList.code}`);
-    return this.getRateListById(rateList.id, targetCompanyId);
+      const effectiveFrom = scheme.invoiceStartDate || scheme.startDate || scheme.effectiveFrom || new Date();
+      const effectiveTo = scheme.invoiceEndDate || scheme.endDate || scheme.effectiveTo || null;
+
+      const createdRateList = await this.prisma.$transaction(async (tx) => {
+        const rl = await tx.rateList.create({
+          data: {
+            id: uuidv7(),
+            organizationId: scheme!.organizationId,
+            companyId: schemeCompanyId,
+            code: rlCode,
+            name: `${scheme!.name} — Rate List`,
+            description: `Auto-linked rate list for scheme ${scheme!.name}`,
+            category: 'SPECIAL',
+            currency: 'PKR',
+            status: 'ACTIVE',
+            schemeId: scheme!.id,
+            schemeShortCode: scheme!.shortCode || scheme!.code,
+            schemeName: scheme!.name,
+            isMobileVisible: true,
+            isMobileSelectable: true,
+            isInternalOnly: false,
+            priority: 10,
+            createdById: actor.id,
+          },
+        });
+
+        await tx.rateListVersion.create({
+          data: {
+            id: uuidv7(),
+            rateListId: rl.id,
+            versionNumber: 1,
+            effectiveFrom,
+            effectiveTo,
+            status: 'ACTIVE',
+            notes: `Initial rate list version for scheme ${scheme!.name}`,
+            createdById: actor.id,
+            publishedAt: new Date(),
+          },
+        });
+
+        return rl;
+      });
+
+      linkedRateLists = [createdRateList];
+    }
+
+    let totalAdded = 0;
+    let totalUpdated = 0;
+    const updatedRateLists: any[] = [];
+
+    for (const rl of linkedRateLists) {
+      const result = await this.addNewProductsToRateList(
+        rl.id,
+        {
+          items: [
+            {
+              finishedProductId: dto.finishedProductId,
+              baseRate: dto.baseRate,
+              discountPercent: dto.discountPercent,
+              schemeRate: dto.schemeRate,
+              rateType: dto.rateType,
+            },
+          ],
+          updateExisting: true,
+        },
+        actor,
+        schemeCompanyId,
+      );
+      totalAdded += result.addedCount || 0;
+      totalUpdated += result.updatedCount || 0;
+      updatedRateLists.push(result);
+    }
+
+    return {
+      schemeId: scheme.id,
+      schemeName: scheme.name,
+      rateListsUpdated: updatedRateLists.length,
+      rateList: updatedRateLists[0] || null,
+      addedCount: totalAdded,
+      updatedCount: totalUpdated,
+      message:
+        totalAdded > 0
+          ? `Added product to scheme '${scheme.name}' (${updatedRateLists.length} rate list linked).`
+          : `Updated product rate in scheme '${scheme.name}'.`,
+    };
   }
 
   /**
@@ -2037,10 +2386,20 @@ export class PricingService {
   /**
    * Update an existing Pricing Scheme
    */
-  async updatePricingScheme(id: string, dto: UpdatePricingSchemeDto, actor: AuthUser) {
-    const scheme = await this.prisma.pricingScheme.findFirst({
-      where: { id, companyId: actor.companyId },
+  async updatePricingScheme(id: string, dto: UpdatePricingSchemeDto, actor: AuthUser, explicitCompanyId?: string) {
+    const targetCompanyId = explicitCompanyId || (dto as any).companyId || actor.companyId;
+    const allowedCompanyIds = await this.resolveAllowedCompanyIds(targetCompanyId);
+    let scheme = await this.prisma.pricingScheme.findFirst({
+      where: {
+        id,
+        ...(allowedCompanyIds.length > 0 ? { companyId: { in: allowedCompanyIds } } : { companyId: targetCompanyId }),
+      },
     });
+    if (!scheme) {
+      scheme = await this.prisma.pricingScheme.findFirst({
+        where: { id, organizationId: actor.organizationId },
+      });
+    }
     if (!scheme) throw new NotFoundException('Pricing scheme not found');
 
     let schemeTypeCode = dto.schemeTypeCode || scheme.schemeTypeCode;
