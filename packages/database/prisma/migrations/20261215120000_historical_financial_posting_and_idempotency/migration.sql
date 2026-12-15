@@ -4,6 +4,8 @@
 -- Inventory Posting States, Reversal Audit & DB Idempotency Protection
 -- ============================================================================
 
+BEGIN;
+
 -- 1. Extend dealer_ledger_entries
 ALTER TABLE "dealer_ledger_entries"
   ADD COLUMN IF NOT EXISTS "postingMode" VARCHAR(50),
@@ -324,19 +326,28 @@ BEGIN
   END LOOP;
 END $$;
 
--- 9. Conditional Partial Unique Indexes for Duplicate Posting Protection
---    Inspects existing records first; never deletes existing duplicates.
+-- 9. Blocking Partial Unique Indexes for Duplicate Posting Protection
+--    Inspects existing records first; preserves all existing records and raises
+--    a blocking exception (rolling back the transaction) if duplicates exist.
 DO $$
 DECLARE
-  v_dup_inv INT := 0;
-  v_dup_ret INT := 0;
-  v_dup_pmt INT := 0;
-  v_dup_je  INT := 0;
+  v_dup_inv    INT := 0;
+  v_dup_ret    INT := 0;
+  v_dup_pmt    INT := 0;
+  v_dup_je     INT := 0;
+  v_sample_inv TEXT := '';
+  v_sample_ret TEXT := '';
+  v_sample_pmt TEXT := '';
+  v_sample_je  TEXT := '';
 BEGIN
-  SELECT COUNT(*) INTO v_dup_inv FROM (
-    SELECT "companyId", "salesInvoiceId" FROM "dealer_ledger_entries"
+  SELECT COUNT(*), COALESCE(STRING_AGG(sub."salesInvoiceId"::text || ' (cnt=' || sub.cnt || ')', ', '), '')
+  INTO v_dup_inv, v_sample_inv
+  FROM (
+    SELECT "companyId", "salesInvoiceId", COUNT(*) AS cnt
+    FROM "dealer_ledger_entries"
     WHERE "salesInvoiceId" IS NOT NULL AND "entryType" = 'SALE_INVOICE' AND "isReversed" = false
     GROUP BY "companyId", "salesInvoiceId" HAVING COUNT(*) > 1
+    LIMIT 10
   ) sub;
 
   IF v_dup_inv = 0 THEN
@@ -344,15 +355,18 @@ BEGIN
       ON "dealer_ledger_entries" ("companyId", "salesInvoiceId")
       WHERE "salesInvoiceId" IS NOT NULL AND "entryType" = 'SALE_INVOICE' AND "isReversed" = false;
   ELSE
-    RAISE WARNING 'Skipped unique index uq_dealer_ledger_active_sale_invoice: % duplicate group(s) already exist in dealer_ledger_entries.', v_dup_inv;
-    CREATE INDEX IF NOT EXISTS "idx_dealer_ledger_active_sale_invoice"
-      ON "dealer_ledger_entries" ("companyId", "salesInvoiceId");
+    RAISE EXCEPTION 'BLOCKING IDEMPOTENCY ERROR: Cannot create unique index uq_dealer_ledger_active_sale_invoice because % duplicate active SALE_INVOICE group(s) exist in dealer_ledger_entries (sample keys: %). All existing records are preserved; resolve duplicates manually before retrying.',
+      v_dup_inv, v_sample_inv;
   END IF;
 
-  SELECT COUNT(*) INTO v_dup_ret FROM (
-    SELECT "companyId", "salesReturnId" FROM "dealer_ledger_entries"
+  SELECT COUNT(*), COALESCE(STRING_AGG(sub."salesReturnId"::text || ' (cnt=' || sub.cnt || ')', ', '), '')
+  INTO v_dup_ret, v_sample_ret
+  FROM (
+    SELECT "companyId", "salesReturnId", COUNT(*) AS cnt
+    FROM "dealer_ledger_entries"
     WHERE "salesReturnId" IS NOT NULL AND "entryType" = 'SALES_RETURN' AND "isReversed" = false
     GROUP BY "companyId", "salesReturnId" HAVING COUNT(*) > 1
+    LIMIT 10
   ) sub;
 
   IF v_dup_ret = 0 THEN
@@ -360,15 +374,18 @@ BEGIN
       ON "dealer_ledger_entries" ("companyId", "salesReturnId")
       WHERE "salesReturnId" IS NOT NULL AND "entryType" = 'SALES_RETURN' AND "isReversed" = false;
   ELSE
-    RAISE WARNING 'Skipped unique index uq_dealer_ledger_active_sales_return: % duplicate group(s) already exist in dealer_ledger_entries.', v_dup_ret;
-    CREATE INDEX IF NOT EXISTS "idx_dealer_ledger_active_sales_return"
-      ON "dealer_ledger_entries" ("companyId", "salesReturnId");
+    RAISE EXCEPTION 'BLOCKING IDEMPOTENCY ERROR: Cannot create unique index uq_dealer_ledger_active_sales_return because % duplicate active SALES_RETURN group(s) exist in dealer_ledger_entries (sample keys: %). All existing records are preserved; resolve duplicates manually before retrying.',
+      v_dup_ret, v_sample_ret;
   END IF;
 
-  SELECT COUNT(*) INTO v_dup_pmt FROM (
-    SELECT "companyId", "dealerPaymentId" FROM "dealer_ledger_entries"
+  SELECT COUNT(*), COALESCE(STRING_AGG(sub."dealerPaymentId"::text || ' (cnt=' || sub.cnt || ')', ', '), '')
+  INTO v_dup_pmt, v_sample_pmt
+  FROM (
+    SELECT "companyId", "dealerPaymentId", COUNT(*) AS cnt
+    FROM "dealer_ledger_entries"
     WHERE "dealerPaymentId" IS NOT NULL AND "entryType" = 'PAYMENT_RECEIPT' AND "isReversed" = false
     GROUP BY "companyId", "dealerPaymentId" HAVING COUNT(*) > 1
+    LIMIT 10
   ) sub;
 
   IF v_dup_pmt = 0 THEN
@@ -376,13 +393,15 @@ BEGIN
       ON "dealer_ledger_entries" ("companyId", "dealerPaymentId")
       WHERE "dealerPaymentId" IS NOT NULL AND "entryType" = 'PAYMENT_RECEIPT' AND "isReversed" = false;
   ELSE
-    RAISE WARNING 'Skipped unique index uq_dealer_ledger_active_payment: % duplicate group(s) already exist in dealer_ledger_entries.', v_dup_pmt;
-    CREATE INDEX IF NOT EXISTS "idx_dealer_ledger_active_payment"
-      ON "dealer_ledger_entries" ("companyId", "dealerPaymentId");
+    RAISE EXCEPTION 'BLOCKING IDEMPOTENCY ERROR: Cannot create unique index uq_dealer_ledger_active_payment because % duplicate active PAYMENT_RECEIPT group(s) exist in dealer_ledger_entries (sample keys: %). All existing records are preserved; resolve duplicates manually before retrying.',
+      v_dup_pmt, v_sample_pmt;
   END IF;
 
-  SELECT COUNT(*) INTO v_dup_je FROM (
-    SELECT "companyId", "sourceType", "sourceId" FROM "journal_entries"
+  SELECT COUNT(*), COALESCE(STRING_AGG(sub."sourceType" || ':' || sub."sourceId"::text || ' (cnt=' || sub.cnt || ')', ', '), '')
+  INTO v_dup_je, v_sample_je
+  FROM (
+    SELECT "companyId", "sourceType", "sourceId", COUNT(*) AS cnt
+    FROM "journal_entries"
     WHERE "sourceId" IS NOT NULL
       AND "sourceType" IN ('SALES_INVOICE', 'SALES_RETURN', 'PURCHASE_INVOICE', 'VENDOR_PAYMENT', 'DEALER_PAYMENT', 'PAYMENT_RECEIPT')
       AND "isReversed" = false
@@ -390,6 +409,7 @@ BEGIN
       AND "status" = 'POSTED'
       AND COALESCE("referenceNumber", '') NOT LIKE 'REV-%'
     GROUP BY "companyId", "sourceType", "sourceId" HAVING COUNT(*) > 1
+    LIMIT 10
   ) sub;
 
   IF v_dup_je = 0 THEN
@@ -402,6 +422,9 @@ BEGIN
         AND "status" = 'POSTED'
         AND COALESCE("referenceNumber", '') NOT LIKE 'REV-%';
   ELSE
-    RAISE WARNING 'Skipped unique index uq_journal_entry_active_source: % duplicate group(s) already exist in journal_entries.', v_dup_je;
+    RAISE EXCEPTION 'BLOCKING IDEMPOTENCY ERROR: Cannot create unique index uq_journal_entry_active_source because % duplicate active journal group(s) exist in journal_entries (sample keys: %). All existing records are preserved; resolve duplicates manually before retrying.',
+      v_dup_je, v_sample_je;
   END IF;
 END $$;
+
+COMMIT;

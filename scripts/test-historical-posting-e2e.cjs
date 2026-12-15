@@ -190,7 +190,7 @@ async function runTestSuite() {
     execSync(`"${PSQL_EXE}" "${LOCAL_DB_URL}" -v ON_ERROR_STOP=1`, { input: legacySeedSql, stdio: 'pipe' });
 
     console.log('=== [Step 3] Running controlled deployment migration gate on legacy DB (Test #24) ===');
-    execSync('node scripts/deploy-migrate-gate.cjs', {
+    execSync('node scripts/deploy-migrate-gate.cjs --mode=apply --apply --authorize-migration=shehswar_one360_local_test', {
       cwd: repoRoot,
       env: { ...process.env, DATABASE_URL: LOCAL_DB_URL },
       stdio: 'inherit',
