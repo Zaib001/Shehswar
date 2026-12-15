@@ -17,6 +17,9 @@
     "format:check": "prettier --check \"**/*.{ts,tsx,js,json,md}\"",
     "db:generate": "npm run generate --workspace=@shehswar/database",
     "db:migrate": "npm run migrate --workspace=@shehswar/database",
+    "db:migrate:deploy": "npx prisma migrate deploy --schema=packages/database/prisma/schema.prisma",
+    "db:migrate:status": "npx prisma migrate status --schema=packages/database/prisma/schema.prisma",
+    "db:migrate:gate": "node scripts/deploy-migrate-gate.cjs",
     "db:push": "npx prisma db push --skip-generate --schema=packages/database/prisma/schema.prisma",
     "db:seed": "npm run seed --workspace=@shehswar/database",
     "db:seed:admin": "npm run seed:admin --workspace=@shehswar/database",
@@ -24,7 +27,7 @@
     "db:seed:client": "npm run seed:client --workspace=@shehswar/database",
     "db:seed:dev": "npm run seed:dev --workspace=@shehswar/database",
     "render:build:api": "npm run db:generate && npx turbo run build --filter=@shehswar/api...",
-    "render:start:api": "npm run db:push && npm run db:seed:admin && npm run start:prod --workspace=@shehswar/api",
+    "render:start:api": "npm run db:migrate:gate && npm run seed:admin --workspace=@shehswar/database && npm run start:prod --workspace=@shehswar/api",
     "render:build:web": "npx turbo run build --filter=@shehswar/web...",
     "render:start:web": "npm run start --workspace=@shehswar/web"
   },

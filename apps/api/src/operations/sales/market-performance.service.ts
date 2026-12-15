@@ -115,7 +115,8 @@ export class MarketPerformanceService {
    */
   private baseWhere(companyId: string, start: Date, end: Date, isAllTime: boolean = false) {
     const where: any = {
-      postingStatus: 'POSTED',
+      OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }],
+      financialPostingStatus: { not: 'REVERSED' },
       isDeliveryChallan: { not: true },
     };
     if (companyId && companyId.toLowerCase() !== 'all') {

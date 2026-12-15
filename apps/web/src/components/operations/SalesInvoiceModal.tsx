@@ -323,6 +323,12 @@ export const SalesInvoiceModal: React.FC<SalesInvoiceModalProps> = ({
               </div>
               <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
                 Date: {formattedDate} • Status: <strong style={{ color: '#0f172a' }}>{invoice.postingStatus}</strong>
+                {((invoice as any).financialPostingStatus || (invoice as any).inventoryPostingStatus) && (
+                  <span>
+                    {' '}• Fin: <strong>{(invoice as any).financialPostingStatus || 'PENDING'}</strong> • Inv:{' '}
+                    <strong>{(invoice as any).inventoryPostingStatus || 'PENDING'}</strong>
+                  </span>
+                )}
               </div>
             </div>
           </div>

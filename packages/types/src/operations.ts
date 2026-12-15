@@ -56,13 +56,20 @@ export interface StockBalance {
 // LEDGER TYPES
 // ============================================================
 
+export type IndependentPostingStatus = 'PENDING' | 'POSTED' | 'REVERSED';
+export type PostingMode = 'NORMAL' | 'HISTORICAL';
+
 export type DealerLedgerEntryType =
   | 'SALE_INVOICE'
+  | 'SALE_INVOICE_REVERSAL'
   | 'SALES_INVOICE'
   | 'SALES_ORDER'
   | 'PAYMENT_RECEIPT'
   | 'SALES_RETURN'
+  | 'SALES_RETURN_REVERSAL'
   | 'OPENING_BALANCE'
+  | 'CREDIT_NOTE'
+  | 'DEBIT_NOTE'
   | 'ADJUSTMENT'
   | 'PR_ALLOCATION'
   | 'PR_REVERSAL'
@@ -98,6 +105,10 @@ export interface DealerLedgerInput {
   sourceType?: string;
   sourceId?: string;
   sourceNumber?: string;
+  postingMode?: PostingMode | string;
+  migrationRef?: string;
+  idempotent?: boolean;
+  skipRecalculate?: boolean;
 }
 
 export interface VendorLedgerInput {
@@ -117,6 +128,10 @@ export interface VendorLedgerInput {
   sourceType?: string;
   sourceId?: string;
   sourceNumber?: string;
+  postingMode?: PostingMode | string;
+  migrationRef?: string;
+  idempotent?: boolean;
+  skipRecalculate?: boolean;
 }
 
 // ============================================================
@@ -295,6 +310,8 @@ export interface CreateSalesReturnDto {
   returnDate?: string;
   reason?: string;
   notes?: string;
+  postImmediately?: boolean;
+  postingMode?: PostingMode | string;
   items: {
     finishedProductId?: string;
     productName: string;

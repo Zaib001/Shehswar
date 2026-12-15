@@ -55,6 +55,10 @@ ehthumbs.db
 # TypeScript build info cache
 *.tsbuildinfo
 
-# Scratch files
+# Scratch files & sensitive migration reports
 **/scratch*
 query_db.js
+shehswar-agv-historical-financial-posting-result.json
+*-manifest.json
+shehswar-agv-manifest*.json
+*.migration-report.json

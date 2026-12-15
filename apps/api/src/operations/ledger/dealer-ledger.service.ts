@@ -11,10 +11,12 @@
  *  OPENING_BALANCE → initial balance
  *  ADJUSTMENT      → approved manual correction
  */
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
 import { Prisma } from '@shehswar/database';
 import { DealerLedgerInput } from '@shehswar/types';
+import Decimal from 'decimal.js';
+import { v7 as uuidv7 } from 'uuid';
 
 @Injectable()
 export class DealerLedgerService {
@@ -23,25 +25,198 @@ export class DealerLedgerService {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
+   * Lock a dealer row inside an active transaction to serialize concurrent balance updates.
+   */
+  private async lockDealerInTx(tx: Prisma.TransactionClient, dealerId: string): Promise<{ id: string; currentBalance: Decimal }> {
+    const rows = await tx.$queryRaw<Array<{ id: string; currentBalance: any }>>`
+      SELECT "id", "currentBalance"
+      FROM "dealers"
+      WHERE "id" = ${dealerId}::uuid
+      FOR UPDATE
+    `;
+    const firstRow = rows?.[0];
+    if (!firstRow) {
+      throw new NotFoundException(`Dealer ${dealerId} not found`);
+    }
+    return {
+      id: firstRow.id,
+      currentBalance: new Decimal(firstRow.currentBalance ?? 0).toDecimalPlaces(2, Decimal.ROUND_HALF_UP),
+    };
+  }
+
+  /**
+   * Deterministically recalculate chronological running balances for a dealer inside a transaction.
+   * Uses Decimal arithmetic (never JavaScript float) and preserves all opening balances,
+   * payments, invoices, returns, adjustments, and compensating reversals.
+   */
+  async recalculateDealerBalancesInTx(
+    tx: Prisma.TransactionClient,
+    dealerId: string,
+    companyId?: string,
+    options?: { dryRun?: boolean },
+  ): Promise<{
+    dealerId: string;
+    previousStoredBalance: string;
+    recalculatedClosingBalance: string;
+    discrepancyAmount: string;
+    discrepancyDetected: boolean;
+    entryCount: number;
+    updatedEntriesCount: number;
+  }> {
+    const dealer = await this.lockDealerInTx(tx, dealerId);
+    const previousStoredDec = dealer.currentBalance;
+
+    const where: any = { dealerId };
+    if (companyId) where.companyId = companyId;
+
+    const entries = await tx.dealerLedgerEntry.findMany({
+      where,
+      orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+    });
+
+    let runningDec = new Decimal(0);
+    let updatedEntriesCount = 0;
+
+    for (const entry of entries) {
+      const debitDec = new Decimal(entry.debit?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      const creditDec = new Decimal(entry.credit?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      runningDec = runningDec.plus(debitDec).minus(creditDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+      const storedRowBal = new Decimal(entry.runningBalance?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      if (!storedRowBal.equals(runningDec)) {
+        updatedEntriesCount += 1;
+        if (!options?.dryRun) {
+          await tx.dealerLedgerEntry.update({
+            where: { id: entry.id },
+            data: { runningBalance: new Prisma.Decimal(runningDec.toFixed(2)) },
+          });
+        }
+      }
+    }
+
+    const closingDec = runningDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const discrepancyDec = previousStoredDec.minus(closingDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const discrepancyDetected = !discrepancyDec.isZero();
+
+    if (!options?.dryRun) {
+      await tx.dealer.update({
+        where: { id: dealerId },
+        data: { currentBalance: new Prisma.Decimal(closingDec.toFixed(2)) },
+      });
+    }
+
+    return {
+      dealerId,
+      previousStoredBalance: previousStoredDec.toFixed(2),
+      recalculatedClosingBalance: closingDec.toFixed(2),
+      discrepancyAmount: discrepancyDec.toFixed(2),
+      discrepancyDetected,
+      entryCount: entries.length,
+      updatedEntriesCount,
+    };
+  }
+
+  /**
    * Post a ledger entry inside an existing transaction.
-   * Returns the running balance AFTER this entry.
+   * Serializes per dealer, enforces active-source idempotency, uses exact Decimal arithmetic,
+   * and recalculates chronologically whenever inserted prior to existing dated entries.
    */
   async postEntry(
     tx: Prisma.TransactionClient,
     input: DealerLedgerInput,
-  ): Promise<{ runningBalance: number }> {
-    // 1. Calculate current balance from last ledger entry
+  ): Promise<{ runningBalance: number; entryId?: string; alreadyPosted?: boolean }> {
+    await this.lockDealerInTx(tx, input.dealerId);
+
+    // 1. Duplicate protection per source document before inserting
+    if (input.salesInvoiceId && input.entryType === 'SALE_INVOICE') {
+      const existing = await tx.dealerLedgerEntry.findFirst({
+        where: {
+          companyId: input.companyId,
+          salesInvoiceId: input.salesInvoiceId,
+          entryType: 'SALE_INVOICE',
+          isReversed: false,
+        },
+      });
+      if (existing) {
+        if (input.idempotent) {
+          return {
+            runningBalance: Number(existing.runningBalance),
+            entryId: existing.id,
+            alreadyPosted: true,
+          };
+        }
+        throw new ConflictException(
+          `Active dealer ledger entry already exists for Sales Invoice ${input.voucherNumber || input.salesInvoiceId}.`,
+        );
+      }
+    }
+
+    if (input.salesReturnId && input.entryType === 'SALES_RETURN') {
+      const existing = await tx.dealerLedgerEntry.findFirst({
+        where: {
+          companyId: input.companyId,
+          salesReturnId: input.salesReturnId,
+          entryType: 'SALES_RETURN',
+          isReversed: false,
+        },
+      });
+      if (existing) {
+        if (input.idempotent) {
+          return {
+            runningBalance: Number(existing.runningBalance),
+            entryId: existing.id,
+            alreadyPosted: true,
+          };
+        }
+        throw new ConflictException(
+          `Active dealer ledger entry already exists for Sales Return ${input.voucherNumber || input.salesReturnId}.`,
+        );
+      }
+    }
+
+    if (input.dealerPaymentId && input.entryType === 'PAYMENT_RECEIPT') {
+      const existing = await tx.dealerLedgerEntry.findFirst({
+        where: {
+          companyId: input.companyId,
+          dealerPaymentId: input.dealerPaymentId,
+          entryType: 'PAYMENT_RECEIPT',
+          isReversed: false,
+        },
+      });
+      if (existing) {
+        if (input.idempotent) {
+          return {
+            runningBalance: Number(existing.runningBalance),
+            entryId: existing.id,
+            alreadyPosted: true,
+          };
+        }
+        throw new ConflictException(
+          `Active dealer ledger entry already exists for Payment Receipt ${input.voucherNumber || input.dealerPaymentId}.`,
+        );
+      }
+    }
+
+    const effectiveEntryDate = input.entryDate ? new Date(input.entryDate) : new Date();
+    const debitDec = new Decimal(input.debit ?? 0).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const creditDec = new Decimal(input.credit ?? 0).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+    // 2. Check chronological position
     const lastEntry = await tx.dealerLedgerEntry.findFirst({
       where: { dealerId: input.dealerId, companyId: input.companyId },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ entryDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
     });
 
-    const previousBalance = lastEntry ? Number(lastEntry.runningBalance) : 0;
+    const isOutOfOrder =
+      lastEntry !== null &&
+      effectiveEntryDate.getTime() < new Date(lastEntry.entryDate).getTime();
 
-    // debit increases what dealer owes; credit reduces it
-    const runningBalance = previousBalance + Number(input.debit) - Number(input.credit);
+    const previousBalanceDec = lastEntry
+      ? new Decimal(lastEntry.runningBalance?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+      : new Decimal(0);
 
-    // 2. Create immutable ledger entry with full source references (Requirement 3)
+    const tentativeRunningDec = previousBalanceDec.plus(debitDec).minus(creditDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
     const effectiveSourceType =
       input.sourceType ||
       (input.voucherNumber.startsWith('SO-')
@@ -60,8 +235,9 @@ export class DealerLedgerService {
       input.referenceId;
     const effectiveSourceNumber = input.sourceNumber || input.voucherNumber;
 
-    await tx.dealerLedgerEntry.create({
+    const created = await tx.dealerLedgerEntry.create({
       data: {
+        id: uuidv7(),
         organizationId: input.organizationId,
         companyId: input.companyId,
         dealerId: input.dealerId,
@@ -69,10 +245,10 @@ export class DealerLedgerService {
         referenceId: input.referenceId,
         voucherNumber: input.voucherNumber,
         description: input.description ?? null,
-        debit: input.debit,
-        credit: input.credit,
-        runningBalance,
-        entryDate: input.entryDate ?? new Date(),
+        debit: new Prisma.Decimal(debitDec.toFixed(2)),
+        credit: new Prisma.Decimal(creditDec.toFixed(2)),
+        runningBalance: new Prisma.Decimal(tentativeRunningDec.toFixed(2)),
+        entryDate: effectiveEntryDate,
         salesInvoiceId: input.salesInvoiceId ?? null,
         dealerPaymentId: input.dealerPaymentId ?? null,
         salesReturnId: input.salesReturnId ?? null,
@@ -80,20 +256,131 @@ export class DealerLedgerService {
         sourceType: effectiveSourceType,
         sourceId: effectiveSourceId,
         sourceNumber: effectiveSourceNumber,
+        postingMode: input.postingMode ?? 'NORMAL',
+        migrationRef: input.migrationRef ?? null,
+        isReversed: false,
       },
     });
 
-    // 3. Update denormalized balance on Dealer record for quick reads
-    await tx.dealer.update({
-      where: { id: input.dealerId },
-      data: { currentBalance: runningBalance },
-    });
+    let closingRunningNum: number;
+    if (isOutOfOrder && !input.skipRecalculate) {
+      const recalc = await this.recalculateDealerBalancesInTx(tx, input.dealerId, input.companyId);
+      closingRunningNum = Number(recalc.recalculatedClosingBalance);
+    } else if (!input.skipRecalculate) {
+      await tx.dealer.update({
+        where: { id: input.dealerId },
+        data: { currentBalance: new Prisma.Decimal(tentativeRunningDec.toFixed(2)) },
+      });
+      closingRunningNum = Number(tentativeRunningDec.toFixed(2));
+    } else {
+      closingRunningNum = Number(tentativeRunningDec.toFixed(2));
+    }
 
     this.logger.log(
-      `Dealer ledger: ${input.entryType} | dealer=${input.dealerId} | debit=${input.debit} | credit=${input.credit} | balance=${runningBalance} | source=${effectiveSourceType} #${effectiveSourceNumber}`,
+      `Dealer ledger [${input.postingMode ?? 'NORMAL'}]: ${input.entryType} | dealer=${input.dealerId} | debit=${debitDec.toFixed(2)} | credit=${creditDec.toFixed(2)} | balance=${closingRunningNum} | source=${effectiveSourceType} #${effectiveSourceNumber}`,
     );
 
-    return { runningBalance };
+    return { runningBalance: closingRunningNum, entryId: created.id, alreadyPosted: false };
+  }
+
+  /**
+   * Reverse active dealer ledger entries for a document using an auditable compensating entry.
+   * Marks the original row isReversed = true so future re-posting cannot conflict with unique constraints,
+   * while keeping full debit/credit history net-zero after compensating reversal.
+   */
+  async reverseEntriesForSource(
+    tx: Prisma.TransactionClient,
+    params: {
+      companyId: string;
+      dealerId: string;
+      salesInvoiceId?: string;
+      salesReturnId?: string;
+      reversalDate?: Date;
+      reversedById: string;
+      reason?: string;
+      postingMode?: string;
+      migrationRef?: string;
+      ignoreMissing?: boolean;
+    },
+  ): Promise<{ reversedCount: number; closingBalance: string }> {
+    await this.lockDealerInTx(tx, params.dealerId);
+
+    const where: any = {
+      companyId: params.companyId,
+      dealerId: params.dealerId,
+      isReversed: false,
+    };
+
+    if (params.salesInvoiceId) {
+      where.salesInvoiceId = params.salesInvoiceId;
+      where.entryType = 'SALE_INVOICE';
+    } else if (params.salesReturnId) {
+      where.salesReturnId = params.salesReturnId;
+      where.entryType = 'SALES_RETURN';
+    } else {
+      throw new BadRequestException('Either salesInvoiceId or salesReturnId must be specified for ledger reversal');
+    }
+
+    const activeEntries = await tx.dealerLedgerEntry.findMany({ where });
+    if (activeEntries.length === 0) {
+      if (params.ignoreMissing) {
+        const current = await this.recalculateDealerBalancesInTx(tx, params.dealerId, params.companyId);
+        return { reversedCount: 0, closingBalance: current.recalculatedClosingBalance };
+      }
+      throw new ConflictException(
+        'No active un-reversed dealer ledger entry found to reverse for this document.',
+      );
+    }
+
+    const reversalDate = params.reversalDate ?? new Date();
+    for (const orig of activeEntries) {
+      const revEntryType = `${orig.entryType}_REVERSAL`;
+      const revVoucher = `REV-${orig.voucherNumber}`.slice(0, 100);
+
+      const compensating = await tx.dealerLedgerEntry.create({
+        data: {
+          id: uuidv7(),
+          organizationId: orig.organizationId,
+          companyId: orig.companyId,
+          dealerId: orig.dealerId,
+          entryType: revEntryType,
+          referenceId: orig.referenceId,
+          voucherNumber: revVoucher,
+          description: `Reversal of ${orig.voucherNumber}${params.reason ? `: ${params.reason}` : ''}`,
+          debit: orig.credit,
+          credit: orig.debit,
+          runningBalance: new Prisma.Decimal('0.00'),
+          entryDate: reversalDate,
+          salesInvoiceId: orig.salesInvoiceId,
+          dealerPaymentId: orig.dealerPaymentId,
+          salesReturnId: orig.salesReturnId,
+          provisionalReceiptAllocationId: orig.provisionalReceiptAllocationId,
+          sourceType: `${orig.sourceType || orig.entryType}_REVERSAL`,
+          sourceId: orig.sourceId,
+          sourceNumber: revVoucher,
+          postingMode: params.postingMode || orig.postingMode || 'NORMAL',
+          migrationRef: params.migrationRef ?? orig.migrationRef ?? null,
+          isReversed: false,
+          reversedEntryId: orig.id,
+        },
+      });
+
+      await tx.dealerLedgerEntry.update({
+        where: { id: orig.id },
+        data: {
+          isReversed: true,
+          reversedAt: reversalDate,
+          reversedById: params.reversedById,
+          reversedEntryId: compensating.id,
+        },
+      });
+    }
+
+    const recalc = await this.recalculateDealerBalancesInTx(tx, params.dealerId, params.companyId);
+    return {
+      reversedCount: activeEntries.length,
+      closingBalance: recalc.recalculatedClosingBalance,
+    };
   }
 
   /**
@@ -162,15 +449,15 @@ export class DealerLedgerService {
           },
         },
       },
-      orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }],
+      orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
       take: options?.limit ?? 500,
     });
 
     if (entries.length === 0 && !options?.fromDate && !options?.toDate) {
-      const hasInvoices = await this.prisma.salesInvoice.count({
-        where: { dealerId, postingStatus: 'POSTED' },
+      const hasPostedFinancialInvoices = await this.prisma.salesInvoice.count({
+        where: { dealerId, financialPostingStatus: 'POSTED' },
       });
-      if (hasInvoices > 0) {
+      if (hasPostedFinancialInvoices > 0) {
         return this.recalculateLedger(dealerId, dealer.companyId);
       }
     }
@@ -328,6 +615,12 @@ export class DealerLedgerService {
           schemeCode: firstItem?.schemeCode || e.salesInvoice?.pricingPhase || '—',
           discountPercent: firstItem?.discountPercent || 0,
           discountRupees: firstItem?.discountRupees || 0,
+          postingMode: e.postingMode || 'NORMAL',
+          migrationRef: e.migrationRef || null,
+          isReversed: Boolean(e.isReversed),
+          reversedAt: e.reversedAt || null,
+          reversedEntryId: e.reversedEntryId || null,
+          createdAt: e.createdAt,
         };
       }),
       currentBalance: Number(dealer.currentBalance ?? 0),
@@ -361,96 +654,143 @@ export class DealerLedgerService {
   }
 
   /**
-   * Regenerate and recalculate dealer running balances from chronological documents.
+   * Regenerate and chronologically recalculate dealer running balances.
+   * Uses exact Decimal arithmetic, preserves OPENING_BALANCE, PAYMENT_RECEIPT,
+   * SALES_RETURN, adjustments, and reversals, and detects balance discrepancies
+   * against existing ledger rows before updating Dealer.currentBalance.
    */
-  async recalculateLedger(dealerId: string, _companyId?: string): Promise<any> {
+  async recalculateLedger(
+    dealerId: string,
+    _companyId?: string,
+    options?: { dryRun?: boolean; syncPostedFinancialDocs?: boolean },
+  ): Promise<any> {
     const dealer = await this.prisma.dealer.findUnique({
       where: { id: dealerId },
-      select: { id: true, companyId: true, organizationId: true },
+      select: { id: true, companyId: true, organizationId: true, currentBalance: true },
     });
 
     if (!dealer) {
       throw new NotFoundException('Dealer not found');
     }
 
-    // 1. Sync any posted SalesInvoices that don't have a ledger entry yet
-    const postedInvoices = await this.prisma.salesInvoice.findMany({
-      where: { dealerId, postingStatus: 'POSTED' },
-      include: { dealerLedgerEntries: { select: { id: true } } },
-    });
-    for (const inv of postedInvoices) {
-      if (!inv.dealerLedgerEntries || inv.dealerLedgerEntries.length === 0) {
-        await this.prisma.dealerLedgerEntry.create({
-          data: {
-            organizationId: inv.organizationId,
-            companyId: inv.companyId,
-            dealerId: inv.dealerId,
-            entryType: 'SALE_INVOICE',
-            referenceId: inv.id,
-            voucherNumber: inv.invoiceNumber,
-            description: inv.notes ?? null,
-            debit: inv.netAmount,
-            credit: 0,
-            runningBalance: 0,
-            entryDate: inv.invoiceDate ?? inv.postedAt ?? inv.createdAt,
-            salesInvoiceId: inv.id,
-            sourceType: 'SALE_INVOICE',
-            sourceId: inv.id,
-            sourceNumber: inv.invoiceNumber,
-          },
-        });
-      }
-    }
+    const effectiveCompanyId = _companyId || dealer.companyId;
 
-    // 2. Sync any confirmed/posted DealerPaymentReceipts that don't have a ledger entry yet
-    const postedPayments = await this.prisma.dealerPaymentReceipt.findMany({
-      where: { dealerId, status: { in: ['POSTED', 'CONFIRMED'] } },
-      include: { ledgerEntries: { select: { id: true } } },
-    });
-    for (const pmt of postedPayments) {
-      if (!pmt.ledgerEntries || pmt.ledgerEntries.length === 0) {
-        await this.prisma.dealerLedgerEntry.create({
-          data: {
-            organizationId: pmt.organizationId,
-            companyId: pmt.companyId,
-            dealerId: pmt.dealerId,
-            entryType: 'PAYMENT_RECEIPT',
-            referenceId: pmt.id,
-            voucherNumber: pmt.receiptNumber,
-            description: pmt.notes ?? (pmt.bankName ? `Payment via ${pmt.bankName}` : 'Dealer Payment Receipt'),
-            debit: 0,
-            credit: pmt.amount,
-            runningBalance: 0,
-            entryDate: pmt.paymentDate ?? pmt.createdAt,
-            dealerPaymentId: pmt.id,
-            sourceType: 'PAYMENT_RECEIPT',
-            sourceId: pmt.id,
-            sourceNumber: pmt.receiptNumber,
-          },
-        });
-      }
-    }
+    const reconciliation = await this.prisma.$transaction(async (tx) => {
+      await this.lockDealerInTx(tx, dealerId);
 
-    const entries = await this.prisma.dealerLedgerEntry.findMany({
-      where: { dealerId },
-      orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }],
-    });
-
-    let running = 0;
-    for (const entry of entries) {
-      running = running + Number(entry.debit) - Number(entry.credit);
-      await this.prisma.dealerLedgerEntry.update({
-        where: { id: entry.id },
-        data: { runningBalance: running },
+      // Compute pre-existing derived balance BEFORE any update
+      const preEntries = await tx.dealerLedgerEntry.findMany({
+        where: { dealerId, companyId: effectiveCompanyId },
+        orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
       });
-    }
 
-    await this.prisma.dealer.update({
-      where: { id: dealerId },
-      data: { currentBalance: running },
+      let existingDerivedDec = new Decimal(0);
+      for (const e of preEntries) {
+        existingDerivedDec = existingDerivedDec
+          .plus(new Decimal(e.debit?.toString() ?? '0'))
+          .minus(new Decimal(e.credit?.toString() ?? '0'))
+          .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      }
+
+      const previousStoredDec = new Decimal(dealer.currentBalance?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      const preDiscrepancyDec = previousStoredDec.minus(existingDerivedDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      if (!preDiscrepancyDec.isZero()) {
+        this.logger.warn(
+          `Dealer ${dealerId} balance inconsistency detected before recalculation: stored=${previousStoredDec.toFixed(2)}, ledgerDerived=${existingDerivedDec.toFixed(2)}, diff=${preDiscrepancyDec.toFixed(2)}`,
+        );
+      }
+
+      // Optional explicit repair ONLY for consistent financialPostingStatus='POSTED' docs or payments
+      if (options?.syncPostedFinancialDocs && !options?.dryRun) {
+        const postedInvoices = await tx.salesInvoice.findMany({
+          where: {
+            dealerId,
+            companyId: effectiveCompanyId,
+            financialPostingStatus: 'POSTED',
+            isDeliveryChallan: false,
+            postingInconsistent: false,
+          },
+          include: { dealerLedgerEntries: { where: { isReversed: false }, select: { id: true } } },
+        });
+        for (const inv of postedInvoices) {
+          if ((!inv.dealerLedgerEntries || inv.dealerLedgerEntries.length === 0) && !(inv.notes || '').includes('[INTERCOMPANY_TRANSFER]')) {
+            await tx.dealerLedgerEntry.create({
+              data: {
+                id: uuidv7(),
+                organizationId: inv.organizationId,
+                companyId: inv.companyId,
+                dealerId: inv.dealerId,
+                entryType: 'SALE_INVOICE',
+                referenceId: inv.id,
+                voucherNumber: inv.invoiceNumber,
+                description: inv.notes ?? `Sales Invoice ${inv.invoiceNumber}`,
+                debit: inv.netAmount,
+                credit: 0,
+                runningBalance: 0,
+                entryDate: inv.invoiceDate ?? inv.financialPostedAt ?? inv.createdAt,
+                salesInvoiceId: inv.id,
+                sourceType: 'SALE_INVOICE',
+                sourceId: inv.id,
+                sourceNumber: inv.invoiceNumber,
+                postingMode: inv.postingMode || 'NORMAL',
+                migrationRef: inv.migrationRef ?? null,
+                isReversed: false,
+              },
+            });
+          }
+        }
+
+        const postedPayments = await tx.dealerPaymentReceipt.findMany({
+          where: { dealerId, companyId: effectiveCompanyId, status: { in: ['POSTED', 'CONFIRMED'] } },
+          include: { ledgerEntries: { where: { isReversed: false }, select: { id: true } } },
+        });
+        for (const pmt of postedPayments) {
+          if (!pmt.ledgerEntries || pmt.ledgerEntries.length === 0) {
+            await tx.dealerLedgerEntry.create({
+              data: {
+                id: uuidv7(),
+                organizationId: pmt.organizationId,
+                companyId: pmt.companyId,
+                dealerId: pmt.dealerId,
+                entryType: 'PAYMENT_RECEIPT',
+                referenceId: pmt.id,
+                voucherNumber: pmt.receiptNumber,
+                description: pmt.notes ?? (pmt.bankName ? `Payment via ${pmt.bankName}` : 'Dealer Payment Receipt'),
+                debit: 0,
+                credit: pmt.amount,
+                runningBalance: 0,
+                entryDate: pmt.paymentDate ?? pmt.createdAt,
+                dealerPaymentId: pmt.id,
+                sourceType: 'PAYMENT_RECEIPT',
+                sourceId: pmt.id,
+                sourceNumber: pmt.receiptNumber,
+                isReversed: false,
+              },
+            });
+          }
+        }
+      }
+
+      const recalc = await this.recalculateDealerBalancesInTx(tx, dealerId, effectiveCompanyId, {
+        dryRun: options?.dryRun,
+      });
+
+      return {
+        ...recalc,
+        existingLedgerDerivedBalance: existingDerivedDec.toFixed(2),
+        discrepancyBeforeRecalc: preDiscrepancyDec.toFixed(2),
+        dryRun: Boolean(options?.dryRun),
+      };
     });
 
-    this.logger.log(`Dealer ${dealerId} ledger regenerated. Closing balance: ${running}`);
-    return this.getLedger(dealerId, dealer.companyId);
+    this.logger.log(
+      `Dealer ${dealerId} ledger reconciliation${options?.dryRun ? ' (DRY RUN)' : ''}: prev=${reconciliation.previousStoredBalance}, derived=${reconciliation.existingLedgerDerivedBalance}, closing=${reconciliation.recalculatedClosingBalance}`,
+    );
+
+    const statement = await this.getLedger(dealerId, effectiveCompanyId);
+    return {
+      ...statement,
+      reconciliation,
+    };
   }
 }

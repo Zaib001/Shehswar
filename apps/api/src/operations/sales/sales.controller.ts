@@ -230,17 +230,23 @@ export class DealersController {
   }
 
   @Post(':id/ledger/regenerate')
+  @RequireAnyPermission('accounting:create', 'invoice:create')
   async regenerateLedger(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
     @CurrentContext() ctx?: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
+    @Query('dryRun') dryRun?: string,
+    @Query('sync') sync?: string,
   ) {
     const effectiveCompanyId =
       (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
       (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
       user.companyId;
-    return this.dealerLedgerService.recalculateLedger(id, effectiveCompanyId);
+    return this.dealerLedgerService.recalculateLedger(id, effectiveCompanyId, {
+      dryRun: dryRun === 'true' || dryRun === '1',
+      syncPostedFinancialDocs: sync === 'true' || sync === '1',
+    });
   }
 }
 
@@ -423,6 +429,10 @@ export class SalesInvoicesController {
     @Query('dealerId') dealerId?: string,
     @Query('warehouseId') warehouseId?: string,
     @Query('status') status?: string,
+    @Query('financialStatus') financialStatus?: string,
+    @Query('inventoryStatus') inventoryStatus?: string,
+    @Query('postingMode') postingMode?: string,
+    @Query('inconsistentOnly') inconsistentOnly?: string,
     @Query('search') search?: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
@@ -438,12 +448,30 @@ export class SalesInvoicesController {
         dealerId,
         warehouseId,
         status,
+        financialStatus,
+        inventoryStatus,
+        postingMode,
+        inconsistentOnly: inconsistentOnly === 'true' || inconsistentOnly === '1',
         search,
         limit: limit ? parseInt(limit, 10) : undefined,
         offset: offset ? parseInt(offset, 10) : undefined,
       },
       user,
     );
+  }
+
+  @Get('historical-preview')
+  @RequireAnyPermission('accounting:view', 'invoice:create', 'accounting:create')
+  async previewHistoricalFinancialPosting(
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.previewHistoricalFinancialPosting(effectiveCompanyId, user);
   }
 
   @Get(':id')
@@ -458,6 +486,20 @@ export class SalesInvoicesController {
       (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
       user.companyId;
     return this.salesService.findOneInvoice(id, effectiveCompanyId, user);
+  }
+
+  @Get(':id/posting-history')
+  async getPostingHistory(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.getPostingHistory('SALES_INVOICE', id, user, effectiveCompanyId);
   }
 
   @Post()
@@ -476,16 +518,124 @@ export class SalesInvoicesController {
     return this.salesService.createInvoice({ ...dto, companyId: effectiveCompanyId }, user);
   }
 
+  @Patch(':id')
+  @RequireAnyPermission('invoice:edit', 'invoice:create')
+  async updateInvoice(
+    @Param('id') id: string,
+    @Body() dto: any,
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.updateInvoice(id, dto, user, effectiveCompanyId);
+  }
+
   @Post(':id/post')
   @RequireAnyPermission('invoice:create', 'accounting:create')
-  async postInvoice(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.salesService.postInvoice(id, user);
+  async postInvoice(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.postInvoice(id, user, effectiveCompanyId);
+  }
+
+  @Post(':id/post-complete')
+  @RequireAnyPermission('invoice:create', 'accounting:create')
+  async postInvoiceComplete(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.postInvoice(id, user, effectiveCompanyId);
+  }
+
+  @Post(':id/post-financial')
+  @RequireAnyPermission('accounting:create', 'invoice:create')
+  async postInvoiceFinancial(
+    @Param('id') id: string,
+    @Body() body: { mode?: 'NORMAL' | 'HISTORICAL'; migrationRef?: string; companyId?: string },
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      body?.companyId ||
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.postInvoiceFinancial(id, user, {
+      mode: body?.mode,
+      migrationRef: body?.migrationRef,
+      companyId: effectiveCompanyId,
+    });
+  }
+
+  @Post(':id/post-inventory')
+  @RequireAnyPermission('invoice:create', 'dispatch:create')
+  async postInvoiceInventory(
+    @Param('id') id: string,
+    @Body() body: { companyId?: string },
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      body?.companyId ||
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.postInvoiceInventory(id, user, effectiveCompanyId);
+  }
+
+  @Post(':id/reverse')
+  @RequireAnyPermission('invoice:delete', 'accounting:edit')
+  async reverseInvoicePosting(
+    @Param('id') id: string,
+    @Body() body: { scope?: 'FINANCIAL' | 'INVENTORY' | 'BOTH'; reason: string; companyId?: string },
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      body?.companyId ||
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.reverseInvoicePosting(id, user, {
+      scope: body?.scope,
+      reason: body?.reason,
+      companyId: effectiveCompanyId,
+    });
   }
 
   @Delete(':id')
   @RequirePermissions('invoice:delete')
-  async deleteInvoice(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.salesService.deleteInvoice(id, user);
+  async deleteInvoice(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.deleteInvoice(id, user, effectiveCompanyId);
   }
 }
 
@@ -503,6 +653,9 @@ export class SalesReturnsController {
     @CurrentContext() ctx?: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
     @Query('dealerId') dealerId?: string,
+    @Query('status') status?: string,
+    @Query('financialStatus') financialStatus?: string,
+    @Query('inventoryStatus') inventoryStatus?: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ) {
@@ -511,17 +664,142 @@ export class SalesReturnsController {
       (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
       user.companyId;
 
-    return this.salesService.findAllReturns(effectiveCompanyId, {
-      dealerId,
-      limit: limit ? parseInt(limit, 10) : undefined,
-      offset: offset ? parseInt(offset, 10) : undefined,
-    });
+    return this.salesService.findAllReturns(
+      effectiveCompanyId,
+      {
+        dealerId,
+        status,
+        financialStatus,
+        inventoryStatus,
+        limit: limit ? parseInt(limit, 10) : undefined,
+        offset: offset ? parseInt(offset, 10) : undefined,
+      },
+      user,
+    );
+  }
+
+  @Get(':id/posting-history')
+  async getPostingHistory(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.getPostingHistory('SALES_RETURN', id, user, effectiveCompanyId);
   }
 
   @Post()
   @RequireAnyPermission('invoice:create', 'sales_order:create', 'accounting:create')
   async create(@Body() dto: CreateSalesReturnDto, @CurrentUser() user: AuthUser) {
     return this.salesService.createSalesReturn(dto, user);
+  }
+
+  @Post(':id/post')
+  @RequireAnyPermission('invoice:create', 'accounting:create')
+  async postComplete(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.postSalesReturnComplete(id, user, effectiveCompanyId);
+  }
+
+  @Post(':id/post-complete')
+  @RequireAnyPermission('invoice:create', 'accounting:create')
+  async postReturnComplete(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.postSalesReturnComplete(id, user, effectiveCompanyId);
+  }
+
+  @Post(':id/post-financial')
+  @RequireAnyPermission('accounting:create', 'invoice:create')
+  async postReturnFinancial(
+    @Param('id') id: string,
+    @Body() body: { mode?: 'NORMAL' | 'HISTORICAL'; migrationRef?: string; companyId?: string },
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      body?.companyId ||
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.postSalesReturnFinancial(id, user, {
+      mode: body?.mode,
+      migrationRef: body?.migrationRef,
+      companyId: effectiveCompanyId,
+    });
+  }
+
+  @Post(':id/post-inventory')
+  @RequireAnyPermission('invoice:create', 'dispatch:create')
+  async postReturnInventory(
+    @Param('id') id: string,
+    @Body() body: { companyId?: string },
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      body?.companyId ||
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.postSalesReturnInventory(id, user, effectiveCompanyId);
+  }
+
+  @Post(':id/reverse')
+  @RequireAnyPermission('invoice:delete', 'accounting:edit')
+  async reverseReturnPosting(
+    @Param('id') id: string,
+    @Body() body: { scope?: 'FINANCIAL' | 'INVENTORY' | 'BOTH'; reason: string; companyId?: string },
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      body?.companyId ||
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.reverseSalesReturnPosting(id, user, {
+      scope: body?.scope,
+      reason: body?.reason,
+      companyId: effectiveCompanyId,
+    });
+  }
+
+  @Delete(':id')
+  @RequirePermissions('invoice:delete')
+  async deleteReturn(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.deleteSalesReturn(id, user, effectiveCompanyId);
   }
 }
 

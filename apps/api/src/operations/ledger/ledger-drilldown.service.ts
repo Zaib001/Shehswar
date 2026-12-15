@@ -502,7 +502,10 @@ export class LedgerDrilldownService {
       throw new NotFoundException(`Sales Invoice ${invoiceNumber || id} not found`);
     }
 
-    const isPosted = invoice.postingStatus === 'POSTED' || invoice.postingStatus === 'APPROVED';
+    const isPosted =
+      invoice.postingStatus === 'POSTED' ||
+      invoice.postingStatus === 'APPROVED' ||
+      (invoice as any).financialPostingStatus === 'POSTED';
     const isEditable = true;
 
     const auditChain: AuditChainNode[] = [];

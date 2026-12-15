@@ -76,6 +76,10 @@ export interface LedgerEntryRecord {
   schemeCode?: string;
   discountPercent?: number;
   discountRupees?: number;
+  postingMode?: string;
+  migrationRef?: string | null;
+  isReversed?: boolean;
+  reversedAt?: string | null;
 }
 
 /**
@@ -819,13 +823,21 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                               fontWeight: 700,
                               whiteSpace: 'nowrap',
                               backgroundColor:
-                                e.entryType?.includes('SALE') || e.entryType === 'DEBIT'
+                                e.entryType?.includes('REVERSAL') || e.isReversed
+                                  ? '#fef2f2'
+                                  : e.entryType?.includes('RETURN')
+                                  ? '#fef3c7'
+                                  : (e.entryType?.includes('SALE') && !e.entryType?.includes('RETURN')) || e.entryType === 'DEBIT'
                                   ? '#eff6ff'
                                   : e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT') || e.entryType === 'CREDIT'
                                   ? '#ecfdf5'
                                   : '#f1f5f9',
                               color:
-                                e.entryType?.includes('SALE') || e.entryType === 'DEBIT'
+                                e.entryType?.includes('REVERSAL') || e.isReversed
+                                  ? '#b91c1c'
+                                  : e.entryType?.includes('RETURN')
+                                  ? '#b45309'
+                                  : (e.entryType?.includes('SALE') && !e.entryType?.includes('RETURN')) || e.entryType === 'DEBIT'
                                   ? '#1d4ed8'
                                   : e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT') || e.entryType === 'CREDIT'
                                   ? '#047857'
@@ -834,11 +846,28 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                           >
                             {e.entryType?.replace(/_/g, ' ')}
                           </span>
+                          {(e as any).postingMode === 'HISTORICAL' && (
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                marginLeft: '4px',
+                                padding: '2px 5px',
+                                borderRadius: '4px',
+                                fontSize: '9px',
+                                fontWeight: 700,
+                                backgroundColor: '#ede9fe',
+                                color: '#6d28d9',
+                              }}
+                              title={(e as any).migrationRef || 'Historical financial posting'}
+                            >
+                              HIST
+                            </span>
+                          )}
                         </td>
 
                         {/* Acknowledgement Status */}
                         <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'center' }}>
-                          {e.entryType?.includes('SALE') || e.salesInvoiceId ? (
+                          {(e.entryType === 'SALE_INVOICE' || e.entryType === 'SALES_INVOICE' || (e.salesInvoiceId && !e.entryType?.includes('RETURN') && !e.entryType?.includes('REVERSAL'))) ? (
                             <span
                               style={{
                                 display: 'inline-block',

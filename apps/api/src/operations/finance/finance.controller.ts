@@ -10,13 +10,14 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
+import { RbacGuard } from '../../core/guards/rbac.guard';
 import { RequirePermissions } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { AuthUser } from '@shehswar/types';
 import { FinanceService, CreateExpenseDto } from './finance.service';
 
 @Controller('api/v1/finance')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RbacGuard)
 @RequirePermissions('accounting:view')
 export class FinanceController {
   constructor(private readonly financeService: FinanceService) {}
@@ -28,6 +29,47 @@ export class FinanceController {
   ) {
     const targetCompanyId = companyId || user.companyId;
     return this.financeService.getAccounts(targetCompanyId, user.organizationId);
+  }
+
+  @Get('accounts/verify')
+  async verifyAccounts(
+    @CurrentUser() user: AuthUser,
+    @Query('companyId') companyId?: string,
+    @Query('codes') codes?: string,
+  ) {
+    const targetCompanyId = companyId || user.companyId;
+    const requiredCodes = codes
+      ? codes.split(',').map((c) => c.trim()).filter(Boolean)
+      : undefined;
+    return this.financeService.verifyChartOfAccounts(
+      user.organizationId,
+      targetCompanyId,
+      requiredCodes,
+    );
+  }
+
+  @Post('accounts/initialize')
+  @RequirePermissions('accounting:create')
+  async initializeAccounts(
+    @CurrentUser() user: AuthUser,
+    @Body()
+    body: {
+      companyId?: string;
+      dryRun?: boolean;
+      codes?: string[];
+      useCompanyPrefixOnConflict?: boolean;
+    },
+  ) {
+    const targetCompanyId = body?.companyId || user.companyId;
+    return this.financeService.initializeChartOfAccounts(
+      user.organizationId,
+      targetCompanyId,
+      {
+        dryRun: body?.dryRun,
+        codes: body?.codes,
+        useCompanyPrefixOnConflict: body?.useCompanyPrefixOnConflict,
+      },
+    );
   }
 
   @Get('balance-sheet')

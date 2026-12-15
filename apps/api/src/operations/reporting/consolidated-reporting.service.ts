@@ -187,7 +187,8 @@ export class ConsolidatedReportingService {
     const invoices = await this.prisma.salesInvoice.findMany({
       where: {
         companyId,
-        postingStatus: 'POSTED',
+        OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }],
+        financialPostingStatus: { not: 'REVERSED' },
         isDeliveryChallan: false,
         invoiceDate: { gte: start, lte: end },
       },
@@ -339,7 +340,8 @@ export class ConsolidatedReportingService {
       where: {
         companyId,
         regionId,
-        postingStatus: 'POSTED',
+        OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }],
+        financialPostingStatus: { not: 'REVERSED' },
         isDeliveryChallan: false,
         invoiceDate: { gte: start, lte: end },
       },
@@ -436,7 +438,8 @@ export class ConsolidatedReportingService {
       where: {
         companyId,
         zoneId,
-        postingStatus: 'POSTED',
+        OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }],
+        financialPostingStatus: { not: 'REVERSED' },
         isDeliveryChallan: false,
         invoiceDate: { gte: start, lte: end },
       },
@@ -504,7 +507,8 @@ export class ConsolidatedReportingService {
       where: {
         companyId,
         territoryId,
-        postingStatus: 'POSTED',
+        OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }],
+        financialPostingStatus: { not: 'REVERSED' },
         isDeliveryChallan: false,
         invoiceDate: { gte: start, lte: end },
       },

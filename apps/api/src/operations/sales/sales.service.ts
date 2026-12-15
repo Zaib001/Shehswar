@@ -24,6 +24,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
+import { Prisma } from '@shehswar/database';
 import { TransactionService } from '../../common/services/transaction.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { DealerLedgerService } from '../ledger/dealer-ledger.service';
@@ -42,6 +43,7 @@ import { PricingService } from '../pricing/pricing.service';
 import { FinanceService } from '../finance/finance.service';
 import { CreditControlService } from '../credit/credit-control.service';
 import { CodeGenerationService } from '../../platform/code-generation/code-generation.service';
+import Decimal from 'decimal.js';
 
 @Injectable()
 export class SalesService {
@@ -2001,6 +2003,8 @@ export class SalesService {
         });
       }
 
+      const isHistorical = false;
+      const now = new Date();
       // 1. Create Sales Invoice carrying all data from the order + immutable snapshot
       const invoice = await tx.salesInvoice.create({
         data: {
@@ -2024,15 +2028,22 @@ export class SalesService {
           cartons: dto.cartons ?? null,
           schemeDescription: dto.schemeDescription ?? order.appliedSchemeName ?? (order as any).scheme?.name ?? null,
           warehouseId,
-          invoiceDate: new Date(),
+          invoiceDate: now,
           postingStatus: 'POSTED',
+          financialPostingStatus: 'POSTED',
+          inventoryPostingStatus: 'POSTED',
+          financialPostedAt: now,
+          financialPostedById: actor.id,
+          inventoryPostedAt: now,
+          inventoryPostedById: actor.id,
+          postingMode: 'NORMAL',
           grossAmount: netAmount,
           discountAmount: dto.discountAmount ?? 0,
           taxAmount: dto.taxAmount ?? 0,
           netAmount,
           notes: dto.notes ?? null,
           createdById: actor.id,
-          postedAt: new Date(),
+          postedAt: now,
           items: {
             create: resolvedInvoiceItems,
           },
@@ -2080,23 +2091,28 @@ export class SalesService {
         description: `Sales Invoice ${invoiceNumber}`,
         debit: netAmount,
         credit: 0,
+        entryDate: invoice.invoiceDate,
         salesInvoiceId: invoice.id,
+        postingMode: isHistorical ? 'HISTORICAL' : 'NORMAL',
       });
 
       // 4. General Ledger: Double-entry balanced posting (Section 4 & 60)
       const taxAmt = Number(dto.taxAmount || 0);
-      const revAmt = netAmount - taxAmt;
+      const revAmt = new Decimal(netAmount).minus(taxAmt).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber();
       await this.financeService.postJournalEntry(tx, {
         organizationId,
         companyId,
         entryNumber: `JV-${invoiceNumber}`,
-        entryDate: new Date(),
+        entryDate: invoice.invoiceDate,
+        sourceType: 'SALES_INVOICE',
+        sourceId: invoice.id,
         entryType: 'SALES_INVOICE',
         referenceType: 'SALES_INVOICE',
         referenceId: invoice.id,
         referenceNumber: invoiceNumber,
         description: `Sales Invoice ${invoiceNumber} - ${order.dealer?.name}`,
         createdById: actor.id,
+        postingMode: 'NORMAL',
         lines: [
           {
             accountCode: '1100', // Accounts Receivable (Asset)
@@ -2147,6 +2163,24 @@ export class SalesService {
         ],
       });
 
+      await this.recordPostingAudit(tx, {
+        organizationId,
+        companyId,
+        documentType: 'SALES_INVOICE',
+        documentId: invoice.id,
+        documentNumber: invoice.invoiceNumber,
+        action: 'COMPLETE_POST',
+        postingMode: 'NORMAL',
+        previousPostingStatus: 'DRAFT',
+        newPostingStatus: 'POSTED',
+        previousFinancialStatus: 'PENDING',
+        newFinancialStatus: 'POSTED',
+        previousInventoryStatus: 'PENDING',
+        newInventoryStatus: 'POSTED',
+        actor,
+        reason: `Converted from Sales Order ${order.orderNumber}`,
+      });
+
       // 5. Mark order as CONVERTED (idempotency guard)
       await tx.salesOrder.update({
         where: { id: orderId },
@@ -2192,6 +2226,10 @@ export class SalesService {
       dealerId?: string;
       warehouseId?: string;
       status?: string;
+      financialStatus?: string;
+      inventoryStatus?: string;
+      postingMode?: string;
+      inconsistentOnly?: boolean;
       search?: string;
       limit?: number;
       offset?: number;
@@ -2210,6 +2248,10 @@ export class SalesService {
     if (filters?.dealerId) where.dealerId = filters.dealerId;
     if (filters?.warehouseId) where.warehouseId = filters.warehouseId;
     if (filters?.status) where.postingStatus = filters.status;
+    if (filters?.financialStatus) where.financialPostingStatus = filters.financialStatus;
+    if (filters?.inventoryStatus) where.inventoryPostingStatus = filters.inventoryStatus;
+    if (filters?.postingMode) where.postingMode = filters.postingMode;
+    if (filters?.inconsistentOnly) where.postingInconsistent = true;
     if (filters?.search) {
       where.OR = [
         { invoiceNumber: { contains: filters.search, mode: 'insensitive' } },
@@ -2516,111 +2558,310 @@ export class SalesService {
     });
   }
 
-  async postInvoice(id: string, actor: AuthUser) {
-    const invoice = await this.prisma.salesInvoice.findFirst({
-      where: { id, companyId: actor.companyId },
-      include: {
-        items: true,
-        dealer: {
-          include: {
-            territory: {
-              include: {
-                zone: {
-                  include: {
-                    region: true,
-                  },
-                },
-              },
-            },
-          },
-        },
+  // =========================================================================
+  // INDEPENDENT POSTING, HISTORICAL FINANCIAL AUTOMATION & REVERSAL HELPERS
+  // =========================================================================
+
+  private assertAdminActor(actor: AuthUser, actionLabel: string) {
+    const isAdmin = Boolean(
+      actor &&
+        (actor.isSuperAdmin ||
+          actor.roles?.includes('ROLE_SUPER_ADMIN') ||
+          actor.roles?.includes('ROLE_COMPANY_ADMIN')),
+    );
+    if (!isAdmin) {
+      throw new ForbiddenException(
+        `Administrator privileges are required to ${actionLabel}.`,
+      );
+    }
+  }
+
+  private async assertCompanyAccess(
+    documentCompanyId: string,
+    actor: AuthUser,
+    requestedCompanyId?: string,
+  ) {
+    const isSuper = Boolean(actor && (actor.isSuperAdmin || actor.roles?.includes('ROLE_SUPER_ADMIN')));
+    if (isSuper) return;
+
+    const allowed = await this.resolveAllowedCompanyIds(actor.companyId);
+    if (!allowed.includes(documentCompanyId)) {
+      throw new ForbiddenException('Access denied: document belongs to a different company scope.');
+    }
+    if (requestedCompanyId && requestedCompanyId !== 'ALL' && requestedCompanyId !== documentCompanyId && !allowed.includes(requestedCompanyId)) {
+      throw new ForbiddenException('Access denied: requested company outside authorized scope.');
+    }
+  }
+
+  private computeOverallPostingStatus(
+    finStatus: string,
+    invStatus: string,
+    isDeliveryChallan?: boolean,
+  ): string {
+    if (isDeliveryChallan) {
+      if (invStatus === 'REVERSED') return 'REVERSED';
+      return invStatus === 'POSTED' ? 'POSTED' : 'DRAFT';
+    }
+    if (finStatus === 'POSTED' && invStatus === 'POSTED') return 'POSTED';
+    if (finStatus === 'POSTED' || invStatus === 'POSTED') return 'PARTIALLY_POSTED';
+    if (finStatus === 'REVERSED' || invStatus === 'REVERSED') return 'REVERSED';
+    return 'DRAFT';
+  }
+
+  private async recordPostingAudit(
+    tx: Prisma.TransactionClient | PrismaService,
+    params: {
+      organizationId: string;
+      companyId: string;
+      documentType: 'SALES_INVOICE' | 'SALES_RETURN';
+      documentId: string;
+      documentNumber: string;
+      action: string;
+      postingMode?: string;
+      previousPostingStatus?: string | null;
+      newPostingStatus?: string | null;
+      previousFinancialStatus?: string | null;
+      newFinancialStatus?: string | null;
+      previousInventoryStatus?: string | null;
+      newInventoryStatus?: string | null;
+      actor?: AuthUser;
+      migrationRef?: string | null;
+      reason?: string | null;
+      metadata?: any;
+    },
+  ) {
+    await (tx as any).documentPostingAudit.create({
+      data: {
+        id: uuidv7(),
+        organizationId: params.organizationId,
+        companyId: params.companyId,
+        documentType: params.documentType,
+        documentId: params.documentId,
+        documentNumber: params.documentNumber,
+        action: params.action,
+        postingMode: params.postingMode || 'NORMAL',
+        previousPostingStatus: params.previousPostingStatus ?? null,
+        newPostingStatus: params.newPostingStatus ?? null,
+        previousFinancialStatus: params.previousFinancialStatus ?? null,
+        newFinancialStatus: params.newFinancialStatus ?? null,
+        previousInventoryStatus: params.previousInventoryStatus ?? null,
+        newInventoryStatus: params.newInventoryStatus ?? null,
+        actorId: params.actor?.id ?? null,
+        actorEmail: params.actor?.email ?? null,
+        migrationRef: params.migrationRef ?? null,
+        reason: params.reason ?? null,
+        metadata: params.metadata ?? undefined,
       },
     });
+  }
 
-    if (!invoice) throw new NotFoundException('Sales invoice not found');
-    if (invoice.postingStatus === 'POSTED') {
-      return invoice;
+  private async lockSalesInvoiceInTx(tx: any, id: string) {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM "sales_invoices" WHERE "id" = ${id}::uuid FOR UPDATE
+    `;
+    if (!rows || rows.length === 0) {
+      throw new NotFoundException('Sales invoice not found');
+    }
+  }
+
+  private async lockSalesReturnInTx(tx: any, id: string) {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM "sales_returns" WHERE "id" = ${id}::uuid FOR UPDATE
+    `;
+    if (!rows || rows.length === 0) {
+      throw new NotFoundException('Sales return not found');
+    }
+  }
+
+  private async ensureNotIntercompanyLinked(tx: any, invoice: { id: string; organizationId: string; invoiceNumber: string; notes?: string | null }) {
+    if ((invoice.notes || '').includes('[INTERCOMPANY_TRANSFER]')) {
+      throw new ForbiddenException(
+        `Protected intercompany sales invoice ${invoice.invoiceNumber} cannot be deleted or independently modified.`,
+      );
+    }
+    const linkedPurchase = await tx.purchaseInvoice.findFirst({
+      where: {
+        organizationId: invoice.organizationId,
+        vendorInvoiceNo: invoice.invoiceNumber,
+      },
+      select: { id: true, voucherNumber: true, companyId: true },
+    });
+    if (linkedPurchase) {
+      throw new ForbiddenException(
+        `Sales invoice ${invoice.invoiceNumber} is linked to child Purchase Invoice ${linkedPurchase.voucherNumber} and is protected from destructive deletion.`,
+      );
+    }
+  }
+
+  private validateInvoiceFinancialAmounts(invoice: any, strictItemSum: boolean) {
+    const netDec = new Decimal(invoice.netAmount?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const grossDec = new Decimal(invoice.grossAmount?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const discDec = new Decimal(invoice.discountAmount?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const taxDec = new Decimal(invoice.taxAmount?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+    if (netDec.lessThanOrEqualTo(0)) {
+      throw new BadRequestException(
+        `Sales invoice ${invoice.invoiceNumber} has invalid netAmount (${netDec.toFixed(2)}). Financial posting requires positive net amount.`,
+      );
+    }
+    if (taxDec.lessThan(0)) {
+      throw new BadRequestException(
+        `Sales invoice ${invoice.invoiceNumber} has negative taxAmount (${taxDec.toFixed(2)}).`,
+      );
+    }
+    const revDec = netDec.minus(taxDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    if (revDec.lessThan(0)) {
+      throw new BadRequestException(
+        `Sales invoice ${invoice.invoiceNumber} has taxAmount (${taxDec.toFixed(2)}) exceeding netAmount (${netDec.toFixed(2)}).`,
+      );
     }
 
-    return this.transactionService.runInTransaction(async (tx) => {
-      // 1. Stock decreases (only if not non-financial delivery challan)
-      if (!invoice.isDeliveryChallan) {
-        for (const item of invoice.items) {
-          if (item.finishedProductId) {
-            await this.inventoryService.applyMovement(tx, {
-              organizationId: invoice.organizationId,
-              companyId: invoice.companyId,
-              warehouseId: invoice.warehouseId,
-              itemType: 'FINISHED_PRODUCT',
-              finishedProductId: item.finishedProductId,
-              quantityChange: -Number(item.quantity),
-              transactionType: 'SALE',
-              referenceId: invoice.id,
-              referenceNumber: invoice.invoiceNumber,
-              notes: `Sale to ${invoice.dealer?.name}`,
-            });
+    const headerComputed = grossDec.minus(discDec).plus(taxDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    if (grossDec.greaterThan(0) && netDec.minus(headerComputed).abs().greaterThan(new Decimal('1.00'))) {
+      throw new BadRequestException(
+        `Invoice ${invoice.invoiceNumber} amount mismatch: netAmount=${netDec.toFixed(2)} does not equal gross-discount+tax=${headerComputed.toFixed(2)}.`,
+      );
+    }
 
-            // Decrement batch availableQuantity if item has batchId
-            if (item.batchId) {
-              await tx.productBatch.update({
-                where: { id: item.batchId },
-                data: {
-                  availableQuantity: { decrement: Number(item.quantity) },
-                },
-              });
-            }
-          }
-        }
+    if (strictItemSum && Array.isArray(invoice.items) && invoice.items.length > 0) {
+      const itemsSumDec = invoice.items
+        .reduce((acc: Decimal, it: any) => acc.plus(new Decimal(it.netAmount?.toString() ?? '0')), new Decimal(0))
+        .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      const diffDirect = netDec.minus(itemsSumDec).abs();
+      const itemsWithHeaderAdj = itemsSumDec.minus(discDec).plus(taxDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      const diffAdj = netDec.minus(itemsWithHeaderAdj).abs();
+      if (diffDirect.greaterThan(new Decimal('1.00')) && diffAdj.greaterThan(new Decimal('1.00'))) {
+        throw new BadRequestException(
+          `Invoice ${invoice.invoiceNumber} amount mismatch: netAmount=${netDec.toFixed(2)}, itemsSum=${itemsSumDec.toFixed(2)}.`,
+        );
       }
+    }
 
-      // 2. Dealer ledger: debit (only if not delivery challan)
-      if (!invoice.isDeliveryChallan) {
-        await this.dealerLedger.postEntry(tx, {
-          organizationId: invoice.organizationId,
-          companyId: invoice.companyId,
-          dealerId: invoice.dealerId,
-          entryType: 'SALE_INVOICE',
-          referenceId: invoice.id,
-          voucherNumber: invoice.invoiceNumber,
-          description: `Sales Invoice ${invoice.invoiceNumber}`,
-          debit: Number(invoice.netAmount),
-          credit: 0,
-          salesInvoiceId: invoice.id,
-        });
+    return { netDec, grossDec, discDec, taxDec, revDec };
+  }
 
-        // General Ledger: Double-entry balanced posting (Section 4 & 60)
-        const netAmt = Number(invoice.netAmount);
-        const taxAmt = Number(invoice.taxAmount || 0);
-        const revAmt = netAmt - taxAmt;
-        await this.financeService.postJournalEntry(tx, {
-          organizationId: invoice.organizationId,
-          companyId: invoice.companyId,
-          entryNumber: `JV-${invoice.invoiceNumber}`,
-          entryDate: new Date(),
-          entryType: 'SALES_INVOICE',
-          referenceType: 'SALES_INVOICE',
-          referenceId: invoice.id,
-          referenceNumber: invoice.invoiceNumber,
-          description: `Sales Invoice ${invoice.invoiceNumber} - ${invoice.dealer?.name}`,
-          createdById: actor.id,
-          lines: [
-            {
-              accountCode: '1100', // Accounts Receivable (Asset)
-              debit: netAmt,
-              credit: 0,
-              dealerId: invoice.dealerId,
-              salesOfficerId: invoice.salesOfficerId ?? undefined,
-              territoryId: invoice.territoryId ?? undefined,
-              zoneId: invoice.zoneId ?? undefined,
-              regionId: invoice.regionId ?? undefined,
-              description: `Receivable from ${invoice.dealer?.name}`,
-            },
-            ...(taxAmt > 0
-              ? [
+  private async executeInvoiceFinancialPostingInTx(
+    tx: any,
+    invoice: any,
+    actor: AuthUser,
+    options: { mode: 'NORMAL' | 'HISTORICAL'; migrationRef?: string | null },
+  ) {
+    if (invoice.isDeliveryChallan) {
+      throw new BadRequestException('Delivery challans cannot be posted financially.');
+    }
+    if ((invoice.notes || '').includes('[INTERCOMPANY_TRANSFER]')) {
+      throw new BadRequestException('Intercompany transfer invoices follow intercompany settlement rules.');
+    }
+
+    const mode = options.mode || 'NORMAL';
+    const migrationRef = options.migrationRef || null;
+    const isHistorical = mode === 'HISTORICAL';
+
+    if (isHistorical) {
+      this.assertAdminActor(actor, 'perform historical financial posting');
+    }
+
+    const { netDec, taxDec, revDec } = this.validateInvoiceFinancialAmounts(invoice, isHistorical);
+    const txnDate = invoice.invoiceDate ? new Date(invoice.invoiceDate) : new Date();
+    if (isNaN(txnDate.getTime())) {
+      throw new BadRequestException(`Sales invoice ${invoice.invoiceNumber} has invalid invoiceDate.`);
+    }
+
+    if (isHistorical) {
+      const requiredCodes = taxDec.greaterThan(0) ? ['1100', '4000', '2100'] : ['1100', '4000'];
+      const coaCheck = await this.financeService.verifyChartOfAccounts(
+        invoice.organizationId,
+        invoice.companyId,
+        requiredCodes,
+        tx,
+      );
+      if (!coaCheck.configured) {
+        throw new BadRequestException(coaCheck.blockers.join(' | '));
+      }
+    }
+
+    // 1. Dealer Ledger entry (skip ONLY if not already active — otherwise duplicate check throws/prevents)
+    const activeLedger = await tx.dealerLedgerEntry.findFirst({
+      where: {
+        companyId: invoice.companyId,
+        salesInvoiceId: invoice.id,
+        entryType: 'SALE_INVOICE',
+        isReversed: false,
+      },
+    });
+    if (!activeLedger) {
+      await this.dealerLedger.postEntry(tx, {
+        organizationId: invoice.organizationId,
+        companyId: invoice.companyId,
+        dealerId: invoice.dealerId,
+        entryType: 'SALE_INVOICE',
+        referenceId: invoice.id,
+        voucherNumber: invoice.invoiceNumber,
+        description: isHistorical
+          ? `Historical Sales Invoice ${invoice.invoiceNumber}`
+          : `Sales Invoice ${invoice.invoiceNumber}`,
+        debit: Number(netDec.toFixed(2)),
+        credit: 0,
+        entryDate: txnDate,
+        salesInvoiceId: invoice.id,
+        sourceType: 'SALE_INVOICE',
+        sourceId: invoice.id,
+        sourceNumber: invoice.invoiceNumber,
+        postingMode: mode,
+        migrationRef: migrationRef ?? undefined,
+      });
+    } else if (isHistorical) {
+      throw new ConflictException(
+        `Dealer ledger entry already exists for historical invoice ${invoice.invoiceNumber}.`,
+      );
+    }
+
+    // 2. General Ledger journal entry
+    const activeJournal = await tx.journalEntry.findFirst({
+      where: {
+        companyId: invoice.companyId,
+        sourceType: 'SALES_INVOICE',
+        sourceId: invoice.id,
+        isReversed: false,
+        isReversal: false,
+        status: 'POSTED',
+      },
+    });
+    if (!activeJournal) {
+      await this.financeService.postJournalEntry(tx, {
+        organizationId: invoice.organizationId,
+        companyId: invoice.companyId,
+        entryNumber: `JV-${invoice.invoiceNumber}`,
+        entryDate: txnDate,
+        sourceType: 'SALES_INVOICE',
+        sourceId: invoice.id,
+        entryType: 'SALES_INVOICE',
+        referenceType: 'SALES_INVOICE',
+        referenceId: invoice.id,
+        referenceNumber: invoice.invoiceNumber,
+        description: `${isHistorical ? 'Historical ' : ''}Sales Invoice ${invoice.invoiceNumber} - ${invoice.dealer?.name || ''}`,
+        createdById: actor.id,
+        strictAccountResolution: isHistorical,
+        postingMode: mode,
+        migrationRef: migrationRef ?? undefined,
+        lines: [
+          {
+            accountCode: '1100',
+            debit: Number(netDec.toFixed(2)),
+            credit: 0,
+            dealerId: invoice.dealerId,
+            salesOfficerId: invoice.salesOfficerId ?? undefined,
+            territoryId: invoice.territoryId ?? undefined,
+            zoneId: invoice.zoneId ?? undefined,
+            regionId: invoice.regionId ?? undefined,
+            description: `Receivable from ${invoice.dealer?.name || invoice.dealerId}`,
+          },
+          ...(taxDec.greaterThan(0)
+            ? [
                 {
-                  accountCode: '4000', // Sales Revenue (Revenue)
+                  accountCode: '4000',
                   debit: 0,
-                  credit: revAmt,
+                  credit: Number(revDec.toFixed(2)),
                   salesOfficerId: invoice.salesOfficerId ?? undefined,
                   territoryId: invoice.territoryId ?? undefined,
                   zoneId: invoice.zoneId ?? undefined,
@@ -2628,9 +2869,9 @@ export class SalesService {
                   description: 'Sales Revenue',
                 },
                 {
-                  accountCode: '2100', // Tax Payable (Liability)
+                  accountCode: '2100',
                   debit: 0,
-                  credit: taxAmt,
+                  credit: Number(taxDec.toFixed(2)),
                   salesOfficerId: invoice.salesOfficerId ?? undefined,
                   territoryId: invoice.territoryId ?? undefined,
                   zoneId: invoice.zoneId ?? undefined,
@@ -2638,11 +2879,11 @@ export class SalesService {
                   description: 'Sales Tax Payable',
                 },
               ]
-              : [
+            : [
                 {
-                  accountCode: '4000', // Sales Revenue (Revenue)
+                  accountCode: '4000',
                   debit: 0,
-                  credit: netAmt,
+                  credit: Number(netDec.toFixed(2)),
                   salesOfficerId: invoice.salesOfficerId ?? undefined,
                   territoryId: invoice.territoryId ?? undefined,
                   zoneId: invoice.zoneId ?? undefined,
@@ -2650,14 +2891,333 @@ export class SalesService {
                   description: 'Sales Revenue',
                 },
               ]),
-          ],
+        ],
+      });
+    } else if (isHistorical) {
+      throw new ConflictException(
+        `Journal entry already exists for historical invoice ${invoice.invoiceNumber}.`,
+      );
+    }
+  }
+
+  private async executeInvoiceInventoryPostingInTx(
+    tx: any,
+    invoice: any,
+    _actor: AuthUser,
+  ) {
+    if (invoice.isDeliveryChallan) return;
+
+    const existingStock = await tx.stockLedgerEntry.count({
+      where: {
+        companyId: invoice.companyId,
+        OR: [{ salesInvoiceId: invoice.id }, { referenceId: invoice.id }],
+        transactionType: 'SALE',
+        isReversed: false,
+      },
+    });
+    if (existingStock > 0) {
+      throw new ConflictException(
+        `Active stock movements already exist for invoice ${invoice.invoiceNumber}. Cannot deduct inventory twice.`,
+      );
+    }
+
+    for (const item of invoice.items || []) {
+      if (item.finishedProductId) {
+        await this.inventoryService.applyMovement(tx, {
+          organizationId: invoice.organizationId,
+          companyId: invoice.companyId,
+          warehouseId: invoice.warehouseId,
+          itemType: 'FINISHED_PRODUCT',
+          finishedProductId: item.finishedProductId,
+          quantityChange: -Number(item.quantity),
+          transactionType: 'SALE',
+          referenceId: invoice.id,
+          referenceNumber: invoice.invoiceNumber,
+          notes: `Sale to ${invoice.dealer?.name || invoice.dealerId}`,
         });
+
+        if (item.batchId) {
+          const batch = await tx.productBatch.findUnique({ where: { id: item.batchId } });
+          if (batch && Number(batch.availableQuantity) < Number(item.quantity)) {
+            throw new BadRequestException(
+              `Insufficient batch availability on batch ${batch.batchNumber} for "${item.productName}". Available: ${Number(batch.availableQuantity)}, Requested: ${Number(item.quantity)}.`,
+            );
+          }
+          await tx.productBatch.update({
+            where: { id: item.batchId },
+            data: {
+              availableQuantity: { decrement: Number(item.quantity) },
+            },
+          });
+        }
+      }
+    }
+  }
+
+  /**
+   * Independent Financial-Only Posting for a Sales Invoice (Normal or Historical mode).
+   * Updates Dealer Ledger + GL Journal without modifying warehouse inventory or costing.
+   */
+  async postInvoiceFinancial(
+    id: string,
+    actor: AuthUser,
+    options?: { mode?: 'NORMAL' | 'HISTORICAL'; migrationRef?: string; companyId?: string },
+  ) {
+    const mode: 'NORMAL' | 'HISTORICAL' = options?.mode === 'HISTORICAL' ? 'HISTORICAL' : 'NORMAL';
+    if (mode === 'HISTORICAL') {
+      this.assertAdminActor(actor, 'post historical financial transactions');
+    }
+
+    return this.transactionService.runInTransaction(async (tx) => {
+      await this.lockSalesInvoiceInTx(tx, id);
+
+      const invoice = await tx.salesInvoice.findUnique({
+        where: { id },
+        include: {
+          items: true,
+          dealer: {
+            include: {
+              territory: { include: { zone: { include: { region: true } } } },
+            },
+          },
+        },
+      });
+      if (!invoice) throw new NotFoundException('Sales invoice not found');
+      await this.assertCompanyAccess(invoice.companyId, actor, options?.companyId);
+
+      if (invoice.financialPostingStatus === 'POSTED') {
+        return {
+          alreadyPosted: true,
+          invoice: this.serializeInvoice(invoice),
+        };
       }
 
-      // 3. Mark POSTED + ensure market attribution snapshot is locked
+      const prevFin = invoice.financialPostingStatus;
+      const prevInv = invoice.inventoryPostingStatus;
+      const prevOverall = invoice.postingStatus;
+
+      await this.executeInvoiceFinancialPostingInTx(tx, invoice, actor, {
+        mode,
+        migrationRef: options?.migrationRef,
+      });
+
+      const newOverall = this.computeOverallPostingStatus('POSTED', prevInv, invoice.isDeliveryChallan);
+      const now = new Date();
+      const updated = await tx.salesInvoice.update({
+        where: { id },
+        data: {
+          financialPostingStatus: 'POSTED',
+          financialPostedAt: now,
+          financialPostedById: actor.id,
+          financialReversedAt: null,
+          financialReversedById: null,
+          financialReversalReason: null,
+          postingMode: invoice.postingMode || mode,
+          migrationRef: options?.migrationRef || invoice.migrationRef,
+          postingInconsistent: false,
+          postingStatus: newOverall,
+          postedAt: newOverall === 'POSTED' ? (invoice.postedAt || now) : invoice.postedAt,
+        },
+        include: { items: true, dealer: true },
+      });
+
+      await this.recordPostingAudit(tx, {
+        organizationId: invoice.organizationId,
+        companyId: invoice.companyId,
+        documentType: 'SALES_INVOICE',
+        documentId: invoice.id,
+        documentNumber: invoice.invoiceNumber,
+        action: mode === 'HISTORICAL' ? 'HISTORICAL_POST' : 'FINANCE_POST',
+        postingMode: mode,
+        previousPostingStatus: prevOverall,
+        newPostingStatus: newOverall,
+        previousFinancialStatus: prevFin,
+        newFinancialStatus: 'POSTED',
+        previousInventoryStatus: prevInv,
+        newInventoryStatus: prevInv,
+        actor,
+        migrationRef: options?.migrationRef ?? invoice.migrationRef,
+        reason: mode === 'HISTORICAL' ? 'Historical financial posting (inventory unchanged)' : 'Financial ledger & GL posting',
+      });
+
+      return this.serializeInvoice(updated);
+    });
+  }
+
+  /**
+   * Independent Inventory-Only Posting for a Sales Invoice.
+   * Performs warehouse stock deduction (validating non-negative stock & batches) without touching Dealer Ledger/Revenue GL.
+   */
+  async postInvoiceInventory(id: string, actor: AuthUser, companyId?: string) {
+    return this.transactionService.runInTransaction(async (tx) => {
+      await this.lockSalesInvoiceInTx(tx, id);
+
+      const invoice = await tx.salesInvoice.findUnique({
+        where: { id },
+        include: { items: true, dealer: true },
+      });
+      if (!invoice) throw new NotFoundException('Sales invoice not found');
+      await this.assertCompanyAccess(invoice.companyId, actor, companyId);
+
+      if (invoice.inventoryPostingStatus === 'POSTED') {
+        return {
+          alreadyPosted: true,
+          invoice: this.serializeInvoice(invoice),
+        };
+      }
+
+      const prevFin = invoice.financialPostingStatus;
+      const prevInv = invoice.inventoryPostingStatus;
+      const prevOverall = invoice.postingStatus;
+
+      await this.executeInvoiceInventoryPostingInTx(tx, invoice, actor);
+
+      const newOverall = this.computeOverallPostingStatus(prevFin, 'POSTED', invoice.isDeliveryChallan);
+      const now = new Date();
+      const updated = await tx.salesInvoice.update({
+        where: { id },
+        data: {
+          inventoryPostingStatus: 'POSTED',
+          inventoryPostedAt: now,
+          inventoryPostedById: actor.id,
+          inventoryReversedAt: null,
+          inventoryReversedById: null,
+          inventoryReversalReason: null,
+          postingMode: invoice.postingMode || 'NORMAL',
+          postingInconsistent: false,
+          postingStatus: newOverall,
+          postedAt: newOverall === 'POSTED' ? (invoice.postedAt || now) : invoice.postedAt,
+        },
+        include: { items: true, dealer: true },
+      });
+
+      await this.recordPostingAudit(tx, {
+        organizationId: invoice.organizationId,
+        companyId: invoice.companyId,
+        documentType: 'SALES_INVOICE',
+        documentId: invoice.id,
+        documentNumber: invoice.invoiceNumber,
+        action: 'INVENTORY_POST',
+        postingMode: invoice.postingMode || 'NORMAL',
+        previousPostingStatus: prevOverall,
+        newPostingStatus: newOverall,
+        previousFinancialStatus: prevFin,
+        newFinancialStatus: prevFin,
+        previousInventoryStatus: prevInv,
+        newInventoryStatus: 'POSTED',
+        actor,
+        migrationRef: invoice.migrationRef,
+        reason: prevFin === 'POSTED' ? 'Completed pending inventory leg for financially posted invoice' : 'Inventory deduction posted',
+      });
+
+      return this.serializeInvoice(updated);
+    });
+  }
+
+  /**
+   * Post Complete Invoice (backward-compatible entrypoint).
+   * Skips already-completed legs safely: if Financial was already posted historically,
+   * only performs the pending Inventory deduction and marks complete.
+   */
+  async postInvoice(id: string, actor: AuthUser, companyId?: string) {
+    return this.transactionService.runInTransaction(async (tx) => {
+      await this.lockSalesInvoiceInTx(tx, id);
+
+      const invoice = await tx.salesInvoice.findUnique({
+        where: { id },
+        include: {
+          items: true,
+          dealer: {
+            include: {
+              territory: {
+                include: {
+                  zone: {
+                    include: {
+                      region: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      if (!invoice) throw new NotFoundException('Sales invoice not found');
+      await this.assertCompanyAccess(invoice.companyId, actor, companyId);
+
+      const prevFin = invoice.financialPostingStatus;
+      const prevInv = invoice.inventoryPostingStatus;
+      const prevOverall = invoice.postingStatus;
+
+      if (invoice.isDeliveryChallan) {
+        if (invoice.postingStatus === 'POSTED') {
+          return this.serializeInvoice(invoice);
+        }
+        const now = new Date();
+        const dcUpdated = await tx.salesInvoice.update({
+          where: { id },
+          data: {
+            postingStatus: 'POSTED',
+            inventoryPostingStatus: 'POSTED',
+            inventoryPostedAt: now,
+            inventoryPostedById: actor.id,
+            postingMode: invoice.postingMode || 'NORMAL',
+            postedAt: now,
+          },
+          include: { items: true, dealer: true },
+        });
+        await this.recordPostingAudit(tx, {
+          organizationId: invoice.organizationId,
+          companyId: invoice.companyId,
+          documentType: 'SALES_INVOICE',
+          documentId: invoice.id,
+          documentNumber: invoice.invoiceNumber,
+          action: 'COMPLETE_POST',
+          postingMode: 'NORMAL',
+          previousPostingStatus: prevOverall,
+          newPostingStatus: 'POSTED',
+          previousFinancialStatus: prevFin,
+          newFinancialStatus: prevFin,
+          previousInventoryStatus: prevInv,
+          newInventoryStatus: 'POSTED',
+          actor,
+          reason: 'Delivery challan posted',
+        });
+        return this.serializeInvoice(dcUpdated);
+      }
+
+      if (prevFin === 'POSTED' && prevInv === 'POSTED' && prevOverall === 'POSTED') {
+        return this.serializeInvoice(invoice);
+      }
+
+      const now = new Date();
+      let didInv = false;
+      let didFin = false;
+
+      // 1. Inventory leg (only if pending/reversed)
+      if (prevInv !== 'POSTED') {
+        await this.executeInvoiceInventoryPostingInTx(tx, invoice, actor);
+        didInv = true;
+      }
+
+      // 2. Financial leg (only if pending/reversed — NEVER double posts already-posted historical finance!)
+      if (prevFin !== 'POSTED') {
+        await this.executeInvoiceFinancialPostingInTx(tx, invoice, actor, { mode: 'NORMAL' });
+        didFin = true;
+      }
+
       const snapshotUpdates: any = {
         postingStatus: 'POSTED',
-        postedAt: new Date(),
+        postedAt: invoice.postedAt || now,
+        financialPostingStatus: 'POSTED',
+        inventoryPostingStatus: 'POSTED',
+        financialPostedAt: didFin ? now : invoice.financialPostedAt,
+        financialPostedById: didFin ? actor.id : invoice.financialPostedById,
+        inventoryPostedAt: didInv ? now : invoice.inventoryPostedAt,
+        inventoryPostedById: didInv ? actor.id : invoice.inventoryPostedById,
+        postingMode: invoice.postingMode || 'NORMAL',
+        postingInconsistent: false,
       };
       if (!invoice.territoryId && invoice.dealer?.territoryId) {
         snapshotUpdates.territoryId = invoice.dealer.territoryId;
@@ -2678,81 +3238,702 @@ export class SalesService {
         snapshotUpdates.businessManagerId = invoice.dealer.territory.zone.region.managerId;
       }
 
-      return tx.salesInvoice.update({
+      const updated = await tx.salesInvoice.update({
         where: { id },
         data: snapshotUpdates,
         include: { items: true, dealer: true },
       });
+
+      await this.recordPostingAudit(tx, {
+        organizationId: invoice.organizationId,
+        companyId: invoice.companyId,
+        documentType: 'SALES_INVOICE',
+        documentId: invoice.id,
+        documentNumber: invoice.invoiceNumber,
+        action: didFin && didInv ? 'COMPLETE_POST' : didInv ? 'INVENTORY_POST' : 'FINANCE_POST',
+        postingMode: invoice.postingMode || 'NORMAL',
+        previousPostingStatus: prevOverall,
+        newPostingStatus: 'POSTED',
+        previousFinancialStatus: prevFin,
+        newFinancialStatus: 'POSTED',
+        previousInventoryStatus: prevInv,
+        newInventoryStatus: 'POSTED',
+        actor,
+        migrationRef: invoice.migrationRef,
+        reason: didInv && !didFin ? 'Completed pending inventory on previously financially-posted invoice' : 'Complete invoice posting',
+      });
+
+      return this.serializeInvoice(updated);
     });
   }
 
-  async deleteInvoice(id: string, actor: AuthUser) {
-    const invoice = await this.prisma.salesInvoice.findFirst({
-      where: { id, companyId: actor.companyId },
-      include: { items: true, dealer: true },
-    });
-    if (!invoice) throw new NotFoundException('Sales invoice not found');
+  /**
+   * Controlled, auditable reversal of posted financial and/or inventory state on a Sales Invoice.
+   * Never reverses a PENDING leg; cannot be executed twice on an already-reversed leg.
+   */
+  async reverseInvoicePosting(
+    id: string,
+    actor: AuthUser,
+    dto: { scope?: 'FINANCIAL' | 'INVENTORY' | 'BOTH'; reason: string; companyId?: string },
+  ) {
+    this.assertAdminActor(actor, 'reverse posted sales invoices');
+    const reason = (dto?.reason || '').trim();
+    if (!reason) {
+      throw new BadRequestException('A reversal reason is required for audit compliance.');
+    }
+
+    const scope = dto?.scope || 'BOTH';
 
     return this.transactionService.runInTransaction(async (tx) => {
-      // 1. If invoice was POSTED, reverse stock and dealer balance
-      if (invoice.postingStatus === 'POSTED') {
-        if (!invoice.isDeliveryChallan) {
-          for (const item of invoice.items) {
-            if (item.finishedProductId) {
-              await this.inventoryService.applyMovement(tx, {
-                organizationId: invoice.organizationId,
-                companyId: invoice.companyId,
-                warehouseId: invoice.warehouseId,
-                itemType: 'FINISHED_PRODUCT',
-                finishedProductId: item.finishedProductId,
-                quantityChange: Number(item.quantity),
-                transactionType: 'ADJUSTMENT',
-                referenceId: invoice.id,
-                referenceNumber: `REV-${invoice.invoiceNumber}`,
-                notes: `Reversal of deleted invoice ${invoice.invoiceNumber}`,
-              });
+      await this.lockSalesInvoiceInTx(tx, id);
 
-              if (item.batchId) {
-                await tx.productBatch.update({
-                  where: { id: item.batchId },
-                  data: {
-                    availableQuantity: { increment: Number(item.quantity) },
-                  },
-                }).catch(() => null);
-              }
-            }
+      const invoice = await tx.salesInvoice.findUnique({
+        where: { id },
+        include: { items: true, dealer: true },
+      });
+      if (!invoice) throw new NotFoundException('Sales invoice not found');
+      await this.assertCompanyAccess(invoice.companyId, actor, dto?.companyId);
+      await this.ensureNotIntercompanyLinked(tx, invoice);
+
+      const prevFin = invoice.financialPostingStatus;
+      const prevInv = invoice.inventoryPostingStatus;
+      const prevOverall = invoice.postingStatus;
+
+      const wantFinancial = scope === 'FINANCIAL' || scope === 'BOTH';
+      const wantInventory = scope === 'INVENTORY' || scope === 'BOTH';
+
+      if (scope === 'FINANCIAL' && prevFin !== 'POSTED') {
+        throw new ConflictException(
+          `Cannot reverse financial posting for invoice ${invoice.invoiceNumber}: current financial status is '${prevFin}'.`,
+        );
+      }
+      if (scope === 'INVENTORY' && prevInv !== 'POSTED') {
+        throw new ConflictException(
+          `Cannot reverse inventory posting for invoice ${invoice.invoiceNumber}: current inventory status is '${prevInv}'.`,
+        );
+      }
+      if (scope === 'BOTH' && prevFin !== 'POSTED' && prevInv !== 'POSTED') {
+        throw new ConflictException(
+          `Cannot reverse invoice ${invoice.invoiceNumber}: neither financial (${prevFin}) nor inventory (${prevInv}) is currently POSTED.`,
+        );
+      }
+
+      const now = new Date();
+      let newFin = prevFin;
+      let newInv = prevInv;
+      const updates: any = {};
+
+      if (wantFinancial && prevFin === 'POSTED') {
+        await this.dealerLedger.reverseEntriesForSource(tx, {
+          companyId: invoice.companyId,
+          dealerId: invoice.dealerId,
+          salesInvoiceId: invoice.id,
+          reversalDate: now,
+          reversedById: actor.id,
+          reason,
+          postingMode: invoice.postingMode || 'NORMAL',
+          migrationRef: invoice.migrationRef ?? undefined,
+          ignoreMissing: invoice.isDeliveryChallan,
+        });
+
+        await this.financeService.reverseJournalEntry(tx, {
+          organizationId: invoice.organizationId,
+          companyId: invoice.companyId,
+          sourceType: 'SALES_INVOICE',
+          sourceId: invoice.id,
+          reversalDate: now,
+          reversedById: actor.id,
+          reason,
+          postingMode: invoice.postingMode || 'NORMAL',
+          migrationRef: invoice.migrationRef ?? undefined,
+        });
+
+        newFin = 'REVERSED';
+        updates.financialPostingStatus = 'REVERSED';
+        updates.financialReversedAt = now;
+        updates.financialReversedById = actor.id;
+        updates.financialReversalReason = reason;
+      }
+
+      if (wantInventory && prevInv === 'POSTED') {
+        const activeStockEntries = await tx.stockLedgerEntry.findMany({
+          where: {
+            companyId: invoice.companyId,
+            OR: [{ salesInvoiceId: invoice.id }, { referenceId: invoice.id }],
+            transactionType: 'SALE',
+            isReversed: false,
+          },
+        });
+
+        if (activeStockEntries.length === 0) {
+          throw new ConflictException(
+            `No active SALE stock movements found to reverse for invoice ${invoice.invoiceNumber}.`,
+          );
+        }
+
+        for (const se of activeStockEntries) {
+          if (se.finishedProductId) {
+            const reversalMove = await this.inventoryService.applyMovement(tx, {
+              organizationId: invoice.organizationId,
+              companyId: invoice.companyId,
+              warehouseId: se.warehouseId,
+              itemType: 'FINISHED_PRODUCT',
+              finishedProductId: se.finishedProductId,
+              quantityChange: -Number(se.quantityChange),
+              transactionType: 'ADJUSTMENT',
+              referenceId: invoice.id,
+              referenceNumber: `REV-${invoice.invoiceNumber}`,
+              notes: `Inventory reversal of ${invoice.invoiceNumber}: ${reason}`,
+            });
+
+            await tx.stockLedgerEntry.update({
+              where: { id: se.id },
+              data: {
+                isReversed: true,
+                reversedAt: now,
+                reversedById: actor.id,
+                reversedEntryId: (reversalMove as any)?.ledgerEntry?.id ?? null,
+              },
+            });
           }
         }
 
-        // Adjust dealer balance
-        if (invoice.dealerId && Number(invoice.netAmount) > 0) {
-          await tx.dealer.update({
-            where: { id: invoice.dealerId },
-            data: {
-              currentBalance: { decrement: Number(invoice.netAmount) },
-            },
-          }).catch(() => null);
+        for (const item of invoice.items || []) {
+          if (item.batchId) {
+            await tx.productBatch.update({
+              where: { id: item.batchId },
+              data: { availableQuantity: { increment: Number(item.quantity) } },
+            });
+          }
         }
+
+        newInv = 'REVERSED';
+        updates.inventoryPostingStatus = 'REVERSED';
+        updates.inventoryReversedAt = now;
+        updates.inventoryReversedById = actor.id;
+        updates.inventoryReversalReason = reason;
       }
 
-      // 2. Clean ledger entries
-      await tx.dealerLedgerEntry.deleteMany({ where: { salesInvoiceId: invoice.id } }).catch(() => null);
-      await tx.stockLedgerEntry.deleteMany({ where: { salesInvoiceId: invoice.id } }).catch(() => null);
+      const newOverall = this.computeOverallPostingStatus(newFin, newInv, invoice.isDeliveryChallan);
+      updates.postingStatus = newOverall;
 
-      // 3. Delete invoice (items cascade automatically)
-      await tx.salesInvoice.delete({ where: { id } });
+      const updated = await tx.salesInvoice.update({
+        where: { id },
+        data: updates,
+        include: { items: true, dealer: true },
+      });
 
-      return { success: true, message: `Invoice ${invoice.invoiceNumber} deleted successfully.` };
+      const actionsTaken: string[] = [];
+      if (newFin === 'REVERSED' && prevFin === 'POSTED') actionsTaken.push('FINANCE_REVERSE');
+      if (newInv === 'REVERSED' && prevInv === 'POSTED') actionsTaken.push('INVENTORY_REVERSE');
+
+      await this.recordPostingAudit(tx, {
+        organizationId: invoice.organizationId,
+        companyId: invoice.companyId,
+        documentType: 'SALES_INVOICE',
+        documentId: invoice.id,
+        documentNumber: invoice.invoiceNumber,
+        action: actionsTaken.join('+') || 'REVERSAL',
+        postingMode: invoice.postingMode || 'NORMAL',
+        previousPostingStatus: prevOverall,
+        newPostingStatus: newOverall,
+        previousFinancialStatus: prevFin,
+        newFinancialStatus: newFin,
+        previousInventoryStatus: prevInv,
+        newInventoryStatus: newInv,
+        actor,
+        migrationRef: invoice.migrationRef,
+        reason,
+      });
+
+      return this.serializeInvoice(updated);
     });
   }
 
+  /**
+   * Prevent unauthorized editing of financially or inventory posted invoices.
+   */
+  async updateInvoice(id: string, dto: any, actor: AuthUser, companyId?: string) {
+    const invoice = await this.prisma.salesInvoice.findUnique({ where: { id } });
+    if (!invoice) throw new NotFoundException('Sales invoice not found');
+    await this.assertCompanyAccess(invoice.companyId, actor, companyId);
+
+    if (
+      invoice.financialPostingStatus === 'POSTED' ||
+      invoice.inventoryPostingStatus === 'POSTED' ||
+      invoice.postingStatus === 'POSTED' ||
+      invoice.postingStatus === 'PARTIALLY_POSTED'
+    ) {
+      throw new ForbiddenException(
+        `Sales invoice ${invoice.invoiceNumber} is already posted (Financial: ${invoice.financialPostingStatus}, Inventory: ${invoice.inventoryPostingStatus}) and cannot be edited. Use controlled reversal instead.`,
+      );
+    }
+
+    return this.prisma.salesInvoice.update({
+      where: { id },
+      data: {
+        invoiceDate: dto.invoiceDate ? new Date(dto.invoiceDate) : undefined,
+        notes: dto.notes !== undefined ? dto.notes : undefined,
+        commercialCondition: dto.commercialCondition !== undefined ? dto.commercialCondition : undefined,
+      },
+      include: { items: true, dealer: true },
+    });
+  }
+
+  /**
+   * Controlled delete protection:
+   * Blocks deleting posted invoices, reversed invoices with audit trail, or linked intercompany invoices.
+   * Only clean DRAFT unposted invoices with zero ledger/journal/stock/return links can be deleted.
+   */
+  async deleteInvoice(id: string, actor: AuthUser, companyId?: string) {
+    return this.transactionService.runInTransaction(async (tx) => {
+      await this.lockSalesInvoiceInTx(tx, id);
+
+      const invoice = await tx.salesInvoice.findUnique({
+        where: { id },
+        include: { items: true, dealer: true, salesReturns: { select: { id: true } } },
+      });
+      if (!invoice) throw new NotFoundException('Sales invoice not found');
+      await this.assertCompanyAccess(invoice.companyId, actor, companyId);
+      await this.ensureNotIntercompanyLinked(tx, invoice);
+
+      if (
+        invoice.financialPostingStatus === 'POSTED' ||
+        invoice.inventoryPostingStatus === 'POSTED' ||
+        invoice.postingStatus === 'POSTED' ||
+        invoice.postingStatus === 'PARTIALLY_POSTED' ||
+        invoice.financialPostingStatus === 'REVERSED' ||
+        invoice.inventoryPostingStatus === 'REVERSED'
+      ) {
+        throw new ForbiddenException(
+          `Cannot delete Sales Invoice ${invoice.invoiceNumber} because it has active or reversed posting history (Financial: ${invoice.financialPostingStatus}, Inventory: ${invoice.inventoryPostingStatus}). Use controlled reversal instead to preserve audit trails.`,
+        );
+      }
+
+      if (invoice.salesReturns && invoice.salesReturns.length > 0) {
+        throw new ConflictException(
+          `Cannot delete Sales Invoice ${invoice.invoiceNumber}: linked sales returns exist.`,
+        );
+      }
+
+      const [ledgerCount, journalCount, stockCount] = await Promise.all([
+        tx.dealerLedgerEntry.count({ where: { salesInvoiceId: invoice.id } }),
+        tx.journalEntry.count({ where: { companyId: invoice.companyId, sourceId: invoice.id } }),
+        tx.stockLedgerEntry.count({ where: { OR: [{ salesInvoiceId: invoice.id }, { referenceId: invoice.id }] } }),
+      ]);
+
+      if (ledgerCount > 0 || journalCount > 0 || stockCount > 0) {
+        throw new ForbiddenException(
+          `Cannot delete Sales Invoice ${invoice.invoiceNumber}: underlying ledger, journal, or stock audit records exist.`,
+        );
+      }
+
+      await tx.salesInvoice.delete({ where: { id } });
+
+      return { success: true, message: `Draft Invoice ${invoice.invoiceNumber} deleted successfully.` };
+    });
+  }
+
+  /**
+   * Fetch immutable posting audit history + linked financial/stock references for a document.
+   */
+  async getPostingHistory(
+    documentType: 'SALES_INVOICE' | 'SALES_RETURN',
+    documentId: string,
+    actor: AuthUser,
+    companyId?: string,
+  ) {
+    const doc =
+      documentType === 'SALES_INVOICE'
+        ? await this.prisma.salesInvoice.findUnique({
+            where: { id: documentId },
+            select: {
+              id: true,
+              organizationId: true,
+              companyId: true,
+              invoiceNumber: true,
+              invoiceDate: true,
+              netAmount: true,
+              postingStatus: true,
+              financialPostingStatus: true,
+              inventoryPostingStatus: true,
+              financialPostedAt: true,
+              financialPostedById: true,
+              inventoryPostedAt: true,
+              inventoryPostedById: true,
+              financialReversedAt: true,
+              financialReversedById: true,
+              financialReversalReason: true,
+              inventoryReversedAt: true,
+              inventoryReversedById: true,
+              inventoryReversalReason: true,
+              postingMode: true,
+              migrationRef: true,
+              postingInconsistent: true,
+              postingAuditNotes: true,
+            },
+          })
+        : await this.prisma.salesReturn.findUnique({
+            where: { id: documentId },
+            select: {
+              id: true,
+              organizationId: true,
+              companyId: true,
+              voucherNumber: true,
+              returnDate: true,
+              netAmount: true,
+              postingStatus: true,
+              financialPostingStatus: true,
+              inventoryPostingStatus: true,
+              financialPostedAt: true,
+              financialPostedById: true,
+              inventoryPostedAt: true,
+              inventoryPostedById: true,
+              financialReversedAt: true,
+              financialReversedById: true,
+              financialReversalReason: true,
+              inventoryReversedAt: true,
+              inventoryReversedById: true,
+              inventoryReversalReason: true,
+              postingMode: true,
+              migrationRef: true,
+              postingInconsistent: true,
+              postingAuditNotes: true,
+            },
+          });
+
+    if (!doc) {
+      throw new NotFoundException(`${documentType === 'SALES_INVOICE' ? 'Sales invoice' : 'Sales return'} not found`);
+    }
+    await this.assertCompanyAccess(doc.companyId, actor, companyId);
+
+    const [audits, ledgerEntries, journalEntries, stockMovements] = await Promise.all([
+      (this.prisma as any).documentPostingAudit.findMany({
+        where: { documentType, documentId },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.dealerLedgerEntry.findMany({
+        where: documentType === 'SALES_INVOICE' ? { salesInvoiceId: documentId } : { salesReturnId: documentId },
+        orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }],
+      }),
+      this.prisma.journalEntry.findMany({
+        where: { companyId: doc.companyId, sourceType: documentType, sourceId: documentId },
+        include: { lines: { include: { account: { select: { accountCode: true, accountName: true } } } } },
+        orderBy: { createdAt: 'asc' },
+      }),
+      this.prisma.stockLedgerEntry.findMany({
+        where: {
+          companyId: doc.companyId,
+          OR: [
+            documentType === 'SALES_INVOICE' ? { salesInvoiceId: documentId } : { salesReturnId: documentId },
+            { referenceId: documentId },
+          ],
+        },
+        include: { warehouse: { select: { name: true, code: true } } },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+
+    return {
+      documentType,
+      document: doc,
+      audits,
+      ledgerEntries: ledgerEntries.map((e: any) => ({
+        ...e,
+        debit: Number(e.debit),
+        credit: Number(e.credit),
+        runningBalance: Number(e.runningBalance),
+      })),
+      journalEntries: journalEntries.map((j: any) => ({
+        ...j,
+        totalDebit: Number(j.totalDebit),
+        totalCredit: Number(j.totalCredit),
+        lines: (j.lines || []).map((l: any) => ({
+          ...l,
+          debit: Number(l.debit),
+          credit: Number(l.credit),
+        })),
+      })),
+      stockMovements: stockMovements.map((s: any) => ({
+        ...s,
+        quantityChange: Number(s.quantityChange),
+        quantityAfter: Number(s.quantityAfter),
+      })),
+    };
+  }
+
+  /**
+   * Read-only Administrator preview of pending historical documents eligible for financial-only posting.
+   */
+  async previewHistoricalFinancialPosting(companyId: string, actor: AuthUser) {
+    this.assertAdminActor(actor, 'preview historical financial posting');
+    const targetCompanyId = companyId && companyId !== 'ALL' ? companyId : actor.companyId;
+    await this.assertCompanyAccess(targetCompanyId, actor);
+
+    const company = await this.prisma.company.findUnique({
+      where: { id: targetCompanyId },
+      select: { id: true, name: true, code: true, organizationId: true },
+    });
+    if (!company) throw new NotFoundException('Company not found');
+
+    const [coaStatus, draftInvoices, draftReturns] = await Promise.all([
+      this.financeService.verifyChartOfAccounts(company.organizationId, company.id, ['1100', '4000', '2100', '403000']),
+      this.prisma.salesInvoice.findMany({
+        where: {
+          companyId: company.id,
+          postingStatus: 'DRAFT',
+          financialPostingStatus: 'PENDING',
+          isDeliveryChallan: false,
+          OR: [
+            { notes: null },
+            { NOT: { notes: { contains: '[INTERCOMPANY_TRANSFER]' } } },
+          ],
+        },
+        include: {
+          dealer: { select: { id: true, code: true, name: true, currentBalance: true } },
+          items: true,
+        },
+        orderBy: { invoiceDate: 'asc' },
+      }),
+      this.prisma.salesReturn.findMany({
+        where: {
+          companyId: company.id,
+          financialPostingStatus: 'PENDING',
+        },
+        include: {
+          dealer: { select: { id: true, code: true, name: true, currentBalance: true } },
+          items: true,
+        },
+        orderBy: { returnDate: 'asc' },
+      }),
+    ]);
+
+    const invoiceErrors: Array<{ id: string; number: string; error: string }> = [];
+    let totalSalesDebitDec = new Decimal(0);
+    for (const inv of draftInvoices) {
+      try {
+        const { netDec } = this.validateInvoiceFinancialAmounts(inv, true);
+        totalSalesDebitDec = totalSalesDebitDec.plus(netDec);
+      } catch (err: any) {
+        invoiceErrors.push({ id: inv.id, number: inv.invoiceNumber, error: err?.message || 'Validation error' });
+      }
+    }
+
+    const returnErrors: Array<{ id: string; number: string; error: string }> = [];
+    let totalReturnCreditDec = new Decimal(0);
+    for (const ret of draftReturns) {
+      const netDec = new Decimal(ret.netAmount?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      if (netDec.lessThanOrEqualTo(0)) {
+        returnErrors.push({ id: ret.id, number: ret.voucherNumber, error: 'Non-positive netAmount' });
+      } else {
+        totalReturnCreditDec = totalReturnCreditDec.plus(netDec);
+      }
+    }
+
+    const netMovementDec = totalSalesDebitDec.minus(totalReturnCreditDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+    return {
+      company,
+      coaStatus,
+      eligibleSalesInvoicesCount: draftInvoices.length,
+      eligibleSalesReturnsCount: draftReturns.length,
+      totalSalesDebit: totalSalesDebitDec.toFixed(2),
+      totalReturnCredit: totalReturnCreditDec.toFixed(2),
+      netReceivableMovement: netMovementDec.toFixed(2),
+      blockers: [
+        ...coaStatus.blockers,
+        ...invoiceErrors.map((e) => `Invoice ${e.number}: ${e.error}`),
+        ...returnErrors.map((e) => `Return ${e.number}: ${e.error}`),
+      ],
+      ready: coaStatus.configured && invoiceErrors.length === 0 && returnErrors.length === 0,
+      sampleInvoices: draftInvoices.slice(0, 20).map((i) => ({
+        id: i.id,
+        invoiceNumber: i.invoiceNumber,
+        invoiceDate: i.invoiceDate,
+        dealerName: i.dealer?.name,
+        netAmount: Number(i.netAmount),
+        postingStatus: i.postingStatus,
+      })),
+      sampleReturns: draftReturns.slice(0, 20).map((r) => ({
+        id: r.id,
+        voucherNumber: r.voucherNumber,
+        returnDate: r.returnDate,
+        dealerName: r.dealer?.name,
+        netAmount: Number(r.netAmount),
+        postingStatus: r.postingStatus,
+      })),
+    };
+  }
+
   // ============================
-  // SALES RETURN
+  // SALES RETURN (INDEPENDENT FINANCIAL & INVENTORY POSTING + REVERSAL)
   // ============================
+
+  private async executeSalesReturnFinancialPostingInTx(
+    tx: any,
+    sr: any,
+    actor: AuthUser,
+    options: { mode: 'NORMAL' | 'HISTORICAL'; migrationRef?: string | null },
+  ) {
+    const mode = options.mode || 'NORMAL';
+    const isHistorical = mode === 'HISTORICAL';
+    if (isHistorical) {
+      this.assertAdminActor(actor, 'perform historical sales return financial posting');
+    }
+
+    const netDec = new Decimal(sr.netAmount?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    if (netDec.lessThanOrEqualTo(0)) {
+      throw new BadRequestException(
+        `Sales return ${sr.voucherNumber} has invalid netAmount (${netDec.toFixed(2)}).`,
+      );
+    }
+
+    if (isHistorical && Array.isArray(sr.items) && sr.items.length > 0) {
+      const itemsSumDec = sr.items
+        .reduce((acc: Decimal, it: any) => acc.plus(new Decimal(it.netAmount?.toString() ?? '0')), new Decimal(0))
+        .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      if (netDec.minus(itemsSumDec).abs().greaterThan(new Decimal('1.00'))) {
+        throw new BadRequestException(
+          `Sales return ${sr.voucherNumber} amount mismatch: netAmount=${netDec.toFixed(2)}, itemsSum=${itemsSumDec.toFixed(2)}.`,
+        );
+      }
+    }
+
+    const txnDate = sr.returnDate ? new Date(sr.returnDate) : new Date();
+    if (isNaN(txnDate.getTime())) {
+      throw new BadRequestException(`Sales return ${sr.voucherNumber} has invalid returnDate.`);
+    }
+
+    if (isHistorical) {
+      const coaCheck = await this.financeService.verifyChartOfAccounts(
+        sr.organizationId,
+        sr.companyId,
+        ['1100', '403000'],
+        tx,
+      );
+      if (!coaCheck.configured) {
+        throw new BadRequestException(coaCheck.blockers.join(' | '));
+      }
+    }
+
+    const activeLedger = await tx.dealerLedgerEntry.findFirst({
+      where: {
+        companyId: sr.companyId,
+        salesReturnId: sr.id,
+        entryType: 'SALES_RETURN',
+        isReversed: false,
+      },
+    });
+    if (!activeLedger) {
+      await this.dealerLedger.postEntry(tx, {
+        organizationId: sr.organizationId,
+        companyId: sr.companyId,
+        dealerId: sr.dealerId,
+        entryType: 'SALES_RETURN',
+        referenceId: sr.id,
+        voucherNumber: sr.voucherNumber,
+        description: isHistorical
+          ? `Historical Sales Return ${sr.voucherNumber}`
+          : `Sales Return ${sr.voucherNumber}`,
+        debit: 0,
+        credit: Number(netDec.toFixed(2)),
+        entryDate: txnDate,
+        salesReturnId: sr.id,
+        sourceType: 'SALES_RETURN',
+        sourceId: sr.id,
+        sourceNumber: sr.voucherNumber,
+        postingMode: mode,
+        migrationRef: options.migrationRef ?? undefined,
+      });
+    } else if (isHistorical) {
+      throw new ConflictException(`Dealer ledger entry already exists for Sales Return ${sr.voucherNumber}.`);
+    }
+
+    const activeJournal = await tx.journalEntry.findFirst({
+      where: {
+        companyId: sr.companyId,
+        sourceType: 'SALES_RETURN',
+        sourceId: sr.id,
+        isReversed: false,
+        isReversal: false,
+        status: 'POSTED',
+      },
+    });
+    if (!activeJournal) {
+      await this.financeService.postJournalEntry(tx, {
+        organizationId: sr.organizationId,
+        companyId: sr.companyId,
+        entryNumber: `SRJ-${sr.voucherNumber}`.slice(0, 50),
+        entryDate: txnDate,
+        sourceType: 'SALES_RETURN',
+        sourceId: sr.id,
+        referenceType: 'SALES_RETURN',
+        referenceId: sr.id,
+        referenceNumber: sr.voucherNumber,
+        description: `${isHistorical ? 'Historical ' : ''}Sales Return ${sr.voucherNumber} - ${sr.dealer?.name || ''}`,
+        createdById: actor.id,
+        strictAccountResolution: isHistorical,
+        postingMode: mode,
+        migrationRef: options.migrationRef ?? undefined,
+        lines: [
+          {
+            accountCode: '403000', // Sales Returns & Allowances (Contra-Revenue Debit)
+            debit: Number(netDec.toFixed(2)),
+            credit: 0,
+            dealerId: sr.dealerId,
+            description: `Sales Returns & Allowances - ${sr.voucherNumber}`,
+          },
+          {
+            accountCode: '1100', // Accounts Receivable (Credit reduces receivable)
+            debit: 0,
+            credit: Number(netDec.toFixed(2)),
+            dealerId: sr.dealerId,
+            description: `Receivable credit on Sales Return ${sr.voucherNumber}`,
+          },
+        ],
+      });
+    } else if (isHistorical) {
+      throw new ConflictException(`Journal entry already exists for Sales Return ${sr.voucherNumber}.`);
+    }
+  }
+
+  private async executeSalesReturnInventoryPostingInTx(tx: any, sr: any) {
+    const existingStock = await tx.stockLedgerEntry.count({
+      where: {
+        companyId: sr.companyId,
+        OR: [{ salesReturnId: sr.id }, { referenceId: sr.id }],
+        transactionType: 'SALES_RETURN',
+        isReversed: false,
+      },
+    });
+    if (existingStock > 0) {
+      throw new ConflictException(
+        `Active stock movements already exist for Sales Return ${sr.voucherNumber}.`,
+      );
+    }
+
+    for (const item of sr.items || []) {
+      if (item.finishedProductId) {
+        await this.inventoryService.applyMovement(tx, {
+          organizationId: sr.organizationId,
+          companyId: sr.companyId,
+          warehouseId: sr.warehouseId,
+          itemType: 'FINISHED_PRODUCT',
+          finishedProductId: item.finishedProductId,
+          quantityChange: Number(item.quantity),
+          transactionType: 'SALES_RETURN',
+          referenceId: sr.id,
+          referenceNumber: sr.voucherNumber,
+          notes: sr.reason ?? 'Sales return',
+        });
+      }
+    }
+  }
 
   async createSalesReturn(dto: CreateSalesReturnDto, actor: AuthUser) {
     const organizationId = dto.organizationId || actor.organizationId;
     const companyId = dto.companyId || actor.companyId;
+    const postImmediately = dto.postImmediately !== false;
 
     const dealer = await this.prisma.dealer.findFirst({ where: { id: dto.dealerId, companyId } });
     if (!dealer) throw new NotFoundException('Dealer not found');
@@ -2763,12 +3944,15 @@ export class SalesService {
       documentType: 'SRET',
     });
 
-    const netAmount = dto.items.reduce((sum: number, i: any) => sum + Number(i.netAmount), 0);
+    const netAmountDec = dto.items.reduce(
+      (sum: Decimal, i: any) => sum.plus(new Decimal(i.netAmount || 0)),
+      new Decimal(0),
+    );
+    const netAmount = Number(netAmountDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2));
 
     const parsedDate = dto.returnDate ? new Date(dto.returnDate) : new Date();
     const returnDate = isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
 
-    // If original sales invoice is linked, fetch its items and previous returns to validate customizable return quantities
     let origInvoice: any = null;
     let prevReturns: any[] = [];
     if (dto.salesInvoiceId) {
@@ -2777,7 +3961,11 @@ export class SalesService {
         include: { items: true },
       });
       prevReturns = await this.prisma.salesReturn.findMany({
-        where: { salesInvoiceId: dto.salesInvoiceId, companyId },
+        where: {
+          salesInvoiceId: dto.salesInvoiceId,
+          companyId,
+          postingStatus: { not: 'REVERSED' },
+        },
         include: { items: true },
       });
     }
@@ -2810,7 +3998,6 @@ export class SalesService {
       }
     }
 
-    // Pre-resolve finishedProductId if not supplied
     const resolvedItems = await Promise.all(
       dto.items.map(async (item: any) => {
         let fId = item.finishedProductId ?? null;
@@ -2828,7 +4015,7 @@ export class SalesService {
     );
 
     return this.transactionService.runInTransaction(async (tx) => {
-      // 1. Create Sales Return
+      const now = new Date();
       const sr = await tx.salesReturn.create({
         data: {
           id: uuidv7(),
@@ -2839,10 +4026,18 @@ export class SalesService {
           dealerId: dto.dealerId,
           warehouseId: dto.warehouseId,
           returnDate,
-          postingStatus: 'POSTED',
+          postingStatus: postImmediately ? 'POSTED' : 'DRAFT',
+          financialPostingStatus: postImmediately ? 'POSTED' : 'PENDING',
+          inventoryPostingStatus: postImmediately ? 'POSTED' : 'PENDING',
+          financialPostedAt: postImmediately ? now : null,
+          financialPostedById: postImmediately ? actor.id : null,
+          inventoryPostedAt: postImmediately ? now : null,
+          inventoryPostedById: postImmediately ? actor.id : null,
+          postingMode: postImmediately ? (dto.postingMode || 'NORMAL') : null,
+          createdById: actor.id,
           netAmount,
           reason: dto.reason ?? null,
-          postedAt: new Date(),
+          postedAt: postImmediately ? now : null,
           items: {
             create: resolvedItems.map((item: any) => ({
               id: uuidv7(),
@@ -2854,52 +4049,472 @@ export class SalesService {
             })),
           },
         },
-        include: { items: true },
+        include: { items: true, dealer: true, warehouse: true },
       });
 
-      // 2. Stock increases (returned goods come back)
-      for (const item of resolvedItems) {
-        if (item.finishedProductId) {
-          await this.inventoryService.applyMovement(tx, {
-            organizationId,
-            companyId,
-            warehouseId: dto.warehouseId,
-            itemType: 'FINISHED_PRODUCT',
-            finishedProductId: item.finishedProductId,
-            quantityChange: Number(item.quantity),
-            transactionType: 'SALES_RETURN',
-            referenceId: sr.id,
-            referenceNumber: voucherNumber,
-            notes: dto.reason ?? 'Sales return',
-          });
-        }
+      if (postImmediately) {
+        await this.executeSalesReturnInventoryPostingInTx(tx, sr);
+        await this.executeSalesReturnFinancialPostingInTx(tx, sr, actor, { mode: 'NORMAL' });
+        await this.recordPostingAudit(tx, {
+          organizationId,
+          companyId,
+          documentType: 'SALES_RETURN',
+          documentId: sr.id,
+          documentNumber: voucherNumber,
+          action: 'COMPLETE_POST',
+          postingMode: 'NORMAL',
+          previousPostingStatus: 'DRAFT',
+          newPostingStatus: 'POSTED',
+          previousFinancialStatus: 'PENDING',
+          newFinancialStatus: 'POSTED',
+          previousInventoryStatus: 'PENDING',
+          newInventoryStatus: 'POSTED',
+          actor,
+          reason: dto.reason ?? 'Sales return created & posted',
+        });
       }
 
-      // 3. Dealer Ledger: credit
-      await this.dealerLedger.postEntry(tx, {
-        organizationId,
-        companyId,
-        dealerId: dto.dealerId,
-        entryType: 'SALES_RETURN',
-        referenceId: sr.id,
-        voucherNumber,
-        description: `Sales Return ${voucherNumber}`,
-        debit: 0,
-        credit: netAmount,
-        salesReturnId: sr.id,
+      return sr;
+    });
+  }
+
+  async postSalesReturnFinancial(
+    id: string,
+    actor: AuthUser,
+    options?: { mode?: 'NORMAL' | 'HISTORICAL'; migrationRef?: string; companyId?: string },
+  ) {
+    const mode: 'NORMAL' | 'HISTORICAL' = options?.mode === 'HISTORICAL' ? 'HISTORICAL' : 'NORMAL';
+    if (mode === 'HISTORICAL') {
+      this.assertAdminActor(actor, 'post historical sales return financial transactions');
+    }
+
+    return this.transactionService.runInTransaction(async (tx) => {
+      await this.lockSalesReturnInTx(tx, id);
+
+      const sr = await tx.salesReturn.findUnique({
+        where: { id },
+        include: { items: true, dealer: true, warehouse: true },
+      });
+      if (!sr) throw new NotFoundException('Sales return not found');
+      await this.assertCompanyAccess(sr.companyId, actor, options?.companyId);
+
+      if (sr.financialPostingStatus === 'POSTED') {
+        return { alreadyPosted: true, salesReturn: sr };
+      }
+
+      const prevFin = sr.financialPostingStatus;
+      const prevInv = sr.inventoryPostingStatus;
+      const prevOverall = sr.postingStatus;
+
+      await this.executeSalesReturnFinancialPostingInTx(tx, sr, actor, {
+        mode,
+        migrationRef: options?.migrationRef,
       });
 
-      this.logger.log(`Sales Return POSTED: ${voucherNumber} | Net: ${netAmount}`);
-      return sr;
+      const newOverall = this.computeOverallPostingStatus('POSTED', prevInv, false);
+      const now = new Date();
+      const updated = await tx.salesReturn.update({
+        where: { id },
+        data: {
+          financialPostingStatus: 'POSTED',
+          financialPostedAt: now,
+          financialPostedById: actor.id,
+          financialReversedAt: null,
+          financialReversedById: null,
+          financialReversalReason: null,
+          postingMode: sr.postingMode || mode,
+          migrationRef: options?.migrationRef || sr.migrationRef,
+          postingInconsistent: false,
+          postingStatus: newOverall,
+          postedAt: newOverall === 'POSTED' ? (sr.postedAt || now) : sr.postedAt,
+        },
+        include: { items: true, dealer: true, warehouse: true },
+      });
+
+      await this.recordPostingAudit(tx, {
+        organizationId: sr.organizationId,
+        companyId: sr.companyId,
+        documentType: 'SALES_RETURN',
+        documentId: sr.id,
+        documentNumber: sr.voucherNumber,
+        action: mode === 'HISTORICAL' ? 'HISTORICAL_POST' : 'FINANCE_POST',
+        postingMode: mode,
+        previousPostingStatus: prevOverall,
+        newPostingStatus: newOverall,
+        previousFinancialStatus: prevFin,
+        newFinancialStatus: 'POSTED',
+        previousInventoryStatus: prevInv,
+        newInventoryStatus: prevInv,
+        actor,
+        migrationRef: options?.migrationRef ?? sr.migrationRef,
+        reason: mode === 'HISTORICAL' ? 'Historical sales return financial credit & GL posted' : 'Sales return financial posting',
+      });
+
+      return updated;
+    });
+  }
+
+  async postSalesReturnInventory(id: string, actor: AuthUser, companyId?: string) {
+    return this.transactionService.runInTransaction(async (tx) => {
+      await this.lockSalesReturnInTx(tx, id);
+
+      const sr = await tx.salesReturn.findUnique({
+        where: { id },
+        include: { items: true, dealer: true, warehouse: true },
+      });
+      if (!sr) throw new NotFoundException('Sales return not found');
+      await this.assertCompanyAccess(sr.companyId, actor, companyId);
+
+      if (sr.inventoryPostingStatus === 'POSTED') {
+        return { alreadyPosted: true, salesReturn: sr };
+      }
+
+      const prevFin = sr.financialPostingStatus;
+      const prevInv = sr.inventoryPostingStatus;
+      const prevOverall = sr.postingStatus;
+
+      await this.executeSalesReturnInventoryPostingInTx(tx, sr);
+
+      const newOverall = this.computeOverallPostingStatus(prevFin, 'POSTED', false);
+      const now = new Date();
+      const updated = await tx.salesReturn.update({
+        where: { id },
+        data: {
+          inventoryPostingStatus: 'POSTED',
+          inventoryPostedAt: now,
+          inventoryPostedById: actor.id,
+          inventoryReversedAt: null,
+          inventoryReversedById: null,
+          inventoryReversalReason: null,
+          postingMode: sr.postingMode || 'NORMAL',
+          postingInconsistent: false,
+          postingStatus: newOverall,
+          postedAt: newOverall === 'POSTED' ? (sr.postedAt || now) : sr.postedAt,
+        },
+        include: { items: true, dealer: true, warehouse: true },
+      });
+
+      await this.recordPostingAudit(tx, {
+        organizationId: sr.organizationId,
+        companyId: sr.companyId,
+        documentType: 'SALES_RETURN',
+        documentId: sr.id,
+        documentNumber: sr.voucherNumber,
+        action: 'INVENTORY_POST',
+        postingMode: sr.postingMode || 'NORMAL',
+        previousPostingStatus: prevOverall,
+        newPostingStatus: newOverall,
+        previousFinancialStatus: prevFin,
+        newFinancialStatus: prevFin,
+        previousInventoryStatus: prevInv,
+        newInventoryStatus: 'POSTED',
+        actor,
+        migrationRef: sr.migrationRef,
+        reason: 'Sales return inventory restoration posted',
+      });
+
+      return updated;
+    });
+  }
+
+  async postSalesReturnComplete(id: string, actor: AuthUser, companyId?: string) {
+    return this.transactionService.runInTransaction(async (tx) => {
+      await this.lockSalesReturnInTx(tx, id);
+
+      const sr = await tx.salesReturn.findUnique({
+        where: { id },
+        include: { items: true, dealer: true, warehouse: true },
+      });
+      if (!sr) throw new NotFoundException('Sales return not found');
+      await this.assertCompanyAccess(sr.companyId, actor, companyId);
+
+      const prevFin = sr.financialPostingStatus;
+      const prevInv = sr.inventoryPostingStatus;
+      const prevOverall = sr.postingStatus;
+
+      if (prevFin === 'POSTED' && prevInv === 'POSTED' && prevOverall === 'POSTED') {
+        return sr;
+      }
+
+      const now = new Date();
+      let didFin = false;
+      let didInv = false;
+
+      if (prevInv !== 'POSTED') {
+        await this.executeSalesReturnInventoryPostingInTx(tx, sr);
+        didInv = true;
+      }
+      if (prevFin !== 'POSTED') {
+        await this.executeSalesReturnFinancialPostingInTx(tx, sr, actor, { mode: 'NORMAL' });
+        didFin = true;
+      }
+
+      const updated = await tx.salesReturn.update({
+        where: { id },
+        data: {
+          postingStatus: 'POSTED',
+          postedAt: sr.postedAt || now,
+          financialPostingStatus: 'POSTED',
+          inventoryPostingStatus: 'POSTED',
+          financialPostedAt: didFin ? now : sr.financialPostedAt,
+          financialPostedById: didFin ? actor.id : sr.financialPostedById,
+          inventoryPostedAt: didInv ? now : sr.inventoryPostedAt,
+          inventoryPostedById: didInv ? actor.id : sr.inventoryPostedById,
+          postingMode: sr.postingMode || 'NORMAL',
+          postingInconsistent: false,
+        },
+        include: { items: true, dealer: true, warehouse: true },
+      });
+
+      await this.recordPostingAudit(tx, {
+        organizationId: sr.organizationId,
+        companyId: sr.companyId,
+        documentType: 'SALES_RETURN',
+        documentId: sr.id,
+        documentNumber: sr.voucherNumber,
+        action: didFin && didInv ? 'COMPLETE_POST' : didInv ? 'INVENTORY_POST' : 'FINANCE_POST',
+        postingMode: sr.postingMode || 'NORMAL',
+        previousPostingStatus: prevOverall,
+        newPostingStatus: 'POSTED',
+        previousFinancialStatus: prevFin,
+        newFinancialStatus: 'POSTED',
+        previousInventoryStatus: prevInv,
+        newInventoryStatus: 'POSTED',
+        actor,
+        migrationRef: sr.migrationRef,
+        reason: 'Completed sales return posting',
+      });
+
+      return updated;
+    });
+  }
+
+  async reverseSalesReturnPosting(
+    id: string,
+    actor: AuthUser,
+    dto: { scope?: 'FINANCIAL' | 'INVENTORY' | 'BOTH'; reason: string; companyId?: string },
+  ) {
+    this.assertAdminActor(actor, 'reverse posted sales returns');
+    const reason = (dto?.reason || '').trim();
+    if (!reason) {
+      throw new BadRequestException('A reversal reason is required for audit compliance.');
+    }
+
+    const scope = dto?.scope || 'BOTH';
+
+    return this.transactionService.runInTransaction(async (tx) => {
+      await this.lockSalesReturnInTx(tx, id);
+
+      const sr = await tx.salesReturn.findUnique({
+        where: { id },
+        include: { items: true, dealer: true },
+      });
+      if (!sr) throw new NotFoundException('Sales return not found');
+      await this.assertCompanyAccess(sr.companyId, actor, dto?.companyId);
+
+      const prevFin = sr.financialPostingStatus;
+      const prevInv = sr.inventoryPostingStatus;
+      const prevOverall = sr.postingStatus;
+
+      if (scope === 'FINANCIAL' && prevFin !== 'POSTED') {
+        throw new ConflictException(
+          `Cannot reverse financial posting for Sales Return ${sr.voucherNumber}: current financial status is '${prevFin}'.`,
+        );
+      }
+      if (scope === 'INVENTORY' && prevInv !== 'POSTED') {
+        throw new ConflictException(
+          `Cannot reverse inventory posting for Sales Return ${sr.voucherNumber}: current inventory status is '${prevInv}'.`,
+        );
+      }
+      if (scope === 'BOTH' && prevFin !== 'POSTED' && prevInv !== 'POSTED') {
+        throw new ConflictException(
+          `Cannot reverse Sales Return ${sr.voucherNumber}: neither financial (${prevFin}) nor inventory (${prevInv}) is currently POSTED.`,
+        );
+      }
+
+      const now = new Date();
+      let newFin = prevFin;
+      let newInv = prevInv;
+      const updates: any = {};
+
+      if ((scope === 'FINANCIAL' || scope === 'BOTH') && prevFin === 'POSTED') {
+        await this.dealerLedger.reverseEntriesForSource(tx, {
+          companyId: sr.companyId,
+          dealerId: sr.dealerId,
+          salesReturnId: sr.id,
+          reversalDate: now,
+          reversedById: actor.id,
+          reason,
+          postingMode: sr.postingMode || 'NORMAL',
+          migrationRef: sr.migrationRef ?? undefined,
+        });
+
+        await this.financeService.reverseJournalEntry(tx, {
+          organizationId: sr.organizationId,
+          companyId: sr.companyId,
+          sourceType: 'SALES_RETURN',
+          sourceId: sr.id,
+          reversalDate: now,
+          reversedById: actor.id,
+          reason,
+          postingMode: sr.postingMode || 'NORMAL',
+          migrationRef: sr.migrationRef ?? undefined,
+        });
+
+        newFin = 'REVERSED';
+        updates.financialPostingStatus = 'REVERSED';
+        updates.financialReversedAt = now;
+        updates.financialReversedById = actor.id;
+        updates.financialReversalReason = reason;
+      }
+
+      if ((scope === 'INVENTORY' || scope === 'BOTH') && prevInv === 'POSTED') {
+        const activeStockEntries = await tx.stockLedgerEntry.findMany({
+          where: {
+            companyId: sr.companyId,
+            OR: [{ salesReturnId: sr.id }, { referenceId: sr.id }],
+            transactionType: 'SALES_RETURN',
+            isReversed: false,
+          },
+        });
+
+        if (activeStockEntries.length === 0) {
+          throw new ConflictException(
+            `No active SALES_RETURN stock movements found to reverse for ${sr.voucherNumber}.`,
+          );
+        }
+
+        for (const se of activeStockEntries) {
+          if (se.finishedProductId) {
+            const reversalMove = await this.inventoryService.applyMovement(tx, {
+              organizationId: sr.organizationId,
+              companyId: sr.companyId,
+              warehouseId: se.warehouseId,
+              itemType: 'FINISHED_PRODUCT',
+              finishedProductId: se.finishedProductId,
+              quantityChange: -Number(se.quantityChange),
+              transactionType: 'ADJUSTMENT',
+              referenceId: sr.id,
+              referenceNumber: `REV-${sr.voucherNumber}`,
+              notes: `Inventory reversal of Sales Return ${sr.voucherNumber}: ${reason}`,
+            });
+
+            await tx.stockLedgerEntry.update({
+              where: { id: se.id },
+              data: {
+                isReversed: true,
+                reversedAt: now,
+                reversedById: actor.id,
+                reversedEntryId: (reversalMove as any)?.ledgerEntry?.id ?? null,
+              },
+            });
+          }
+        }
+
+        newInv = 'REVERSED';
+        updates.inventoryPostingStatus = 'REVERSED';
+        updates.inventoryReversedAt = now;
+        updates.inventoryReversedById = actor.id;
+        updates.inventoryReversalReason = reason;
+      }
+
+      const newOverall = this.computeOverallPostingStatus(newFin, newInv, false);
+      updates.postingStatus = newOverall;
+
+      const updated = await tx.salesReturn.update({
+        where: { id },
+        data: updates,
+        include: { items: true, dealer: true, warehouse: true },
+      });
+
+      const actionsTaken: string[] = [];
+      if (newFin === 'REVERSED' && prevFin === 'POSTED') actionsTaken.push('FINANCE_REVERSE');
+      if (newInv === 'REVERSED' && prevInv === 'POSTED') actionsTaken.push('INVENTORY_REVERSE');
+
+      await this.recordPostingAudit(tx, {
+        organizationId: sr.organizationId,
+        companyId: sr.companyId,
+        documentType: 'SALES_RETURN',
+        documentId: sr.id,
+        documentNumber: sr.voucherNumber,
+        action: actionsTaken.join('+') || 'REVERSAL',
+        postingMode: sr.postingMode || 'NORMAL',
+        previousPostingStatus: prevOverall,
+        newPostingStatus: newOverall,
+        previousFinancialStatus: prevFin,
+        newFinancialStatus: newFin,
+        previousInventoryStatus: prevInv,
+        newInventoryStatus: newInv,
+        actor,
+        migrationRef: sr.migrationRef,
+        reason,
+      });
+
+      return updated;
+    });
+  }
+
+  async deleteSalesReturn(id: string, actor: AuthUser, companyId?: string) {
+    return this.transactionService.runInTransaction(async (tx) => {
+      await this.lockSalesReturnInTx(tx, id);
+      const sr = await tx.salesReturn.findUnique({ where: { id } });
+      if (!sr) throw new NotFoundException('Sales return not found');
+      await this.assertCompanyAccess(sr.companyId, actor, companyId);
+
+      if (
+        sr.financialPostingStatus === 'POSTED' ||
+        sr.inventoryPostingStatus === 'POSTED' ||
+        sr.postingStatus === 'POSTED' ||
+        sr.postingStatus === 'PARTIALLY_POSTED' ||
+        sr.financialPostingStatus === 'REVERSED' ||
+        sr.inventoryPostingStatus === 'REVERSED'
+      ) {
+        throw new ForbiddenException(
+          `Cannot delete Sales Return ${sr.voucherNumber}: posting/reversal history exists. Use controlled reversal instead.`,
+        );
+      }
+
+      const [ledgerCount, journalCount, stockCount] = await Promise.all([
+        tx.dealerLedgerEntry.count({ where: { salesReturnId: sr.id } }),
+        tx.journalEntry.count({ where: { companyId: sr.companyId, sourceId: sr.id } }),
+        tx.stockLedgerEntry.count({ where: { OR: [{ salesReturnId: sr.id }, { referenceId: sr.id }] } }),
+      ]);
+      if (ledgerCount > 0 || journalCount > 0 || stockCount > 0) {
+        throw new ForbiddenException(
+          `Cannot delete Sales Return ${sr.voucherNumber}: underlying ledger/journal/stock records exist.`,
+        );
+      }
+
+      await tx.salesReturn.delete({ where: { id } });
+      return { success: true, message: `Draft Sales Return ${sr.voucherNumber} deleted successfully.` };
     });
   }
 
   async findAllReturns(
     companyId: string,
-    filters?: { dealerId?: string; limit?: number; offset?: number },
+    filters?: {
+      dealerId?: string;
+      status?: string;
+      financialStatus?: string;
+      inventoryStatus?: string;
+      limit?: number;
+      offset?: number;
+    },
+    actor?: AuthUser,
   ) {
-    const where: any = { companyId };
+    const isSuper = Boolean(actor && (actor.isSuperAdmin || actor.roles?.includes('ROLE_SUPER_ADMIN')));
+    const where: any = {};
+    if (companyId && companyId !== 'ALL' && companyId !== 'all') {
+      const allowed = await this.resolveAllowedCompanyIds(companyId);
+      where.companyId = { in: allowed };
+    } else if (!isSuper) {
+      const allowed = await this.resolveAllowedCompanyIds(actor?.companyId || companyId);
+      where.companyId = { in: allowed };
+    }
     if (filters?.dealerId) where.dealerId = filters.dealerId;
+    if (filters?.status) where.postingStatus = filters.status;
+    if (filters?.financialStatus) where.financialPostingStatus = filters.financialStatus;
+    if (filters?.inventoryStatus) where.inventoryPostingStatus = filters.inventoryStatus;
 
     const [total, data] = await Promise.all([
       this.prisma.salesReturn.count({ where }),
@@ -2915,7 +4530,19 @@ export class SalesService {
         skip: filters?.offset ?? 0,
       }),
     ]);
-    return { total, data };
+    return {
+      total,
+      data: data.map((r) => ({
+        ...r,
+        netAmount: Number(r.netAmount),
+        items: (r.items || []).map((i: any) => ({
+          ...i,
+          quantity: Number(i.quantity),
+          rate: Number(i.rate),
+          netAmount: Number(i.netAmount),
+        })),
+      })),
+    };
   }
 
   // ============================
