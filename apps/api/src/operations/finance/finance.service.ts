@@ -563,8 +563,21 @@ export class FinanceService {
     const effectiveOrgId = organizationId || input.organizationId;
     const effectiveCompanyId = companyId || input.companyId;
 
-    // Duplicate protection: block duplicate active (non-reversed, non-reversal) journal for the same source document
-    if (!input.isReversal && sourceId && !['MANUAL_JOURNAL', 'EXPENSE', 'FINANCIAL_TRANSACTION'].includes(String(sourceType))) {
+    const effectiveIsReversal = Boolean(
+      input.isReversal ||
+        (input.referenceType && String(input.referenceType).toUpperCase().includes('REVERSAL')),
+    );
+
+    // Duplicate protection: block duplicate active (non-reversed, non-reversal) journal for commercial source documents
+    const guardSourceTypes = [
+      'SALES_INVOICE',
+      'SALES_RETURN',
+      'PURCHASE_INVOICE',
+      'DEALER_PAYMENT',
+      'PAYMENT_RECEIPT',
+      'VENDOR_PAYMENT',
+    ];
+    if (!effectiveIsReversal && sourceId && guardSourceTypes.includes(String(sourceType))) {
       const existingActive = await tx.journalEntry.findFirst({
         where: {
           companyId: effectiveCompanyId,
@@ -608,7 +621,7 @@ export class FinanceService {
         companyId: effectiveCompanyId,
         documentType: docPrefix as any,
       });
-    } else if (!input.isReversal) {
+    } else if (!effectiveIsReversal) {
       // If a document was previously reversed and is now re-posted, ensure entryNumber stays unique per [companyId, entryNumber]
       const dupNumber = await tx.journalEntry.findFirst({
         where: { companyId: effectiveCompanyId, entryNumber },
@@ -636,7 +649,7 @@ export class FinanceService {
         createdById: input.createdById ?? null,
         postingMode: input.postingMode ?? 'NORMAL',
         migrationRef: input.migrationRef ?? null,
-        isReversal: Boolean(input.isReversal),
+        isReversal: effectiveIsReversal,
         isReversed: false,
         reversedEntryId: input.reversedEntryId ?? null,
         lines: {

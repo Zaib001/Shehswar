@@ -384,7 +384,13 @@ async function inspectDuplicates(client, companyId) {
     client.$queryRaw`
       SELECT "sourceType" AS source_type, "sourceId" AS source_id, COUNT(*)::int AS cnt
       FROM "journal_entries"
-      WHERE "companyId" = ${companyId}::uuid AND "sourceId" IS NOT NULL AND "isReversed" = false AND "isReversal" = false AND "status" = 'POSTED'
+      WHERE "companyId" = ${companyId}::uuid
+        AND "sourceId" IS NOT NULL
+        AND "sourceType" IN ('SALES_INVOICE', 'SALES_RETURN', 'PURCHASE_INVOICE', 'VENDOR_PAYMENT', 'DEALER_PAYMENT', 'PAYMENT_RECEIPT')
+        AND "isReversed" = false
+        AND "isReversal" = false
+        AND "status" = 'POSTED'
+        AND COALESCE("referenceNumber", '') NOT LIKE 'REV-%'
       GROUP BY "sourceType", "sourceId" HAVING COUNT(*) > 1
     `,
   ]);

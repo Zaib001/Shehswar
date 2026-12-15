@@ -841,30 +841,30 @@ export class SalesService {
       salesOfficer: soObj,
       region: region
         ? {
-            id: region.id,
-            code: region.code,
-            name: region.name,
-            businessManager: bmObj.name,
-            manager: bmObj,
-          }
+          id: region.id,
+          code: region.code,
+          name: region.name,
+          businessManager: bmObj.name,
+          manager: bmObj,
+        }
         : null,
       zone: zone
         ? {
-            id: zone.id,
-            code: zone.code,
-            name: zone.name,
-            areaManager: amObj.name,
-            manager: amObj,
-          }
+          id: zone.id,
+          code: zone.code,
+          name: zone.name,
+          areaManager: amObj.name,
+          manager: amObj,
+        }
         : null,
       territory: territory
         ? {
-            id: territory.id,
-            code: territory.code,
-            name: territory.name,
-            salesOfficer: soObj.name,
-            officer: soObj,
-          }
+          id: territory.id,
+          code: territory.code,
+          name: territory.name,
+          salesOfficer: soObj.name,
+          officer: soObj,
+        }
         : null,
     };
   }
@@ -2565,9 +2565,9 @@ export class SalesService {
   private assertAdminActor(actor: AuthUser, actionLabel: string) {
     const isAdmin = Boolean(
       actor &&
-        (actor.isSuperAdmin ||
-          actor.roles?.includes('ROLE_SUPER_ADMIN') ||
-          actor.roles?.includes('ROLE_COMPANY_ADMIN')),
+      (actor.isSuperAdmin ||
+        actor.roles?.includes('ROLE_SUPER_ADMIN') ||
+        actor.roles?.includes('ROLE_COMPANY_ADMIN')),
     );
     if (!isAdmin) {
       throw new ForbiddenException(
@@ -2858,39 +2858,39 @@ export class SalesService {
           },
           ...(taxDec.greaterThan(0)
             ? [
-                {
-                  accountCode: '4000',
-                  debit: 0,
-                  credit: Number(revDec.toFixed(2)),
-                  salesOfficerId: invoice.salesOfficerId ?? undefined,
-                  territoryId: invoice.territoryId ?? undefined,
-                  zoneId: invoice.zoneId ?? undefined,
-                  regionId: invoice.regionId ?? undefined,
-                  description: 'Sales Revenue',
-                },
-                {
-                  accountCode: '2100',
-                  debit: 0,
-                  credit: Number(taxDec.toFixed(2)),
-                  salesOfficerId: invoice.salesOfficerId ?? undefined,
-                  territoryId: invoice.territoryId ?? undefined,
-                  zoneId: invoice.zoneId ?? undefined,
-                  regionId: invoice.regionId ?? undefined,
-                  description: 'Sales Tax Payable',
-                },
-              ]
+              {
+                accountCode: '4000',
+                debit: 0,
+                credit: Number(revDec.toFixed(2)),
+                salesOfficerId: invoice.salesOfficerId ?? undefined,
+                territoryId: invoice.territoryId ?? undefined,
+                zoneId: invoice.zoneId ?? undefined,
+                regionId: invoice.regionId ?? undefined,
+                description: 'Sales Revenue',
+              },
+              {
+                accountCode: '2100',
+                debit: 0,
+                credit: Number(taxDec.toFixed(2)),
+                salesOfficerId: invoice.salesOfficerId ?? undefined,
+                territoryId: invoice.territoryId ?? undefined,
+                zoneId: invoice.zoneId ?? undefined,
+                regionId: invoice.regionId ?? undefined,
+                description: 'Sales Tax Payable',
+              },
+            ]
             : [
-                {
-                  accountCode: '4000',
-                  debit: 0,
-                  credit: Number(netDec.toFixed(2)),
-                  salesOfficerId: invoice.salesOfficerId ?? undefined,
-                  territoryId: invoice.territoryId ?? undefined,
-                  zoneId: invoice.zoneId ?? undefined,
-                  regionId: invoice.regionId ?? undefined,
-                  description: 'Sales Revenue',
-                },
-              ]),
+              {
+                accountCode: '4000',
+                debit: 0,
+                credit: Number(netDec.toFixed(2)),
+                salesOfficerId: invoice.salesOfficerId ?? undefined,
+                territoryId: invoice.territoryId ?? undefined,
+                zoneId: invoice.zoneId ?? undefined,
+                regionId: invoice.regionId ?? undefined,
+                description: 'Sales Revenue',
+              },
+            ]),
         ],
       });
     } else if (isHistorical) {
@@ -3546,61 +3546,61 @@ export class SalesService {
     const doc =
       documentType === 'SALES_INVOICE'
         ? await this.prisma.salesInvoice.findUnique({
-            where: { id: documentId },
-            select: {
-              id: true,
-              organizationId: true,
-              companyId: true,
-              invoiceNumber: true,
-              invoiceDate: true,
-              netAmount: true,
-              postingStatus: true,
-              financialPostingStatus: true,
-              inventoryPostingStatus: true,
-              financialPostedAt: true,
-              financialPostedById: true,
-              inventoryPostedAt: true,
-              inventoryPostedById: true,
-              financialReversedAt: true,
-              financialReversedById: true,
-              financialReversalReason: true,
-              inventoryReversedAt: true,
-              inventoryReversedById: true,
-              inventoryReversalReason: true,
-              postingMode: true,
-              migrationRef: true,
-              postingInconsistent: true,
-              postingAuditNotes: true,
-            },
-          })
+          where: { id: documentId },
+          select: {
+            id: true,
+            organizationId: true,
+            companyId: true,
+            invoiceNumber: true,
+            invoiceDate: true,
+            netAmount: true,
+            postingStatus: true,
+            financialPostingStatus: true,
+            inventoryPostingStatus: true,
+            financialPostedAt: true,
+            financialPostedById: true,
+            inventoryPostedAt: true,
+            inventoryPostedById: true,
+            financialReversedAt: true,
+            financialReversedById: true,
+            financialReversalReason: true,
+            inventoryReversedAt: true,
+            inventoryReversedById: true,
+            inventoryReversalReason: true,
+            postingMode: true,
+            migrationRef: true,
+            postingInconsistent: true,
+            postingAuditNotes: true,
+          },
+        })
         : await this.prisma.salesReturn.findUnique({
-            where: { id: documentId },
-            select: {
-              id: true,
-              organizationId: true,
-              companyId: true,
-              voucherNumber: true,
-              returnDate: true,
-              netAmount: true,
-              postingStatus: true,
-              financialPostingStatus: true,
-              inventoryPostingStatus: true,
-              financialPostedAt: true,
-              financialPostedById: true,
-              inventoryPostedAt: true,
-              inventoryPostedById: true,
-              financialReversedAt: true,
-              financialReversedById: true,
-              financialReversalReason: true,
-              inventoryReversedAt: true,
-              inventoryReversedById: true,
-              inventoryReversalReason: true,
-              postingMode: true,
-              migrationRef: true,
-              postingInconsistent: true,
-              postingAuditNotes: true,
-            },
-          });
+          where: { id: documentId },
+          select: {
+            id: true,
+            organizationId: true,
+            companyId: true,
+            voucherNumber: true,
+            returnDate: true,
+            netAmount: true,
+            postingStatus: true,
+            financialPostingStatus: true,
+            inventoryPostingStatus: true,
+            financialPostedAt: true,
+            financialPostedById: true,
+            inventoryPostedAt: true,
+            inventoryPostedById: true,
+            financialReversedAt: true,
+            financialReversedById: true,
+            financialReversalReason: true,
+            inventoryReversedAt: true,
+            inventoryReversedById: true,
+            inventoryReversalReason: true,
+            postingMode: true,
+            migrationRef: true,
+            postingInconsistent: true,
+            postingAuditNotes: true,
+          },
+        });
 
     if (!doc) {
       throw new NotFoundException(`${documentType === 'SALES_INVOICE' ? 'Sales invoice' : 'Sales return'} not found`);
@@ -4595,6 +4595,7 @@ export class SalesService {
         description: `${dto.paymentType} Payment - ${dto.bankName ?? 'Cash'}`,
         debit: 0,
         credit: Number(dto.amount),
+        entryDate: receipt.paymentDate,
         dealerPaymentId: receipt.id,
       });
 
@@ -5201,10 +5202,10 @@ export class SalesService {
       territoryName,
       dealer: inv.dealer
         ? {
-            ...inv.dealer,
-            displayName: inv.dealer.businessName || inv.dealer.name,
-            territoryName: inv.dealer.territory?.name || territoryName,
-          }
+          ...inv.dealer,
+          displayName: inv.dealer.businessName || inv.dealer.name,
+          territoryName: inv.dealer.territory?.name || territoryName,
+        }
         : null,
       grossAmount: Number(inv.grossAmount),
       discountAmount: Number(inv.discountAmount),

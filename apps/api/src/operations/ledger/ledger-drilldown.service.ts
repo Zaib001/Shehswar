@@ -10,6 +10,7 @@
 import {
   Injectable,
   NotFoundException,
+  ForbiddenException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -1342,12 +1343,25 @@ export class LedgerDrilldownService {
     }
 
     // 3. SALES INVOICE
-    if (type === 'SALES_INVOICE') {
+    if (type === 'SALES_INVOICE' || type === 'SALE_INVOICE') {
       const invoice = await this.prisma.salesInvoice.findUnique({
         where: { id: sourceId },
         include: { items: true },
       });
       if (!invoice) throw new NotFoundException('Sales Invoice not found');
+
+      if (
+        invoice.financialPostingStatus === 'POSTED' ||
+        invoice.inventoryPostingStatus === 'POSTED' ||
+        invoice.postingStatus === 'POSTED' ||
+        invoice.postingStatus === 'PARTIALLY_POSTED' ||
+        invoice.financialPostingStatus === 'REVERSED' ||
+        invoice.inventoryPostingStatus === 'REVERSED'
+      ) {
+        throw new ForbiddenException(
+          `Cannot modify posted or reversed Sales Invoice ${invoice.invoiceNumber} via drilldown. Use controlled reversal instead to preserve accounting & inventory integrity.`,
+        );
+      }
 
       let grossAmount = 0;
       let netAmount = 0;

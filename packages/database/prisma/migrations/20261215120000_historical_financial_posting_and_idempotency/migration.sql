@@ -383,14 +383,24 @@ BEGIN
 
   SELECT COUNT(*) INTO v_dup_je FROM (
     SELECT "companyId", "sourceType", "sourceId" FROM "journal_entries"
-    WHERE "sourceId" IS NOT NULL AND "isReversed" = false AND "isReversal" = false AND "status" = 'POSTED'
+    WHERE "sourceId" IS NOT NULL
+      AND "sourceType" IN ('SALES_INVOICE', 'SALES_RETURN', 'PURCHASE_INVOICE', 'VENDOR_PAYMENT', 'DEALER_PAYMENT', 'PAYMENT_RECEIPT')
+      AND "isReversed" = false
+      AND "isReversal" = false
+      AND "status" = 'POSTED'
+      AND COALESCE("referenceNumber", '') NOT LIKE 'REV-%'
     GROUP BY "companyId", "sourceType", "sourceId" HAVING COUNT(*) > 1
   ) sub;
 
   IF v_dup_je = 0 THEN
     CREATE UNIQUE INDEX IF NOT EXISTS "uq_journal_entry_active_source"
       ON "journal_entries" ("companyId", "sourceType", "sourceId")
-      WHERE "sourceId" IS NOT NULL AND "isReversed" = false AND "isReversal" = false AND "status" = 'POSTED';
+      WHERE "sourceId" IS NOT NULL
+        AND "sourceType" IN ('SALES_INVOICE', 'SALES_RETURN', 'PURCHASE_INVOICE', 'VENDOR_PAYMENT', 'DEALER_PAYMENT', 'PAYMENT_RECEIPT')
+        AND "isReversed" = false
+        AND "isReversal" = false
+        AND "status" = 'POSTED'
+        AND COALESCE("referenceNumber", '') NOT LIKE 'REV-%';
   ELSE
     RAISE WARNING 'Skipped unique index uq_journal_entry_active_source: % duplicate group(s) already exist in journal_entries.', v_dup_je;
   END IF;

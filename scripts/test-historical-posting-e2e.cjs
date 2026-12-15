@@ -43,6 +43,7 @@ const { FinanceService } = require('../apps/api/dist/operations/finance/finance.
 const { DealerLedgerService } = require('../apps/api/dist/operations/ledger/dealer-ledger.service');
 const { InventoryService } = require('../apps/api/dist/operations/inventory/inventory.service');
 const { SalesService } = require('../apps/api/dist/operations/sales/sales.service');
+const { LedgerDrilldownService } = require('../apps/api/dist/operations/ledger/ledger-drilldown.service');
 const { TransactionService } = require('../apps/api/dist/common/services/transaction.service');
 
 const PSQL_EXE = 'C:\\Program Files\\PostgreSQL\\18\\bin\\psql.exe';
@@ -511,7 +512,75 @@ async function runTestSuite() {
     const recalcResult = await ledgerService.recalculateLedger(dealer1Id, agvId, { dryRun: true });
     assert.strictEqual(recalcResult.reconciliation.discrepancyDetected, false, 'Recalculated dealer1 ledger must match stored balance exactly');
 
-    console.log('\n✅ ALL 24 E2E SCENARIOS PASSED AGAINST LIVE POSTGRESQL!');
+    // Backward-Compatibility Regression Checks:
+    // A. Multiple EXPENSE journals sharing one vehicle sourceId must not collide on uq_journal_entry_active_source
+    const sharedVehicleId = crypto.randomUUID();
+    await prisma.$transaction(async (tx) => {
+      await finService.postJournalEntry(tx, {
+        organizationId: orgId,
+        companyId: agvId,
+        sourceType: 'EXPENSE',
+        sourceId: sharedVehicleId,
+        referenceType: 'VEHICLE_EXPENSE',
+        referenceNumber: 'VEH-EXP-1',
+        lines: [
+          { accountCode: '606000', debit: 1200, credit: 0 },
+          { accountCode: '101000', debit: 0, credit: 1200 },
+        ],
+      });
+      await finService.postJournalEntry(tx, {
+        organizationId: orgId,
+        companyId: agvId,
+        sourceType: 'EXPENSE',
+        sourceId: sharedVehicleId,
+        referenceType: 'VEHICLE_EXPENSE',
+        referenceNumber: 'VEH-EXP-2',
+        lines: [
+          { accountCode: '606000', debit: 800, credit: 0 },
+          { accountCode: '101000', debit: 0, credit: 800 },
+        ],
+      });
+    });
+
+    // B. Provisional Receipt reversal sharing DEALER_PAYMENT sourceId with PR_ALLOCATION_REVERSAL must succeed cleanly
+    const sharedPrAllocId = crypto.randomUUID();
+    await prisma.$transaction(async (tx) => {
+      await finService.postJournalEntry(tx, {
+        organizationId: orgId,
+        companyId: agvId,
+        sourceType: 'DEALER_PAYMENT',
+        sourceId: sharedPrAllocId,
+        referenceType: 'PR_DEALER_ALLOCATION',
+        referenceNumber: 'PR-101',
+        lines: [
+          { accountCode: '103500', debit: 3000, credit: 0 },
+          { accountCode: '103000', debit: 0, credit: 3000, dealerId: dealer2Id },
+        ],
+      });
+      await finService.postJournalEntry(tx, {
+        organizationId: orgId,
+        companyId: agvId,
+        sourceType: 'DEALER_PAYMENT',
+        sourceId: sharedPrAllocId,
+        referenceType: 'PR_ALLOCATION_REVERSAL',
+        referenceNumber: 'REV-PR-101',
+        isReversal: true,
+        lines: [
+          { accountCode: '103000', debit: 3000, credit: 0, dealerId: dealer2Id },
+          { accountCode: '103500', debit: 0, credit: 3000 },
+        ],
+      });
+    });
+
+    // C. LedgerDrilldownService must block modifying posted/partially-posted invoices
+    const drilldownSvc = new LedgerDrilldownService(prisma);
+    await assert.rejects(
+      () => drilldownSvc.updateSourceDocument('SALES_INVOICE', normalInv.id, { notes: 'Tamper' }, adminActor),
+      ForbiddenException,
+      'Drilldown updateSourceDocument must reject posted SalesInvoice modification',
+    );
+
+    console.log('\n✅ ALL 24 E2E SCENARIOS + BACKWARD-COMPATIBILITY REGRESSION CHECKS PASSED AGAINST LIVE POSTGRESQL!');
   } finally {
     await prisma.$disconnect();
     if (fs.existsSync(tmpReport)) fs.unlinkSync(tmpReport);
