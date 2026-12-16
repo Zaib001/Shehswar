@@ -193,7 +193,6 @@ export const DealerPaymentsView: React.FC = () => {
       render: (p) => (
         <div>
           <div style={{ fontWeight: 600 }}>{p.dealer?.name || 'Dealer'}</div>
-          {p.dealer?.code && <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{p.dealer.code}</div>}
         </div>
       ),
     },
@@ -390,8 +389,9 @@ export const DealerPaymentsView: React.FC = () => {
               options={[
                 { label: 'Select Dealer...', value: '' },
                 ...dealers.map((d) => ({
-                  label: `${d.code} - ${d.name} (Balance: PKR ${Number(d.currentBalance || 0).toLocaleString()})`,
+                  label: `${d.name} (Balance: PKR ${Number(d.currentBalance || 0).toLocaleString()})`,
                   value: d.id,
+                  searchTerms: `${d.code || ''} ${d.name}`,
                 })),
               ]}
             />

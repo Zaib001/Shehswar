@@ -1,4 +1,5 @@
 import { resolveCompanyBranding } from './company-branding';
+import { stripEntityCode } from './display-cleanup';
 
 export interface BomExportData {
   formulaCode: string;
@@ -545,7 +546,6 @@ export const exportBomToPdf = (
         <div class="meta-item">
           <span class="meta-label">Target Finished Commercial Product</span>
           <span class="meta-value">${bom.finishedProduct?.productName || '—'}</span>
-          <span style="font-size: 6.8pt; color: #64748b; font-family: monospace;">${bom.finishedProduct?.productCode || ''}</span>
         </div>
         <div class="meta-item">
           <span class="meta-label">Batch Yield & Pack Size</span>
@@ -563,8 +563,7 @@ export const exportBomToPdf = (
       <table class="data-table">
         <thead>
           <tr>
-            <th style="width: 12%;">Code</th>
-            <th style="width: 26%;">Chemical Material Description</th>
+            <th style="width: 38%;">Chemical Material Description</th>
             <th class="text-right" style="width: 16%;">Raw Material Total Cost</th>
             <th class="text-right" style="width: 15%;">Production Volume</th>
             <th class="text-right" style="width: 15%;">Allocated Cost / L</th>
@@ -574,7 +573,6 @@ export const exportBomToPdf = (
         <tbody>
           ${rawRows.map(r => `
             <tr>
-              <td class="mono" style="font-weight: 600;">${r.code}</td>
               <td style="font-weight: 600;">${r.name}</td>
               <td class="text-right mono" style="font-weight: 700; color: #15803d;">PKR ${r.totalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
               <td class="text-right mono">${r.totalVolume.toLocaleString()} L (${r.productionQuantity} Pk × ${r.packSize}L)</td>
@@ -583,7 +581,7 @@ export const exportBomToPdf = (
             </tr>
           `).join('')}
           <tr class="table-subtotal">
-            <td colspan="2">Bulk Chemicals Subtotal</td>
+            <td>Bulk Chemicals Subtotal</td>
             <td class="text-right mono" style="color: #15803d; font-weight: 800;">PKR ${rawTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
             <td class="text-right mono">${totalVolumeLiters.toLocaleString()} L</td>
             <td class="text-right" style="font-weight: 600;">RM Cost / Pack:</td>
@@ -597,8 +595,7 @@ export const exportBomToPdf = (
       <table class="data-table">
         <thead>
           <tr>
-            <th style="width: 14%;">Code</th>
-            <th style="width: 38%;">Packaging Component Description</th>
+            <th style="width: 52%;">Packaging Component Description</th>
             <th class="text-right" style="width: 11%;">Units Req</th>
             <th class="text-right" style="width: 8%;">Waste %</th>
             <th class="text-right" style="width: 14%;">Unit Cost (PKR)</th>
@@ -608,7 +605,6 @@ export const exportBomToPdf = (
         <tbody>
           ${packRows.map(r => `
             <tr>
-              <td class="mono" style="font-weight: 600;">${r.code}</td>
               <td>${r.name}</td>
               <td class="text-right mono">${r.qty.toLocaleString()} ${r.uom}</td>
               <td class="text-right mono">${r.waste}%</td>
@@ -617,7 +613,7 @@ export const exportBomToPdf = (
             </tr>
           `).join('')}
           <tr class="table-subtotal">
-            <td colspan="2">Packaging Materials Subtotal</td>
+            <td>Packaging Materials Subtotal</td>
             <td class="text-right mono">${packRows.reduce((a, b) => a + b.qty, 0).toLocaleString()} pcs</td>
             <td></td>
             <td class="text-right">Total:</td>
@@ -1969,10 +1965,6 @@ export const exportSalesInvoiceToPdf = (
             <span class="meta-val" style="font-weight: 700;">${dealerShopName}</span>
           </div>
           <div class="meta-row">
-            <span class="meta-label">Dealer Code:</span>
-            <span class="meta-val mono">${invoice.dealer?.code || 'DLR-GEN'}</span>
-          </div>
-          <div class="meta-row">
             <span class="meta-label">Address:</span>
             <span class="meta-val">${dealerAddress}</span>
           </div>
@@ -2426,12 +2418,12 @@ export const exportPendingOrdersReportToPdf = (data: {
                   </td>
                   <td style="vertical-align: top;">
                     <div style="font-weight: 700; font-size: 8pt; color: #0f172a;">
-                      ${d?.name || '—'} ${d?.code ? `<span style="font-weight: 500; color: #64748b; font-size: 7pt;">(${d.code})</span>` : ''}
+                      ${d?.name || '—'}
                     </div>
                     ${shopName && shopName !== d?.name ? `<div style="font-size: 7.5pt; color: #0284c7; font-weight: 600;">Shop: ${shopName}</div>` : ''}
                     ${d?.address ? `<div style="font-size: 7pt; color: #475569; margin-top: 1px;">📍 ${d.address}</div>` : ''}
                     <div style="font-size: 6.5pt; color: #1e3a8a; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 3px; padding: 2px 5px; margin-top: 4px; display: inline-block; line-height: 1.3;">
-                      <strong>Hierarchy:</strong> ${prov} • ${reg?.name || 'Region'} • ${zone?.name || 'Zone'} • <strong>${terr?.name || 'Territory'}${terr?.code ? ` (${terr.code})` : ''}</strong>
+                      <strong>Hierarchy:</strong> ${prov} • ${reg?.name || 'Region'} • ${zone?.name || 'Zone'} • <strong>${terr?.name || 'Territory'}</strong>
                     </div>
                   </td>
                   <td style="vertical-align: top; padding: 4px;">
@@ -3028,10 +3020,6 @@ export const generatePurchaseInvoiceHtml = (invoice: PurchaseInvoiceExportData):
             <span class="meta-label">Vendor Name:</span>
             <span class="meta-val" style="font-weight: 700;">${invoice.vendor?.name || 'Authorized Supplier'}</span>
           </div>
-          <div class="meta-row">
-            <span class="meta-label">Vendor Code:</span>
-            <span class="meta-val mono">${invoice.vendor?.code || '—'}</span>
-          </div>
           ${invoice.vendor?.ntn || invoice.vendor?.strn ? `
           <div class="meta-row">
             <span class="meta-label">NTN / STRN:</span>
@@ -3061,10 +3049,6 @@ export const generatePurchaseInvoiceHtml = (invoice: PurchaseInvoiceExportData):
           <div class="meta-row">
             <span class="meta-label">Receiving Warehouse:</span>
             <span class="meta-val">${invoice.warehouse?.name || 'Main Factory Warehouse'}</span>
-          </div>
-          <div class="meta-row">
-            <span class="meta-label">Warehouse Code:</span>
-            <span class="meta-val mono">${invoice.warehouse?.code || 'WH-MAIN'}</span>
           </div>
           <div class="meta-row">
             <span class="meta-label">Transaction Type:</span>
@@ -3228,6 +3212,17 @@ export interface DealerLedgerExportData {
   };
   startDate?: string;
   endDate?: string;
+  summary?: {
+    openingBalance?: number;
+    totalSales?: number;
+    totalCollection?: number;
+    salesReturns?: number;
+    financialAdjustments?: number;
+    closingOutstandingBalance?: number;
+    creditLimit?: number;
+    availableCredit?: number;
+    collectionPercent?: number;
+  };
   entries: Array<{
     id?: string;
     entryDate: string;
@@ -3236,6 +3231,7 @@ export interface DealerLedgerExportData {
     description?: string;
     debit: number;
     credit: number;
+    collection?: number;
     runningBalance: number;
     items?: Array<{
       productName: string;
@@ -3310,11 +3306,16 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
 
   const totalDebits = entries.reduce((sum, e) => sum + Number(e.debit || 0), 0);
   const totalCredits = entries.reduce((sum, e) => sum + Number(e.credit || 0), 0);
+  const totalCollectionNum = data.summary?.totalCollection ?? entries.reduce((sum, e) => sum + Number(e.collection || 0), 0);
+  const openingBalNum = data.summary?.openingBalance ?? entries.filter((e) => (e.entryType || '').toUpperCase() === 'OPENING_BALANCE').reduce((s, e) => s + Number(e.debit || 0) - Number(e.credit || 0), 0);
+  const totalSalesNum = data.summary?.totalSales ?? entries.filter((e) => ['SALE_INVOICE', 'SALES_INVOICE'].includes((e.entryType || '').toUpperCase())).reduce((s, e) => s + Number(e.debit || 0), 0);
+  const salesReturnsNum = data.summary?.salesReturns ?? entries.filter((e) => (e.entryType || '').toUpperCase() === 'SALES_RETURN').reduce((s, e) => s + Number(e.credit || 0), 0);
+  const finAdjNum = data.summary?.financialAdjustments ?? 0;
   const creditLimitNum = Number(dealer.creditLimit || 0);
-  const closingBalance = Number(dealer.currentBalance ?? (totalDebits - totalCredits));
+  const closingBalance = Number(data.summary?.closingOutstandingBalance ?? dealer.currentBalance ?? (totalDebits - totalCredits));
   const usedCreditNum = dealer.usedCredit !== undefined ? Number(dealer.usedCredit) : Math.max(0, closingBalance);
   const pendingCreditNum = dealer.pendingCredit !== undefined ? Number(dealer.pendingCredit) : Math.max(0, creditLimitNum - usedCreditNum);
-  const utilPct = creditLimitNum > 0 ? Math.min(100, Math.round((usedCreditNum / creditLimitNum) * 100)) : 0;
+  const cleanDealerName = stripEntityCode(dealer.name) || dealer.name;
   const closingBalFormatted = Math.abs(closingBalance).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const closingBalSuffix = closingBalance >= 0 ? 'Dr (Receivable)' : 'Cr (Advance/Payable)';
 
@@ -3336,7 +3337,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Dealer_Ledger_${dealer.code}_${dealer.name.replace(/\s+/g, '_')}</title>
+  <title>Dealer_Ledger_${cleanDealerName.replace(/\s+/g, '_')}</title>
   <style>
     @page {
       size: A4 landscape;
@@ -3651,7 +3652,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
   <!-- Screen Toolbar -->
   <div class="screen-toolbar">
     <div style="font-weight: 600;">
-      <span>Official Dealer Ledger Statement — ${dealer.code} (${dealer.name})</span>
+      <span>Official Dealer Ledger Statement — ${dealer.name}</span>
       <span style="font-size: 11px; color: #94a3b8; margin-left: 12px;">(${branding.name} Accounting Ledger)</span>
     </div>
     <div>
@@ -3683,7 +3684,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
           </td>
           <td style="text-align: right; vertical-align: middle;">
             <span class="doc-badge">STATEMENT OF ACCOUNT</span>
-            <div class="doc-ref">DEALER: ${dealer.code}</div>
+            <div class="doc-ref">${dealer.name}</div>
             <div class="doc-date">Generated: ${generatedDate}</div>
           </td>
         </tr>
@@ -3696,10 +3697,6 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
           <div class="account-row">
             <span class="account-label">Dealer / Business Name:</span>
             <span class="account-val" style="font-weight: 700;">${dealer.name}</span>
-          </div>
-          <div class="account-row">
-            <span class="account-label">Account Code:</span>
-            <span class="account-val mono">${dealer.code}</span>
           </div>
           <div class="account-row">
             <span class="account-label">Contact Phone:</span>
@@ -3718,27 +3715,27 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
             <span class="account-val">${periodLabel}</span>
           </div>
           <div class="account-row">
-            <span class="account-label">Approved Credit Limit:</span>
-            <span class="account-val mono">PKR ${creditLimitNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+            <span class="account-label">Opening Balance:</span>
+            <span class="account-val mono">PKR ${openingBalNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
           </div>
-          <div class="account-row" style="color: #b91c1c;">
-            <span class="account-label" style="color: #b91c1c; font-weight: 700;">Used Credit (Exposure):</span>
-            <span class="account-val mono" style="color: #b91c1c; font-weight: 700;">PKR ${usedCreditNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${creditLimitNum > 0 ? ` (${utilPct}% used)` : ''}</span>
+          <div class="account-row">
+            <span class="account-label">Total Sales:</span>
+            <span class="account-val mono">PKR ${totalSalesNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
           </div>
           <div class="account-row" style="color: #047857;">
-            <span class="account-label" style="color: #047857; font-weight: 700;">Pending Credit (Available):</span>
-            <span class="account-val mono" style="color: #047857; font-weight: 700;">PKR ${pendingCreditNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+            <span class="account-label" style="color: #047857; font-weight: 700;">Total Collection:</span>
+            <span class="account-val mono" style="color: #047857; font-weight: 700;">PKR ${totalCollectionNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
           </div>
           <div class="account-row">
-            <span class="account-label">Total Debits (Sales):</span>
-            <span class="account-val mono">PKR ${totalDebits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+            <span class="account-label">Sales Returns / Adjustments:</span>
+            <span class="account-val mono">PKR ${salesReturnsNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / ${finAdjNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
           </div>
           <div class="account-row">
-            <span class="account-label">Total Credits (Receipts):</span>
-            <span class="account-val mono">PKR ${totalCredits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+            <span class="account-label">Credit Limit / Available Credit:</span>
+            <span class="account-val mono">PKR ${creditLimitNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / <strong style="color: #047857;">${pendingCreditNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
           </div>
           <div class="account-row" style="margin-top: 4px; padding-top: 4px; border-top: 1px solid #cbd5e1; font-weight: 800;">
-            <span class="account-label" style="color: #0f172a; font-weight: 800;">CLOSING BALANCE:</span>
+            <span class="account-label" style="color: #0f172a; font-weight: 800;">CLOSING OUTSTANDING BALANCE:</span>
             <span class="account-val mono" style="color: #0f172a; font-size: 8.5pt;">PKR ${closingBalFormatted} ${closingBalSuffix}</span>
           </div>
         </div>
@@ -3748,27 +3745,28 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
       <table class="ledger-table">
         <thead>
           <tr>
-            <th style="width: 7%;" class="text-center">Date</th>
-            <th style="width: 7%;">Voucher</th>
-            <th style="width: 7%;">Type</th>
-            <th style="width: 6%;" class="text-center">Ack</th>
-            <th style="width: 13%;">Product Name</th>
-            <th style="width: 10%;">Description</th>
-            <th style="width: 6%;">Pack Size</th>
-            <th style="width: 4%;" class="text-center">CTN</th>
-            <th style="width: 6%;">Batch</th>
-            <th style="width: 4%;" class="text-center">Qty</th>
-            <th style="width: 6%;" class="text-right">Price</th>
-            <th style="width: 9%;">Scheme</th>
-            <th style="width: 6%;" class="text-right">Debit (PKR)</th>
-            <th style="width: 6%;" class="text-right">Credit (PKR)</th>
-            <th style="width: 6%;" class="text-right">Balance (PKR)</th>
+            <th style="width: 6.5%;" class="text-center">Date</th>
+            <th style="width: 6.5%;">Reference</th>
+            <th style="width: 6.5%;">Type</th>
+            <th style="width: 5.5%;" class="text-center">Ack</th>
+            <th style="width: 12%;">Product Name</th>
+            <th style="width: 9.5%;">Description</th>
+            <th style="width: 5.5%;">Pack Size</th>
+            <th style="width: 3.5%;" class="text-center">CTN</th>
+            <th style="width: 5.5%;">Batch</th>
+            <th style="width: 3.5%;" class="text-center">Qty</th>
+            <th style="width: 5.5%;" class="text-right">Price</th>
+            <th style="width: 8%;">Scheme</th>
+            <th style="width: 5.5%;" class="text-right">Debit</th>
+            <th style="width: 5.5%;" class="text-right">Credit</th>
+            <th style="width: 5.5%;" class="text-right">Collection</th>
+            <th style="width: 5.5%;" class="text-right">Running Bal.</th>
           </tr>
         </thead>
         <tbody>
           ${entries.length === 0 ? `
             <tr>
-              <td colspan="15" class="text-center" style="padding: 20px; color: #64748b;">
+              <td colspan="16" class="text-center" style="padding: 20px; color: #64748b;">
                 No ledger transactions found for the specified period.
               </td>
             </tr>
@@ -3776,6 +3774,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
     const dateStr = new Date(entry.entryDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
     const debitNum = Number(entry.debit || 0);
     const creditNum = Number(entry.credit || 0);
+    const collectionNum = Number(entry.collection || 0);
     const balNum = Number(entry.runningBalance || 0);
     const balType = balNum >= 0 ? 'Dr' : 'Cr';
     const smallVoucher = formatSmallPdfVoucher(entry.voucherNumber);
@@ -3783,7 +3782,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
     const itemsToRender = (Array.isArray(entry.items) && entry.items.length > 0)
       ? entry.items
       : [{
-          productName: entry.productName || (entry.entryType?.includes('PAYMENT') || entry.entryType?.includes('RECEIPT') ? 'Payment Received' : 'Commercial Transaction'),
+          productName: entry.productName || (entry.entryType?.includes('PAYMENT') || entry.entryType?.includes('RECEIPT') || entry.entryType === 'PR_ALLOCATION' ? 'Payment Received' : 'Commercial Transaction'),
           description: entry.descriptionSummary || entry.description || '—',
           packSize: entry.packSize || '—',
           ctn: entry.ctn || '—',
@@ -3795,8 +3794,8 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
           discountRupees: entry.discountRupees || 0,
         }];
 
-    const prodNamesHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-weight: 600;">${it.productName}${it.productCode ? ` <span style='font-size: 6.5pt; color: #64748b;'>(${it.productCode})</span>` : ''}</div>`).join('');
-    const descHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-size: 7.2pt; color: #475569;">${it.description || '—'}</div>`).join('');
+    const prodNamesHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-weight: 600;">${stripEntityCode(it.productName)}</div>`).join('');
+    const descHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-size: 7.2pt; color: #475569;">${stripEntityCode(it.description || '—')}</div>`).join('');
     const packHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-family: monospace;">${it.packSize || '—'}</div>`).join('');
     const ctnHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-family: monospace; font-weight: 700; text-align: center;">${it.ctn !== undefined && it.ctn !== null && it.ctn !== '—' ? Number(it.ctn).toLocaleString() : '—'}</div>`).join('');
     const batchHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-family: monospace; font-size: 7pt; color: #0284c7;">${it.batchNumber || '—'}</div>`).join('');
@@ -3832,6 +3831,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
                 <td style="vertical-align: top;">${schemeHtml}</td>
                 <td class="text-right mono" style="vertical-align: top;">${debitNum > 0 ? debitNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
                 <td class="text-right mono" style="vertical-align: top;">${creditNum > 0 ? creditNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
+                <td class="text-right mono" style="vertical-align: top; color: #047857; font-weight: 700;">${collectionNum > 0 ? collectionNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
                 <td class="text-right mono" style="font-weight: 700; vertical-align: top;">${Math.abs(balNum).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${balType}</td>
               </tr>
             `;
@@ -3842,6 +3842,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
             <td colspan="12" class="text-right" style="text-transform: uppercase;">PERIOD TOTALS:</td>
             <td class="text-right mono">PKR ${totalDebits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
             <td class="text-right mono">PKR ${totalCredits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+            <td class="text-right mono" style="color: #047857; font-weight: 800;">PKR ${totalCollectionNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
             <td class="text-right mono" style="font-weight: 800;">PKR ${closingBalFormatted} ${closingBalSuffix}</td>
           </tr>
         </tfoot>
@@ -4294,7 +4295,7 @@ export const generateVendorLedgerHtml = (data: VendorLedgerExportData): string =
   <!-- Screen Toolbar -->
   <div class="screen-toolbar">
     <div style="font-weight: 600;">
-      <span>Official Vendor Ledger Statement — ${vendor.code} (${vendor.name})</span>
+      <span>Official Vendor Ledger Statement — ${vendor.name}</span>
       <span style="font-size: 11px; color: #94a3b8; margin-left: 12px;">(Shehswar Corporate Accounts Payable Sub-Ledger)</span>
     </div>
     <div>
@@ -4325,7 +4326,7 @@ export const generateVendorLedgerHtml = (data: VendorLedgerExportData): string =
           </td>
           <td style="text-align: right; vertical-align: middle;">
             <span class="doc-badge">VENDOR STATEMENT OF ACCOUNT</span>
-            <div class="doc-ref">VENDOR: ${vendor.code}</div>
+            <div class="doc-ref">${vendor.name}</div>
             <div style="font-size: 7.2pt; color: #64748b; margin-top: 2px;">Generated: ${generatedDate}</div>
           </td>
         </tr>
@@ -6085,13 +6086,12 @@ export const exportDealersListPdf = (report: DealersListPdfData) => {
     <table class="data-table">
       <thead>
         <tr>
-          <th style="width: 10%;">Code</th>
-          <th style="width: 24%;">Dealer Name & Shop</th>
-          <th style="width: 20%;">Market Hierarchy</th>
+          <th style="width: 30%;">Dealer Name & Shop</th>
+          <th style="width: 22%;">Market Hierarchy</th>
           <th style="width: 15%;">Sales Officer</th>
-          <th class="text-right" style="width: 12%;">Credit Limit</th>
-          <th class="text-right" style="width: 12%;">Used Credit</th>
-          <th class="text-right" style="width: 12%;">Pending Credit</th>
+          <th class="text-right" style="width: 11%;">Credit Limit</th>
+          <th class="text-right" style="width: 11%;">Used Credit</th>
+          <th class="text-right" style="width: 11%;">Pending Credit</th>
         </tr>
       </thead>
       <tbody>
@@ -6103,7 +6103,6 @@ export const exportDealersListPdf = (report: DealersListPdfData) => {
     const pendCr = Math.max(0, Number(d.creditLimit || 0) - usedCr);
     return `
             <tr>
-              <td class="mono" style="font-weight: 700; color: #0369a1;">${d.code}</td>
               <td>
                 <div style="font-weight: 700;">${d.name}</div>
                 ${d.businessName ? `<div style="font-size: 6.8pt; color: #64748b;">${d.businessName}</div>` : ''}
@@ -6195,10 +6194,12 @@ export const exportProvisionalReceiptToPdf = (pr: any) => {
   const prNumber = pr.prNumber || 'PR-000000';
   const receiptDate = pr.receiptDate ? new Date(pr.receiptDate).toLocaleDateString('en-GB') : '-';
   const issueDate = pr.issueDate ? new Date(pr.issueDate).toLocaleDateString('en-GB') : receiptDate;
-  const receivedFrom = pr.receivedFrom || '-';
-  const partyCode = pr.partyCode || pr.dealer?.code || '-';
-  const regionName = pr.region?.name || '-';
-  const territoryName = pr.territory?.name || '-';
+  const receivedFrom = stripEntityCode(pr.receivedFrom) || '-';
+  const regionName = stripEntityCode(pr.region?.name) || '-';
+  const territoryName = stripEntityCode(pr.territory?.name) || '-';
+  const salesOfficerName = pr.salesOfficer
+    ? `${pr.salesOfficer.firstName || ''} ${pr.salesOfficer.lastName || ''}`.trim()
+    : pr.salesOfficerName || '-';
   const paymentMethod = pr.paymentMethod || 'ONLINE';
   const refNo = pr.paymentReferenceNumber || '-';
   const bankDetails = `${pr.bankName || ''} ${pr.branchName ? `(${pr.branchName})` : ''}`.trim() || 'N/A';
@@ -6208,7 +6209,7 @@ export const exportProvisionalReceiptToPdf = (pr: any) => {
   const productsHtml = (pr.products || []).map((p: any, idx: number) => `
     <tr>
       <td style="text-align: center;">${p.srNo || idx + 1}</td>
-      <td style="font-weight: 600;">${p.productName}</td>
+      <td style="font-weight: 600;">${stripEntityCode(p.productName)}</td>
       <td>${p.packSize || '-'}</td>
       <td style="text-align: right;">${Number(p.quantity || 0).toLocaleString()}</td>
       <td style="text-align: right;">PKR ${Number(p.policyRate || 0).toLocaleString()}</td>
@@ -6218,11 +6219,11 @@ export const exportProvisionalReceiptToPdf = (pr: any) => {
 
   const allocationsHtml = (pr.allocations || []).map((a: any) => `
     <tr>
-      <td style="font-weight: 600;">${a.dealer?.name || a.dealerName} (${a.dealer?.code || a.partyCode || '-'})</td>
-      <td>${a.dealer?.territory?.name || '-'}</td>
+      <td style="font-weight: 600;">${stripEntityCode(a.dealer?.name || a.dealerName)}</td>
+      <td>${stripEntityCode(a.dealer?.territory?.name) || '-'}</td>
       <td style="text-align: right; font-weight: 700; color: #047857;">PKR ${Number(a.allocatedAmount || 0).toLocaleString()}</td>
       <td>${a.status || 'POSTED'}</td>
-      <td>${a.remarks || '-'}</td>
+      <td>${stripEntityCode(a.remarks) || '-'}</td>
     </tr>
   `).join('');
 
@@ -6336,8 +6337,8 @@ export const exportProvisionalReceiptToPdf = (pr: any) => {
         <div class="info-val">${receivedFrom}</div>
       </div>
       <div class="info-item">
-        <div class="info-label">Party / Dealer Code</div>
-        <div class="info-val">${partyCode}</div>
+        <div class="info-label">Sales Officer</div>
+        <div class="info-val">${salesOfficerName}</div>
       </div>
       <div class="info-item">
         <div class="info-label">Reference / Instrument #</div>
@@ -6405,7 +6406,7 @@ export const exportProvisionalReceiptToPdf = (pr: any) => {
       <table class="data-table">
         <thead>
           <tr>
-            <th>Dealer Name & Code</th>
+            <th>Dealer Name</th>
             <th>Territory</th>
             <th style="text-align: right;">Allocated Credit (PKR)</th>
             <th>Status</th>
@@ -6860,7 +6861,6 @@ export const exportSourceDocumentToPdf = (doc: SourceDocumentExportData) => {
       (it, idx) => `
     <tr>
       <td style="text-align: center;">${idx + 1}</td>
-      <td style="font-family: monospace; font-size: 8pt; font-weight: 600;">${it.productCode || '-'}</td>
       <td>
         <div style="font-weight: 600; color: #0f172a;">${it.itemName}</div>
         ${it.materialType ? `<div style="font-size: 7.5pt; color: #64748b;">${it.materialType}</div>` : ''}
@@ -7003,10 +7003,10 @@ export const exportSourceDocumentToPdf = (doc: SourceDocumentExportData) => {
 
     <div class="meta-grid">
       <div>
-        <div class="meta-row"><span class="meta-label">Party / Entity:</span><span class="meta-value">${doc.party?.name || 'N/A'} (${doc.party?.code || doc.party?.type || '-'})</span></div>
+        <div class="meta-row"><span class="meta-label">Party / Entity:</span><span class="meta-value">${doc.party?.name || 'N/A'}</span></div>
         ${doc.party?.phone ? `<div class="meta-row"><span class="meta-label">Phone:</span><span class="meta-value">${doc.party.phone}</span></div>` : ''}
         ${doc.party?.address ? `<div class="meta-row"><span class="meta-label">Address:</span><span class="meta-value">${doc.party.address}</span></div>` : ''}
-        ${doc.warehouse ? `<div class="meta-row"><span class="meta-label">Warehouse:</span><span class="meta-value">${doc.warehouse.name} (${doc.warehouse.code})</span></div>` : ''}
+        ${doc.warehouse ? `<div class="meta-row"><span class="meta-label">Warehouse:</span><span class="meta-value">${doc.warehouse.name}</span></div>` : ''}
       </div>
       <div>
         <div class="meta-row"><span class="meta-label">Document Date:</span><span class="meta-value">${formattedDate}</span></div>
@@ -7020,7 +7020,6 @@ export const exportSourceDocumentToPdf = (doc: SourceDocumentExportData) => {
       <thead>
         <tr>
           <th style="width: 30px; text-align: center;">#</th>
-          <th style="width: 90px;">Item Code</th>
           <th>Description & Specification</th>
           <th style="width: 70px; text-align: center;">Pack Size</th>
           <th style="width: 80px; text-align: center;">Batch</th>
@@ -7031,7 +7030,7 @@ export const exportSourceDocumentToPdf = (doc: SourceDocumentExportData) => {
         </tr>
       </thead>
       <tbody>
-        ${rowsHtml || '<tr><td colspan="9" style="text-align: center; padding: 20px; color: #94a3b8;">No line items in this document.</td></tr>'}
+        ${rowsHtml || '<tr><td colspan="8" style="text-align: center; padding: 20px; color: #94a3b8;">No line items in this document.</td></tr>'}
       </tbody>
     </table>
 

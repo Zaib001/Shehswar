@@ -1901,13 +1901,13 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
     dealers.forEach((d) => {
       const t = d.territory;
       if (t?.id && t?.name) {
-        map.set(t.id, t.code ? `${t.name} (${t.code})` : t.name);
+        map.set(t.id, t.name);
       }
     });
     orders.forEach((o) => {
       const t = o.dealer?.territory;
       if (t?.id && t?.name) {
-        map.set(t.id, t.code ? `${t.name} (${t.code})` : t.name);
+        map.set(t.id, t.name);
       }
     });
     return Array.from(map.entries()).map(([id, name]) => ({ label: name, value: id }));
@@ -1956,12 +1956,14 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
         <div>
           <div style={{ fontWeight: 700, color: '#0f172a' }}>{o.dealer?.name || 'Dealer'}</div>
           <div style={{ fontSize: '11px', color: '#64748b' }}>
-            {o.dealer?.code && <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{o.dealer.code}</span>}
             {o.dealer?.businessName && o.dealer.businessName !== o.dealer?.name && (
-              <span> • {o.dealer.businessName}</span>
+              <span>{o.dealer.businessName}</span>
             )}
             {o.dealer?.territory?.name && (
-              <span style={{ color: '#1d4ed8' }}> • {o.dealer.territory.code || o.dealer.territory.name}</span>
+              <span style={{ color: '#1d4ed8' }}>
+                {o.dealer?.businessName && o.dealer.businessName !== o.dealer?.name ? ' • ' : ''}
+                {o.dealer.territory.name}
+              </span>
             )}
           </div>
         </div>
@@ -3057,7 +3059,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                 {orderToConvert.orderNumber}
               </span>
               <span style={{ fontWeight: 700, color: '#0f172a', fontSize: '13px' }}>
-                {orderToConvert.dealer?.name} {orderToConvert.dealer?.code ? `(${orderToConvert.dealer.code})` : ''}
+                {orderToConvert.dealer?.name}
               </span>
             </div>
             <div style={{ fontSize: '12px', color: '#64748b' }}>
@@ -3681,7 +3683,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                   options={companyWarehouses.map((w) => ({
                     value: w.id,
                     label: w.name,
-                    subtext: w.code ? `Code: ${w.code}${w.type ? ` • ${w.type}` : ''}` : w.type,
+                    subtext: w.type || undefined,
                     searchTerms: `${w.name} ${w.code || ''} ${w.type || ''}`,
                   }))}
                   nextFocusId="field-so-order-date"
@@ -4818,7 +4820,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                                 </td>
                                 <td style={{ padding: '10px 12px', verticalAlign: 'top' }}>
                                   <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '13px' }}>
-                                    {o.dealer?.name || '—'} {o.dealer?.code && <span style={{ color: '#64748b', fontWeight: 500, fontSize: '11px' }}>({o.dealer.code})</span>}
+                                    {o.dealer?.name || '—'}
                                   </div>
                                   {shop && shop !== o.dealer?.name && (
                                     <div style={{ fontSize: '12px', color: '#0284c7', fontWeight: 600, marginTop: '2px' }}>

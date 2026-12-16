@@ -8,6 +8,7 @@ import { ApiClient } from '../../lib/api-client';
 import { useCompany } from '../../context/company-context';
 import { resolveCompanyBranding } from '../../lib/company-branding';
 import { exportDealerLedgerToPdf } from '../../lib/pdf-export';
+import { stripEntityCode } from '../../lib/display-cleanup';
 import { SourceDocumentDrillDownModal } from './SourceDocumentDrillDownModal';
 
 export interface DealerLedgerModalProps {
@@ -52,6 +53,8 @@ export interface LedgerEntryRecord {
   description?: string;
   debit: number;
   credit: number;
+  collection?: number;
+  collectionClassification?: string;
   runningBalance: number;
   sourceType?: string;
   sourceId?: string;
@@ -142,6 +145,17 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
   const [entries, setEntries] = useState<LedgerEntryRecord[]>([]);
   const [currentBalance, setCurrentBalance] = useState<number>(Number(dealer?.currentBalance || 0));
   const [dealerCreditLimit, setDealerCreditLimit] = useState<number>(Number(dealer?.creditLimit || 0));
+  const [ledgerSummary, setLedgerSummary] = useState<{
+    openingBalance: number;
+    totalSales: number;
+    totalCollection: number;
+    salesReturns: number;
+    financialAdjustments: number;
+    closingOutstandingBalance: number;
+    creditLimit: number;
+    availableCredit: number;
+    collectionPercent: number;
+  } | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
   useEffect(() => {
@@ -178,9 +192,15 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
       const data = res.data?.data || res.data || {};
       const list = Array.isArray(data.entries) ? data.entries : [];
       setEntries(list);
-      setCurrentBalance(Number(data.currentBalance ?? data.dealer?.currentBalance ?? dealer.currentBalance ?? 0));
+      const closing = Number(data.closingOutstandingBalance ?? data.currentBalance ?? data.dealer?.currentBalance ?? dealer.currentBalance ?? 0);
+      setCurrentBalance(closing);
       const lim = Number(data.creditLimit ?? data.dealer?.creditLimit ?? dealer.creditLimit ?? 0);
       if (lim > 0) setDealerCreditLimit(lim);
+      if (data.summary) {
+        setLedgerSummary(data.summary);
+      } else {
+        setLedgerSummary(null);
+      }
     } catch (err: any) {
       showToast({
         title: 'Error',
@@ -259,9 +279,10 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
           (e.productName && e.productName.toLowerCase().includes(q)) ||
           (e.batchNumber && e.batchNumber.toLowerCase().includes(q)) ||
           (e.schemeCode && e.schemeCode.toLowerCase().includes(q)) ||
-          (e.items && e.items.some((it) => it.productName.toLowerCase().includes(q) || (it.schemeCode && it.schemeCode.toLowerCase().includes(q)))) ||
+          (e.items && e.items.some((it) => it.productName.toLowerCase().includes(q) || (it.productCode && it.productCode.toLowerCase().includes(q)) || (it.schemeCode && it.schemeCode.toLowerCase().includes(q)))) ||
           String(e.debit).includes(q) ||
-          String(e.credit).includes(q)
+          String(e.credit).includes(q) ||
+          String(e.collection ?? '').includes(q)
       );
     }
     return list;
@@ -277,6 +298,51 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
     [filteredEntries],
   );
 
+  const totalCollections = useMemo(
+    () => filteredEntries.reduce((sum, e) => sum + Number(e.collection || 0), 0),
+    [filteredEntries],
+  );
+
+  const summaryMetrics = useMemo(() => {
+    const isUnfilteredView = typeFilter === 'ALL' && !searchQuery.trim();
+    if (ledgerSummary && isUnfilteredView) {
+      return ledgerSummary;
+    }
+    const opening = filteredEntries
+      .filter((e) => (e.entryType || '').toUpperCase() === 'OPENING_BALANCE')
+      .reduce((s, e) => s + Number(e.debit || 0) - Number(e.credit || 0), 0);
+    const sales = filteredEntries
+      .filter((e) => ['SALE_INVOICE', 'SALES_INVOICE'].includes((e.entryType || '').toUpperCase()))
+      .reduce((s, e) => s + Number(e.debit || 0), 0);
+    const returns = filteredEntries
+      .filter((e) => (e.entryType || '').toUpperCase() === 'SALES_RETURN')
+      .reduce((s, e) => s + Number(e.credit || 0), 0);
+    const coll = totalCollections;
+    const adj = filteredEntries.reduce((s, e) => {
+      const t = (e.entryType || '').toUpperCase();
+      const d = Number(e.debit || 0);
+      const c = Number(e.credit || 0);
+      if (t === 'OPENING_BALANCE') return s;
+      if (t === 'SALE_INVOICE' || t === 'SALES_INVOICE') return s - c;
+      if (t === 'SALES_RETURN') return s + d;
+      if (t === 'PAYMENT_RECEIPT' || t === 'PR_ALLOCATION') return s + d - (c - Number(e.collection || 0));
+      return s + d - c;
+    }, 0);
+    const netSales = Math.max(0, sales - returns);
+    const lim = Number(dealerCreditLimit || dealer?.creditLimit || 0);
+    return {
+      openingBalance: Math.round(opening * 100) / 100,
+      totalSales: Math.round(sales * 100) / 100,
+      totalCollection: Math.round(coll * 100) / 100,
+      salesReturns: Math.round(returns * 100) / 100,
+      financialAdjustments: Math.round(adj * 100) / 100,
+      closingOutstandingBalance: currentBalance,
+      creditLimit: lim,
+      availableCredit: Math.max(0, lim - Math.max(0, currentBalance)),
+      collectionPercent: netSales > 0 ? Math.round((coll / netSales) * 10000) / 100 : 0,
+    };
+  }, [ledgerSummary, typeFilter, searchQuery, filteredEntries, totalCollections, currentBalance, dealerCreditLimit, dealer]);
+
   const { activeCompany } = useCompany();
   const branding = resolveCompanyBranding({
     company: activeCompany,
@@ -291,7 +357,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
 
     exportDealerLedgerToPdf({
       dealer: {
-        name: dealer.name,
+        name: stripEntityCode(dealer.name),
         code: dealer.code,
         phone: dealer.phone,
         city: dealer.city,
@@ -301,6 +367,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
         usedCredit,
         pendingCredit,
       },
+      summary: summaryMetrics,
       startDate: startDate || undefined,
       endDate: endDate || undefined,
       entries: filteredEntries,
@@ -337,7 +404,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
       <Modal
         isOpen={isOpen}
         onClose={onClose}
-        title={`Statement of Account — ${dealer.name} (${dealer.code})`}
+        title={`Statement of Account — ${stripEntityCode(dealer.name)}`}
         size="2xl"
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -407,124 +474,108 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
           </div>
 
           {/* Executive Account Summary Cards */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px' }}>
-            {/* Card 1: Approved Limit */}
-            <div
-              style={{
-                padding: '12px 14px',
-                backgroundColor: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                borderRadius: '8px',
-              }}
-            >
-              <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                Approved Credit Limit
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))', gap: '10px' }}>
+            {/* Card 1: Opening Balance */}
+            <div style={{ padding: '10px 12px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
+              <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Opening Balance
               </div>
-              <div style={{ fontSize: '16px', fontWeight: 800, color: '#0f172a', marginTop: '3px', fontFamily: 'monospace' }}>
-                PKR {creditLimit.toLocaleString()}
+              <div style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a', marginTop: '3px', fontFamily: 'monospace' }}>
+                PKR {summaryMetrics.openingBalance.toLocaleString()}
               </div>
-              <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                Authorized Facility
+              <div style={{ fontSize: '10.5px', color: '#64748b', marginTop: '2px' }}>
+                Period Opening Receivable
               </div>
             </div>
 
-            {/* Card 2: Used Credit */}
-            <div
-              style={{
-                padding: '12px 14px',
-                backgroundColor: '#fef2f2',
-                border: '1px solid #fecaca',
-                borderRadius: '8px',
-              }}
-            >
-              <div style={{ fontSize: '10.5px', color: '#b91c1c', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                Used Credit (Exposure)
+            {/* Card 2: Total Sales */}
+            <div style={{ padding: '10px 12px', backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '8px' }}>
+              <div style={{ fontSize: '10px', color: '#1d4ed8', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Total Sales
               </div>
-              <div style={{ fontSize: '16px', fontWeight: 800, color: '#b91c1c', marginTop: '3px', fontFamily: 'monospace' }}>
-                PKR {usedCredit.toLocaleString()}
+              <div style={{ fontSize: '15px', fontWeight: 800, color: '#1e3a8a', marginTop: '3px', fontFamily: 'monospace' }}>
+                PKR {summaryMetrics.totalSales.toLocaleString()}
               </div>
-              <div style={{ fontSize: '11px', color: '#991b1b', marginTop: '2px', fontWeight: 600 }}>
-                {utilizationPct}% utilized
+              <div style={{ fontSize: '10.5px', color: '#1d4ed8', marginTop: '2px' }}>
+                Posted Sales Invoices
               </div>
             </div>
 
-            {/* Card 3: Pending Credit */}
-            <div
-              style={{
-                padding: '12px 14px',
-                backgroundColor: '#f0fdf4',
-                border: '1.5px solid #86efac',
-                borderRadius: '8px',
-              }}
-            >
-              <div style={{ fontSize: '10.5px', color: '#15803d', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                Pending Credit (Available)
+            {/* Card 3: Total Collection */}
+            <div style={{ padding: '10px 12px', backgroundColor: '#ecfdf5', border: '1.5px solid #6ee7b7', borderRadius: '8px' }}>
+              <div style={{ fontSize: '10px', color: '#047857', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Total Collection
               </div>
-              <div style={{ fontSize: '16px', fontWeight: 800, color: '#15803d', marginTop: '3px', fontFamily: 'monospace' }}>
-                PKR {pendingCredit.toLocaleString()}
+              <div style={{ fontSize: '15px', fontWeight: 800, color: '#047857', marginTop: '3px', fontFamily: 'monospace' }}>
+                PKR {summaryMetrics.totalCollection.toLocaleString()}
               </div>
-              <div style={{ fontSize: '11px', color: '#166534', marginTop: '2px', fontWeight: 600 }}>
-                {creditLimit > 0 ? `${remainingPct}% remaining` : 'No limit set'}
+              <div style={{ fontSize: '10.5px', color: '#065f46', marginTop: '2px', fontWeight: 600 }}>
+                {summaryMetrics.collectionPercent}% of net sales
               </div>
             </div>
 
-            {/* Card 4: Total Debits */}
-            <div
-              style={{
-                padding: '12px 14px',
-                backgroundColor: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                borderRadius: '8px',
-              }}
-            >
-              <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                Total Debits (Sales)
+            {/* Card 4: Sales Returns */}
+            <div style={{ padding: '10px 12px', backgroundColor: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px' }}>
+              <div style={{ fontSize: '10px', color: '#b45309', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Sales Returns
               </div>
-              <div style={{ fontSize: '16px', fontWeight: 800, color: '#0f172a', marginTop: '3px', fontFamily: 'monospace' }}>
-                PKR {totalDebits.toLocaleString()}
+              <div style={{ fontSize: '15px', fontWeight: 800, color: '#92400e', marginTop: '3px', fontFamily: 'monospace' }}>
+                PKR {summaryMetrics.salesReturns.toLocaleString()}
               </div>
-              <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                {filteredEntries.filter((e) => Number(e.debit) > 0).length} Invoices
+              <div style={{ fontSize: '10.5px', color: '#b45309', marginTop: '2px' }}>
+                Posted Returns Credit
               </div>
             </div>
 
-            {/* Card 5: Total Credits */}
-            <div
-              style={{
-                padding: '12px 14px',
-                backgroundColor: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                borderRadius: '8px',
-              }}
-            >
-              <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                Total Credits (Receipts)
+            {/* Card 5: Financial Adjustments */}
+            <div style={{ padding: '10px 12px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
+              <div style={{ fontSize: '10px', color: '#475569', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Financial Adjustments
               </div>
-              <div style={{ fontSize: '16px', fontWeight: 800, color: '#047857', marginTop: '3px', fontFamily: 'monospace' }}>
-                PKR {totalCredits.toLocaleString()}
+              <div style={{ fontSize: '15px', fontWeight: 800, color: '#334155', marginTop: '3px', fontFamily: 'monospace' }}>
+                PKR {summaryMetrics.financialAdjustments.toLocaleString()}
               </div>
-              <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                {filteredEntries.filter((e) => Number(e.credit) > 0).length} Credits
+              <div style={{ fontSize: '10.5px', color: '#64748b', marginTop: '2px' }}>
+                Expense / Non-Cash / Net Adj.
               </div>
             </div>
 
-            {/* Card 6: Net Closing Balance */}
-            <div
-              style={{
-                padding: '12px 14px',
-                backgroundColor: '#f1f5f9',
-                border: '1.5px solid #cbd5e1',
-                borderRadius: '8px',
-              }}
-            >
-              <div style={{ fontSize: '10.5px', color: '#475569', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                Net Closing Balance
+            {/* Card 6: Closing Outstanding Balance */}
+            <div style={{ padding: '10px 12px', backgroundColor: '#fef2f2', border: '1.5px solid #fecaca', borderRadius: '8px' }}>
+              <div style={{ fontSize: '10px', color: '#b91c1c', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Closing Outstanding
               </div>
-              <div style={{ fontSize: '16px', fontWeight: 800, color: currentBalance > 0 ? '#b91c1c' : '#047857', marginTop: '3px', fontFamily: 'monospace' }}>
+              <div style={{ fontSize: '15px', fontWeight: 800, color: currentBalance > 0 ? '#b91c1c' : '#047857', marginTop: '3px', fontFamily: 'monospace' }}>
                 PKR {currentBalance.toLocaleString()} {currentBalance > 0 ? 'Dr' : 'Cr'}
               </div>
-              <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                {currentBalance > 0 ? 'Outstanding Receivable' : 'Settled / In Credit'}
+              <div style={{ fontSize: '10.5px', color: '#991b1b', marginTop: '2px', fontWeight: 600 }}>
+                {currentBalance > 0 ? `${utilizationPct}% of limit` : 'Settled / In Credit'}
+              </div>
+            </div>
+
+            {/* Card 7: Credit Limit */}
+            <div style={{ padding: '10px 12px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
+              <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Credit Limit
+              </div>
+              <div style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a', marginTop: '3px', fontFamily: 'monospace' }}>
+                PKR {creditLimit.toLocaleString()}
+              </div>
+              <div style={{ fontSize: '10.5px', color: '#64748b', marginTop: '2px' }}>
+                Approved Facility
+              </div>
+            </div>
+
+            {/* Card 8: Available Credit */}
+            <div style={{ padding: '10px 12px', backgroundColor: '#f0fdf4', border: '1.5px solid #86efac', borderRadius: '8px' }}>
+              <div style={{ fontSize: '10px', color: '#15803d', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Available Credit
+              </div>
+              <div style={{ fontSize: '15px', fontWeight: 800, color: '#15803d', marginTop: '3px', fontFamily: 'monospace' }}>
+                PKR {pendingCredit.toLocaleString()}
+              </div>
+              <div style={{ fontSize: '10.5px', color: '#166534', marginTop: '2px', fontWeight: 600 }}>
+                {creditLimit > 0 ? `${remainingPct}% remaining` : 'No limit set'}
               </div>
             </div>
           </div>
@@ -673,6 +724,8 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                 <option value="SALE_INVOICE">Sale Invoices (Legacy)</option>
                 <option value="SALES_ORDER">Sales Orders</option>
                 <option value="PROVISIONAL_RECEIPT">Provisional Receipts (Cr)</option>
+                <option value="PR_ALLOCATION">PR Allocations (Cr)</option>
+                <option value="PR_REVERSAL">PR Reversals (Dr)</option>
                 <option value="PAYMENT_RECEIPT">Payment Receipts (Cr)</option>
                 <option value="SALES_RETURN">Sales Returns (Cr)</option>
                 <option value="INTERCOMPANY_TRANSFER">Intercompany Transfer</option>
@@ -739,7 +792,8 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                     <th style={{ padding: '10px 10px', fontWeight: 700, minWidth: '120px' }}>Scheme</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '90px', textAlign: 'right' }}>Debit (PKR)</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '90px', textAlign: 'right' }}>Credit (PKR)</th>
-                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '100px', textAlign: 'right' }}>Balance (PKR)</th>
+                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '95px', textAlign: 'right', color: '#6ee7b7' }}>Collection (PKR)</th>
+                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '100px', textAlign: 'right' }}>Running Balance</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '55px', textAlign: 'center' }}>Trace</th>
                   </tr>
                 </thead>
@@ -747,6 +801,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                   {filteredEntries.map((e, idx) => {
                     const debitNum = Number(e.debit || 0);
                     const creditNum = Number(e.credit || 0);
+                    const collectionNum = Number(e.collection || 0);
                     const balNum = Number(e.runningBalance || 0);
                     const itemsToRender: LedgerEntryItem[] = (Array.isArray(e.items) && e.items.length > 0)
                       ? e.items
@@ -859,7 +914,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                           )}
                         </td>
 
-                        {/* Product Name */}
+                        {/* Product Name (Internal product codes hidden from display; still searchable) */}
                         <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
                           {itemsToRender.map((it, i) => (
                             <div
@@ -868,15 +923,10 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                                 padding: '2px 0',
                                 borderBottom: i < itemsToRender.length - 1 ? '1px dashed #e2e8f0' : 'none',
                                 fontWeight: 600,
-                                color: e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT') ? '#047857' : '#0f172a',
+                                color: e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT') || e.entryType === 'PR_ALLOCATION' ? '#047857' : '#0f172a',
                               }}
                             >
-                              {it.productName}
-                              {it.productCode && (
-                                <span style={{ fontSize: '10px', color: '#64748b', marginLeft: '4px', fontFamily: 'monospace' }}>
-                                  ({it.productCode})
-                                </span>
-                              )}
+                              {stripEntityCode(it.productName)}
                             </div>
                           ))}
                         </td>
@@ -1083,7 +1133,46 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                           {creditNum > 0 ? creditNum.toLocaleString() : '—'}
                         </td>
 
-                        {/* Balance */}
+                        {/* Collection (Informational classification of eligible cash/bank/PR collections — clickable to open source voucher) */}
+                        <td
+                          style={{
+                            padding: '8px 10px',
+                            textAlign: 'right',
+                            fontFamily: 'monospace',
+                            fontWeight: collectionNum > 0 ? 800 : 400,
+                            color: collectionNum > 0 ? '#059669' : '#94a3b8',
+                            backgroundColor: collectionNum > 0 ? '#f0fdf4' : undefined,
+                            verticalAlign: 'top',
+                          }}
+                          title={
+                            collectionNum > 0
+                              ? 'Click to open source PR / Cash Receipt voucher'
+                              : e.collectionClassification === 'EXPENSE_ONLY_PR'
+                              ? 'Expense-only PR (not counted as cash collection)'
+                              : e.collectionClassification === 'ADJUSTMENT_PR'
+                              ? 'PR Adjustment (OTHER payment method)'
+                              : e.collectionClassification === 'REVERSED'
+                              ? 'Reversed payment/PR'
+                              : undefined
+                          }
+                        >
+                          {collectionNum > 0 ? (
+                            <button
+                              type="button"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                handleOpenSource(e);
+                              }}
+                              className="text-emerald-700 hover:text-emerald-900 hover:underline font-extrabold"
+                            >
+                              {collectionNum.toLocaleString()}
+                            </button>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+
+                        {/* Running Balance */}
                         <td
                           style={{
                             padding: '8px 10px',
@@ -1116,7 +1205,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                 </tbody>
                 <tfoot style={{ background: '#f8fafc', borderTop: '2px solid #cbd5e1', fontWeight: 700 }}>
                   <tr>
-                    <td colSpan={12} style={{ padding: '10px 12px', textAlign: 'right', color: '#475569' }}>
+                    <td colSpan={13} style={{ padding: '10px 12px', textAlign: 'right', color: '#475569' }}>
                       STATEMENT TOTALS:
                     </td>
                     <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', color: '#0f172a' }}>
@@ -1124,6 +1213,9 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                     </td>
                     <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', color: '#047857' }}>
                       PKR {totalCredits.toLocaleString()}
+                    </td>
+                    <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', color: '#059669' }}>
+                      PKR {totalCollections.toLocaleString()}
                     </td>
                     <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: currentBalance > 0 ? '#b91c1c' : '#047857' }}>
                       PKR {currentBalance.toLocaleString()} {currentBalance > 0 ? 'Dr' : 'Cr'}

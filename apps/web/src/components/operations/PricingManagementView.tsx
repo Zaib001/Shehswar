@@ -2738,7 +2738,6 @@ export const PricingManagementView: React.FC = () => {
             <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
               <thead>
                 <tr style={{ backgroundColor: 'var(--bg-subtle)', borderBottom: '2px solid var(--border-default)' }}>
-                  <th style={{ padding: '14px 16px', fontWeight: 700 }}>Product Code</th>
                   <th style={{ padding: '14px 16px', fontWeight: 700 }}>Finished Product Name</th>
                   <th style={{ padding: '14px 16px', fontWeight: 700 }}>Category</th>
                   <th style={{ padding: '14px 16px', fontWeight: 700 }}>Pack Size</th>
@@ -2770,9 +2769,6 @@ export const PricingManagementView: React.FC = () => {
                       onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-subtle)'; }}
                       onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
                     >
-                      <td style={{ padding: '14px 16px', fontWeight: 700, color: '#047857' }}>
-                        {p.productCode}
-                      </td>
                       <td style={{ padding: '14px 16px', fontWeight: 600 }}>{p.productName}</td>
                       <td style={{ padding: '14px 16px' }}>
                         <span style={getCategoryBadgeStyle(resolveProductCategory(p))}>
@@ -3769,7 +3765,6 @@ export const PricingManagementView: React.FC = () => {
                   <thead>
                     <tr style={{ backgroundColor: 'var(--bg-subtle)', position: 'sticky', top: 0, borderBottom: '1px solid var(--border-default)', zIndex: 1 }}>
                       <th style={{ padding: '8px 6px', textAlign: 'center', width: '40px' }} title="Remove item">−</th>
-                      <th style={{ padding: '8px 12px', textAlign: 'left', width: '120px' }}>Code</th>
                       <th style={{ padding: '8px 12px', textAlign: 'left' }}>Product Name & Category</th>
                       <th style={{ padding: '8px 12px', textAlign: 'left', width: '120px' }}>Batch #</th>
                       <th style={{ padding: '8px 12px', textAlign: 'left', width: '120px' }}>Pack Size</th>
@@ -3836,9 +3831,6 @@ export const PricingManagementView: React.FC = () => {
                             >
                               −
                             </button>
-                          </td>
-                          <td style={{ padding: '8px 12px', fontWeight: 700, color: '#047857' }}>
-                            {item.productCode}
                           </td>
                           <td style={{ padding: '8px 12px' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '3px' }}>

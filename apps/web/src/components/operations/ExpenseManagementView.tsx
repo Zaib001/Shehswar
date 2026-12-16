@@ -1120,19 +1120,6 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({ ac
                                       <span style={{ color: '#64748b' }}>
                                         {isHeadExpanded ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
                                       </span>
-                                      <span
-                                        style={{
-                                          fontFamily: 'monospace',
-                                          fontWeight: 700,
-                                          fontSize: '12px',
-                                          backgroundColor: '#e2e8f0',
-                                          padding: '2px 6px',
-                                          borderRadius: '4px',
-                                          color: '#334155',
-                                        }}
-                                      >
-                                        {head.code}
-                                      </span>
                                       <span style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
                                         {head.name}
                                       </span>
@@ -1284,19 +1271,6 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({ ac
                                                 <span style={{ color: '#818cf8' }}>
                                                   {isScExpanded ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
                                                 </span>
-                                                <span
-                                                  style={{
-                                                    fontFamily: 'monospace',
-                                                    fontSize: '11px',
-                                                    fontWeight: 600,
-                                                    backgroundColor: '#e0e7ff',
-                                                    color: '#3730a3',
-                                                    padding: '1px 5px',
-                                                    borderRadius: '3px',
-                                                  }}
-                                                >
-                                                  {sc.code}
-                                                </span>
                                                 <span style={{ fontSize: '13px', fontWeight: 600, color: '#1e1b4b' }}>
                                                   {sc.name}
                                                 </span>
@@ -1403,9 +1377,6 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({ ac
                                                       fontSize: '12px',
                                                     }}
                                                   >
-                                                    <span style={{ fontFamily: 'monospace', fontSize: '10px', color: '#047857', fontWeight: 700 }}>
-                                                      {it.code}
-                                                    </span>
                                                     <span style={{ fontWeight: 600, color: '#111827' }}>{it.name}</span>
                                                     {it.description && (
                                                       <span style={{ fontSize: '11px', color: '#6b7280' }}>({it.description})</span>
@@ -1479,9 +1450,6 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({ ac
                                                     fontSize: '12px',
                                                   }}
                                                 >
-                                                  <span style={{ fontFamily: 'monospace', fontSize: '10px', color: '#0284c7', fontWeight: 700 }}>
-                                                    {it.code}
-                                                  </span>
                                                   <span style={{ fontWeight: 600, color: '#0f172a' }}>{it.name}</span>
                                                   <button
                                                     type="button"
@@ -1854,11 +1822,6 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({ ac
                         <div style={{ fontWeight: 700, fontSize: '12.5px', color: '#1e293b' }}>
                           {itm.name}
                         </div>
-                        {itm.code && (
-                          <div style={{ fontSize: '10px', color: '#64748b', fontFamily: 'monospace' }}>
-                            {itm.code}
-                          </div>
-                        )}
                         <div style={{ fontSize: '11px', color: '#94a3b8' }}>
                           {itm.count} payment vouchers
                         </div>

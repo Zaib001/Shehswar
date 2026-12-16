@@ -979,7 +979,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({ initialPoData, onC
                       >
                         {warehouses.map((w) => (
                           <option key={w.id} value={w.id}>
-                            {w.name} {w.code ? `(${w.code})` : ''}
+                            {w.name}
                           </option>
                         ))}
                       </select>

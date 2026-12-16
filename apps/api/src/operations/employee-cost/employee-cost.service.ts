@@ -18,6 +18,13 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { uuidv7 } from '@shehswar/shared';
 import { EmployeeCostStatus, AuthUser } from '@shehswar/types';
 import { CreditControlService } from '../credit/credit-control.service';
+import {
+  CollectionMetricsService,
+  computeAvailableCredit,
+  computeCollectionPercent,
+  roundMoney,
+  stripInternalEntityCode,
+} from '../ledger/collection-metrics.service';
 
 export interface EmployeeCostFilter {
   companyId?: string;
@@ -67,6 +74,7 @@ export class EmployeeCostService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly creditControlService: CreditControlService,
+    private readonly collectionMetrics: CollectionMetricsService,
   ) {
     this.logger.log('EmployeeCostService initialized');
   }
@@ -499,10 +507,10 @@ export class EmployeeCostService {
       }
     }
 
-    // 4. Sales Target & Target Achievement
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth() + 1;
+    // 4. Sales Target & Target Achievement (respects filtered period date if provided)
+    const refDate = filters?.startDate ? new Date(filters.startDate) : new Date();
+    const currentYear = refDate.getFullYear();
+    const currentMonth = refDate.getMonth() + 1;
     const targetRecord = await this.prisma.salesTarget.findFirst({
       where: {
         companyId,
@@ -518,10 +526,110 @@ export class EmployeeCostService {
     const targetAchievementPercent =
       salesTarget > 0 ? Math.round((netSales / salesTarget) * 10000) / 100 : 0;
 
+    // 4b. Assigned Dealers, Authoritative Collections & Dealer-wise Breakdown (Company-Isolated, Deduplicated)
+    const userIds = employee.users.map((u) => u.id);
+    const assignedDealers = userIds.length > 0
+      ? await this.prisma.dealer.findMany({
+          where: {
+            companyId,
+            deletedAt: null,
+            OR: [
+              { assignedFieldOfficerId: { in: userIds } },
+              { officerAssignments: { some: { userId: { in: userIds } } } },
+            ],
+          },
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            city: true,
+            creditLimit: true,
+            currentBalance: true,
+            monthlySalesTarget: true,
+            annualAgreementTarget: true,
+          },
+        })
+      : [];
+
+    const assignedDealerIds = assignedDealers.map((d) => d.id);
+    const dateFilterObj: any = {};
+    if (filters?.startDate) dateFilterObj.gte = filters.startDate;
+    if (filters?.endDate) dateFilterObj.lte = filters.endDate;
+    const hasDateRange = Boolean(filters?.startDate || filters?.endDate);
+
+    const [officerCollections, dealerInvoices, dealerReturns] = await Promise.all([
+      this.collectionMetrics.getDealerCollections({
+        companyId,
+        dealerIds: assignedDealerIds,
+        startDate: filters?.startDate,
+        endDate: filters?.endDate,
+      }),
+      assignedDealerIds.length > 0
+        ? this.prisma.salesInvoice.findMany({
+            where: {
+              companyId,
+              dealerId: { in: assignedDealerIds },
+              postingStatus: 'POSTED',
+              isDeliveryChallan: { not: true },
+              ...(hasDateRange ? { invoiceDate: dateFilterObj } : {}),
+            },
+            select: { dealerId: true, netAmount: true },
+          })
+        : Promise.resolve([]),
+      assignedDealerIds.length > 0
+        ? this.prisma.salesReturn.findMany({
+            where: {
+              companyId,
+              dealerId: { in: assignedDealerIds },
+              postingStatus: 'POSTED',
+              ...(hasDateRange ? { returnDate: dateFilterObj } : {}),
+            },
+            select: { dealerId: true, netAmount: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const invByDealer = new Map<string, number>();
+    for (const inv of dealerInvoices) {
+      invByDealer.set(inv.dealerId, roundMoney((invByDealer.get(inv.dealerId) || 0) + Number(inv.netAmount || 0)));
+    }
+    const retByDealer = new Map<string, number>();
+    for (const r of dealerReturns) {
+      retByDealer.set(r.dealerId, roundMoney((retByDealer.get(r.dealerId) || 0) + Number(r.netAmount || 0)));
+    }
+
+    const dealerBreakdown = assignedDealers.map((d) => {
+      const dSales = roundMoney((invByDealer.get(d.id) || 0) - (retByDealer.get(d.id) || 0));
+      const dCol = roundMoney(officerCollections.byDealerId.get(d.id) || 0);
+      const dOutstanding = roundMoney(Math.max(0, Number(d.currentBalance || 0)));
+      const dLimit = roundMoney(Number(d.creditLimit || 0));
+      const dTarget = Number(d.monthlySalesTarget || 0) || Math.round(Number(d.annualAgreementTarget || 0) / 12);
+      return {
+        dealerId: d.id,
+        dealerCode: d.code,
+        dealerName: stripInternalEntityCode(d.name) || d.name,
+        city: d.city || '—',
+        target: dTarget,
+        sales: dSales,
+        collection: dCol,
+        outstanding: dOutstanding,
+        creditLimit: dLimit,
+        availableCredit: computeAvailableCredit(dLimit, dOutstanding),
+        collectionPercent: computeCollectionPercent(dCol, dSales),
+      };
+    });
+
+    const totalCollection = roundMoney(officerCollections.totalCollection);
+    const dealerPortfolioSales = roundMoney(dealerBreakdown.reduce((s, d) => s + d.sales, 0));
+    const effectiveOfficerSales = netSales > 0 ? netSales : dealerPortfolioSales;
+    const collectionPercent = computeCollectionPercent(totalCollection, effectiveOfficerSales);
+    const totalDealerOutstanding = roundMoney(dealerBreakdown.reduce((s, d) => s + d.outstanding, 0));
+    const totalDealerCreditLimit = roundMoney(dealerBreakdown.reduce((s, d) => s + d.creditLimit, 0));
+
     // 5. Separate Credit Control Information
-    let creditLimit = 0;
-    let creditExposure = 0;
-    let availableCredit = 0;
+    let creditLimit = totalDealerCreditLimit;
+    let creditExposure = totalDealerOutstanding;
+    let availableCredit = computeAvailableCredit(creditLimit, creditExposure);
     let creditStatus = 'WITHIN_LIMIT';
     let creditPercentage = 0;
     let maxCreditPercentage = 20.0;
@@ -530,15 +638,16 @@ export class EmployeeCostService {
     if (soUserId) {
       try {
         const soLimit = await this.creditControlService.getEffectiveLimit(companyId, 'SALES_OFFICER', soUserId);
-        creditLimit = soLimit.limit;
+        if (soLimit.limit > 0) creditLimit = soLimit.limit;
         maxCreditPercentage = soLimit.maxCreditPercentage || 20.0;
-        creditExposure = await this.creditControlService.calculateCreditExposure('SALES_OFFICER', soUserId, companyId);
+        const calcExposure = await this.creditControlService.calculateCreditExposure('SALES_OFFICER', soUserId, companyId);
+        creditExposure = calcExposure > 0 ? calcExposure : totalDealerOutstanding;
 
-        if (netSales > 0) {
-          creditPercentage = Math.round((creditExposure / netSales) * 10000) / 100;
-          const maxAllowedCreditByPercentage = Math.round(netSales * (maxCreditPercentage / 100) * 100) / 100;
+        if (effectiveOfficerSales > 0) {
+          creditPercentage = Math.round((creditExposure / effectiveOfficerSales) * 10000) / 100;
+          const maxAllowedCreditByPercentage = Math.round(effectiveOfficerSales * (maxCreditPercentage / 100) * 100) / 100;
           const effectiveMaxLimit = creditLimit > 0 ? creditLimit : maxAllowedCreditByPercentage;
-          availableCredit = Math.max(0, effectiveMaxLimit - creditExposure);
+          availableCredit = computeAvailableCredit(effectiveMaxLimit, creditExposure);
 
           if (creditExposure >= maxAllowedCreditByPercentage && maxAllowedCreditByPercentage > 0) {
             creditStatus = 'CREDIT_LOCK';
@@ -552,13 +661,18 @@ export class EmployeeCostService {
             creditStatus = 'WITHIN_LIMIT';
           }
         } else {
-          availableCredit = Math.max(0, creditLimit - creditExposure);
+          availableCredit = computeAvailableCredit(creditLimit, creditExposure);
           creditStatus = creditExposure > 0 ? 'REVIEW_REQUIRED' : 'WITHIN_LIMIT';
         }
       } catch (err) {
         this.logger.warn(`Could not evaluate credit for officer ${soUserId}: ${err}`);
       }
     }
+
+    const creditExposurePercent =
+      creditLimit > 0
+        ? Math.round((creditExposure / creditLimit) * 10000) / 100
+        : creditPercentage;
 
     return {
       employee: {
@@ -570,20 +684,25 @@ export class EmployeeCostService {
         position: employee.position,
         department: employee.department?.name,
         company: employee.company,
-        region: primaryAssignment?.region?.name || 'N/A',
-        zone: primaryAssignment?.zone?.name || 'N/A',
-        territory: primaryAssignment?.territory?.name || 'N/A',
+        region: stripInternalEntityCode(primaryAssignment?.region?.name || 'N/A') || 'N/A',
+        zone: stripInternalEntityCode(primaryAssignment?.zone?.name || 'N/A') || 'N/A',
+        territory: stripInternalEntityCode(primaryAssignment?.territory?.name || 'N/A') || 'N/A',
         vehicles: employee.currentVehicles,
       },
       metrics: {
-        sales: netSales,
+        sales: effectiveOfficerSales,
         grossSales: salesData.grossSales,
         returns: salesData.returns,
+        totalCollection,
+        collectionPercent,
+        outstandingBalance: creditExposure,
         salary,
         fuel,
         otherExpenses: other,
+        totalExpenses: roundMoney(fuel + other),
         totalEmployeeCost,
         costPercentage,
+        salaryAndExpensePercent: costPercentage ?? 0,
         maximumCostPercentage: maxCostPercent,
         remainingAllowedPercentage,
         maximumAllowedCost,
@@ -593,17 +712,20 @@ export class EmployeeCostService {
         targetAchievementPercent,
         creditLimit,
         creditExposure,
+        creditExposurePercent,
         availableCredit,
         creditStatus,
         creditPercentage,
         maxCreditPercentage,
-        dealerCount: salesData.dealerCount,
+        dealerCount: Math.max(salesData.dealerCount, assignedDealers.length),
         invoiceCount: salesData.invoiceCount,
       },
+      dealers: dealerBreakdown,
       breakdown: {
         salaryPayments: salaryData.payments,
         fuelExpenses: fuelData.expenses,
         otherExpenses: otherData.expenses,
+        dealers: dealerBreakdown,
       },
     };
   }
@@ -899,12 +1021,16 @@ export class EmployeeCostService {
     // Compute summary KPI cards
     const totalEmployees = filteredEvaluations.length;
     const totalSales = filteredEvaluations.reduce((sum, e) => sum + e.metrics.sales, 0);
+    const totalCollections = filteredEvaluations.reduce((sum, e) => sum + (e.metrics.totalCollection || 0), 0);
+    const totalOutstanding = filteredEvaluations.reduce((sum, e) => sum + (e.metrics.creditExposure || 0), 0);
+    const totalCreditLimit = filteredEvaluations.reduce((sum, e) => sum + (e.metrics.creditLimit || 0), 0);
     const totalSalaries = filteredEvaluations.reduce((sum, e) => sum + e.metrics.salary, 0);
     const totalFuel = filteredEvaluations.reduce((sum, e) => sum + e.metrics.fuel, 0);
     const totalOther = filteredEvaluations.reduce((sum, e) => sum + e.metrics.otherExpenses, 0);
     const totalEmployeeCost = filteredEvaluations.reduce((sum, e) => sum + e.metrics.totalEmployeeCost, 0);
     const averageCostPercentage =
       totalSales > 0 ? Math.round((totalEmployeeCost / totalSales) * 10000) / 100 : 0;
+    const overallCollectionPercent = computeCollectionPercent(totalCollections, totalSales);
 
     const employeesAboveLimit = filteredEvaluations.filter(
       (e) => e.metrics.status === EmployeeCostStatus.LIMIT_EXCEEDED,
@@ -919,11 +1045,17 @@ export class EmployeeCostService {
     return {
       summary: {
         totalEmployees,
-        totalSales: Math.round(totalSales * 100) / 100,
-        totalSalaries: Math.round(totalSalaries * 100) / 100,
-        totalFuel: Math.round(totalFuel * 100) / 100,
-        totalOtherExpenses: Math.round(totalOther * 100) / 100,
-        totalEmployeeCost: Math.round(totalEmployeeCost * 100) / 100,
+        totalSales: roundMoney(totalSales),
+        totalCollection: roundMoney(totalCollections),
+        totalCollections: roundMoney(totalCollections),
+        collectionPercent: overallCollectionPercent,
+        totalOutstanding: roundMoney(totalOutstanding),
+        totalCreditLimit: roundMoney(totalCreditLimit),
+        availableCredit: computeAvailableCredit(totalCreditLimit, totalOutstanding),
+        totalSalaries: roundMoney(totalSalaries),
+        totalFuel: roundMoney(totalFuel),
+        totalOtherExpenses: roundMoney(totalOther),
+        totalEmployeeCost: roundMoney(totalEmployeeCost),
         averageCostPercentage,
         employeesAboveLimit,
         employeesNearLimit,
@@ -940,11 +1072,17 @@ export class EmployeeCostService {
         zone: e.employee.zone,
         territory: e.employee.territory,
         sales: e.metrics.sales,
+        totalCollection: e.metrics.totalCollection,
+        collection: e.metrics.totalCollection,
+        collectionPercent: e.metrics.collectionPercent,
+        outstandingBalance: e.metrics.outstandingBalance,
         salary: e.metrics.salary,
         fuel: e.metrics.fuel,
         otherExpenses: e.metrics.otherExpenses,
+        totalExpenses: e.metrics.totalExpenses,
         totalCost: e.metrics.totalEmployeeCost,
         costPercentage: e.metrics.costPercentage,
+        salaryAndExpensePercent: e.metrics.salaryAndExpensePercent,
         maximumCostPercentage: e.metrics.maximumCostPercentage,
         remainingAllowedPercentage: e.metrics.remainingAllowedPercentage,
         remainingHeadroom: e.metrics.remainingHeadroom,
@@ -953,12 +1091,14 @@ export class EmployeeCostService {
         targetAchievementPercent: e.metrics.targetAchievementPercent,
         creditLimit: e.metrics.creditLimit,
         creditExposure: e.metrics.creditExposure,
+        creditExposurePercent: e.metrics.creditExposurePercent,
         availableCredit: e.metrics.availableCredit,
         creditStatus: e.metrics.creditStatus,
         creditPercentage: e.metrics.creditPercentage,
         maxCreditPercentage: e.metrics.maxCreditPercentage,
         dealerCount: e.metrics.dealerCount,
         invoiceCount: e.metrics.invoiceCount,
+        dealers: e.dealers,
       })),
     };
   }

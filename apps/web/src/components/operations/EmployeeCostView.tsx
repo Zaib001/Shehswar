@@ -50,10 +50,17 @@ import {
   exportHierarchyRollupReportPdf,
   exportHierarchyRollupReportCsv,
 } from '../../lib/executive-reports-export';
+import { stripEntityCode, formatCollectionPercent } from '../../lib/display-cleanup';
 
 interface EmployeeCostSummary {
   totalEmployees: number;
   totalSales: number;
+  totalCollection?: number;
+  totalCollections?: number;
+  collectionPercent?: number;
+  totalOutstanding?: number;
+  totalCreditLimit?: number;
+  availableCredit?: number;
   totalSalaries: number;
   totalFuel: number;
   totalOtherExpenses: number;
@@ -75,11 +82,17 @@ interface EmployeeCostRecord {
   zone: string;
   territory: string;
   sales: number;
+  totalCollection?: number;
+  collection?: number;
+  collectionPercent?: number;
+  outstandingBalance?: number;
   salary: number;
   fuel: number;
   otherExpenses: number;
+  totalExpenses?: number;
   totalCost: number;
   costPercentage: number | null;
+  salaryAndExpensePercent?: number;
   maximumCostPercentage: number;
   remainingAllowedPercentage: number;
   remainingHeadroom: number;
@@ -88,11 +101,13 @@ interface EmployeeCostRecord {
   targetAchievementPercent: number;
   creditLimit: number;
   creditExposure: number;
+  creditExposurePercent?: number;
   availableCredit: number;
   creditStatus: string;
   creditPercentage: number;
   maxCreditPercentage: number;
   dealerCount: number;
+  dealers?: any[];
   invoiceCount: number;
 }
 
@@ -395,36 +410,6 @@ export const EmployeeCostView: React.FC = () => {
     }
   };
 
-  const getCreditBadge = (status: string) => {
-    switch (status) {
-      case 'WITHIN_LIMIT':
-        return (
-          <Badge variant="success" size="sm">
-            OK
-          </Badge>
-        );
-      case 'NEAR_LIMIT':
-        return (
-          <Badge variant="warning" size="sm">
-            NEAR
-          </Badge>
-        );
-      case 'CREDIT_LOCK':
-      case 'LIMIT_EXCEEDED':
-        return (
-          <Badge variant="danger" size="sm">
-            LOCKED
-          </Badge>
-        );
-      default:
-        return (
-          <Badge variant="neutral" size="sm">
-            {status}
-          </Badge>
-        );
-    }
-  };
-
   return (
     <ListPageTemplate
       title="Employee Cost vs Sales Performance"
@@ -564,6 +549,20 @@ export const EmployeeCostView: React.FC = () => {
           subtitle="Posted sales net credit returns"
           icon={<IconTrendingUp size={20} />}
           accentColor="#2563eb"
+        />
+        <KpiCard
+          title="Total Collection"
+          value={`PKR ${formatPkr(summary?.totalCollection ?? summary?.totalCollections ?? 0)}`}
+          subtitle={`Collection %: ${formatCollectionPercent(Number(summary?.totalCollection ?? summary?.totalCollections ?? 0), Number(summary?.totalSales ?? 0))}`}
+          icon={<IconCheck size={20} />}
+          accentColor="#059669"
+        />
+        <KpiCard
+          title="Outstanding Balance"
+          value={`PKR ${formatPkr(summary?.totalOutstanding ?? 0)}`}
+          subtitle={`Avail Credit: PKR ${formatPkr(summary?.availableCredit ?? 0)}`}
+          icon={<IconFinance size={20} />}
+          accentColor="#dc2626"
         />
         <KpiCard
           title="Posted Salaries"
@@ -771,18 +770,17 @@ export const EmployeeCostView: React.FC = () => {
           >
             <thead>
               <tr style={{ backgroundColor: 'var(--bg-canvas, #f8fafc)', borderBottom: '1px solid var(--border-default)', color: 'var(--text-secondary)' }}>
-                <th style={{ padding: '12px 14px' }}>Employee</th>
+                <th style={{ padding: '12px 14px' }}>Sales Officer</th>
                 <th style={{ padding: '12px 14px' }}>Territory / Region</th>
-                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Net Sales</th>
-                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Salary</th>
-                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Fuel</th>
-                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Other</th>
-                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Total Cost</th>
+                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Target</th>
+                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Sales</th>
+                <th style={{ padding: '12px 14px', textAlign: 'right', color: '#047857' }}>Collection</th>
+                <th style={{ padding: '12px 14px', textAlign: 'right', color: '#b91c1c' }}>Outstanding</th>
+                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Credit Limit</th>
+                <th style={{ padding: '12px 14px', textAlign: 'right', color: '#15803d' }}>Available Credit</th>
+                <th style={{ padding: '12px 14px', textAlign: 'right', color: '#047857' }}>Collection %</th>
+                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Salary + Exp</th>
                 <th style={{ padding: '12px 14px', textAlign: 'center' }}>Cost %</th>
-                <th style={{ padding: '12px 14px', textAlign: 'center' }}>Max %</th>
-                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Headroom</th>
-                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Target Achv %</th>
-                <th style={{ padding: '12px 14px', textAlign: 'center' }}>Credit Status</th>
                 <th style={{ padding: '12px 14px', textAlign: 'center' }}>Cost Status</th>
                 <th style={{ padding: '12px 14px', textAlign: 'center' }}>Actions</th>
               </tr>
@@ -790,14 +788,14 @@ export const EmployeeCostView: React.FC = () => {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={14} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                    Loading employee cost and sales performance records from PostgreSQL...
+                  <td colSpan={13} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                    Loading Sales Officer performance & collection records from PostgreSQL...
                   </td>
                 </tr>
               ) : filteredEmployees.length === 0 ? (
                 <tr>
-                  <td colSpan={14} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                    No employee records match the filter criteria.
+                  <td colSpan={13} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                    No sales officer records match the filter criteria.
                   </td>
                 </tr>
               ) : (
@@ -809,45 +807,64 @@ export const EmployeeCostView: React.FC = () => {
                       backgroundColor: emp.status === 'LIMIT_EXCEEDED' ? 'rgba(239, 68, 68, 0.04)' : undefined,
                     }}
                   >
-                    {/* Employee */}
+                    {/* Employee (internal employeeCode hidden; still searchable) */}
                     <td style={{ padding: '12px 14px' }}>
-                      <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{emp.name}</div>
+                      <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{stripEntityCode(emp.name)}</div>
                       <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                        {emp.employeeCode} • {emp.position}
+                        {emp.position}
                       </div>
                     </td>
 
                     {/* Hierarchy */}
                     <td style={{ padding: '12px 14px' }}>
-                      <div style={{ color: 'var(--text-primary)' }}>{emp.territory}</div>
+                      <div style={{ color: 'var(--text-primary)' }}>{stripEntityCode(emp.territory)}</div>
                       <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                        {emp.zone} / {emp.region}
+                        {stripEntityCode(emp.zone)} / {stripEntityCode(emp.region)}
                       </div>
                     </td>
 
+                    {/* Target */}
+                    <td style={{ padding: '12px 14px', textAlign: 'right', color: 'var(--text-secondary)' }}>
+                      <div>{formatPkr(emp.salesTarget)}</div>
+                      <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>Ach: {emp.targetAchievementPercent.toFixed(1)}%</div>
+                    </td>
+
                     {/* Net Sales */}
-                    <td style={{ padding: '12px 14px', textAlign: 'right', fontWeight: 600, color: '#2563EB' }}>
+                    <td style={{ padding: '12px 14px', textAlign: 'right', fontWeight: 700, color: '#2563EB' }}>
                       {formatPkr(emp.sales)}
                     </td>
 
-                    {/* Salary */}
-                    <td style={{ padding: '12px 14px', textAlign: 'right', color: 'var(--text-secondary)' }}>
-                      {formatPkr(emp.salary)}
+                    {/* Collection */}
+                    <td style={{ padding: '12px 14px', textAlign: 'right', fontWeight: 700, color: '#047857' }}>
+                      {formatPkr(emp.totalCollection ?? emp.collection ?? 0)}
                     </td>
 
-                    {/* Fuel */}
-                    <td style={{ padding: '12px 14px', textAlign: 'right', color: 'var(--text-secondary)' }}>
-                      {formatPkr(emp.fuel)}
+                    {/* Outstanding */}
+                    <td style={{ padding: '12px 14px', textAlign: 'right', fontWeight: 700, color: '#B91C1C' }}>
+                      {formatPkr(emp.outstandingBalance ?? emp.creditExposure ?? 0)}
                     </td>
 
-                    {/* Other */}
+                    {/* Credit Limit */}
                     <td style={{ padding: '12px 14px', textAlign: 'right', color: 'var(--text-secondary)' }}>
-                      {formatPkr(emp.otherExpenses)}
+                      {formatPkr(emp.creditLimit)}
                     </td>
 
-                    {/* Total Cost */}
+                    {/* Available Credit */}
+                    <td style={{ padding: '12px 14px', textAlign: 'right', fontWeight: 700, color: '#15803D' }}>
+                      {formatPkr(emp.availableCredit)}
+                    </td>
+
+                    {/* Collection % */}
+                    <td style={{ padding: '12px 14px', textAlign: 'right', fontWeight: 700, color: '#059669' }}>
+                      {formatCollectionPercent(Number(emp.totalCollection ?? emp.collection ?? 0), Number(emp.sales || 0))}
+                    </td>
+
+                    {/* Total Cost (Salary + Fuel + Other) */}
                     <td style={{ padding: '12px 14px', textAlign: 'right', fontWeight: 700, color: '#E11D48' }}>
-                      {formatPkr(emp.totalCost)}
+                      <div>{formatPkr(emp.totalCost)}</div>
+                      <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', fontWeight: 500 }}>
+                        Sal: {formatPkr(emp.salary)} • Exp: {formatPkr(emp.fuel + emp.otherExpenses)}
+                      </div>
                     </td>
 
                     {/* Cost % */}
@@ -879,29 +896,6 @@ export const EmployeeCostView: React.FC = () => {
                       )}
                     </td>
 
-                    {/* Max % */}
-                    <td style={{ padding: '12px 14px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                      {emp.maximumCostPercentage.toFixed(1)}%
-                    </td>
-
-                    {/* Headroom */}
-                    <td style={{ padding: '12px 14px', textAlign: 'right' }}>
-                      <span style={{ fontWeight: 600, color: emp.remainingHeadroom < 0 ? '#EF4444' : '#10B981' }}>
-                        {formatPkr(emp.remainingHeadroom)}
-                      </span>
-                    </td>
-
-                    {/* Sales Target & Achievement */}
-                    <td style={{ padding: '12px 14px', textAlign: 'right' }}>
-                      <div style={{ fontWeight: 600 }}>{emp.targetAchievementPercent.toFixed(1)}%</div>
-                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Tgt: {formatPkr(emp.salesTarget)}</div>
-                    </td>
-
-                    {/* Credit Status */}
-                    <td style={{ padding: '12px 14px', textAlign: 'center' }}>
-                      {getCreditBadge(emp.creditStatus)}
-                    </td>
-
                     {/* Cost Status */}
                     <td style={{ padding: '12px 14px', textAlign: 'center' }}>
                       {getStatusBadge(emp.status)}
@@ -910,7 +904,7 @@ export const EmployeeCostView: React.FC = () => {
                     {/* Actions */}
                     <td style={{ padding: '12px 14px', textAlign: 'center' }}>
                       <Button variant="outline" size="sm" onClick={() => openDrilldown(emp.id)}>
-                        360 Drill-Down
+                        Officer Ledger
                       </Button>
                     </td>
                   </tr>
@@ -942,10 +936,10 @@ export const EmployeeCostView: React.FC = () => {
                 <div>
                   <h3 style={{ margin: 0, fontSize: '18px', color: '#fff' }}>{drilldownData.employee.fullName}</h3>
                   <div style={{ fontSize: '12px', color: 'rgba(255, 255, 255, 0.7)' }}>
-                    Code: {drilldownData.employee.employeeCode} • {drilldownData.employee.position} • {drilldownData.employee.department}
+                    {drilldownData.employee.position}{drilldownData.employee.department ? ` • ${drilldownData.employee.department}` : ''}
                   </div>
                   <div style={{ fontSize: '12px', color: '#38BDF8', marginTop: '4px' }}>
-                    Territory: {drilldownData.employee.territory} | Zone: {drilldownData.employee.zone} | Region: {drilldownData.employee.region}
+                    Territory: {stripEntityCode(drilldownData.employee.territory)} | Zone: {stripEntityCode(drilldownData.employee.zone)} | Region: {stripEntityCode(drilldownData.employee.region)}
                   </div>
                 </div>
                 <div>{getStatusBadge(drilldownData.metrics.status)}</div>
@@ -976,13 +970,23 @@ export const EmployeeCostView: React.FC = () => {
               ))}
             </div>
 
-            {/* Tab 1: Overview */}
+            {/* Tab 1: Overview (Complete Sales Officer Ledger KPIs + Dealer-wise Collection Breakdown) */}
             {activeDrillTab === 'overview' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
-                  <Card style={{ padding: '14px' }}>
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Net Authoritative Sales</span>
-                    <div style={{ fontSize: '18px', fontWeight: 700, color: '#3B82F6' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '10px' }}>
+                  <Card style={{ padding: '12px' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Sales Target</span>
+                    <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                      PKR {formatPkr(drilldownData.metrics.salesTarget)}
+                    </div>
+                    <span style={{ fontSize: '11px', color: '#0284c7', fontWeight: 600 }}>
+                      Achievement: {Number(drilldownData.metrics.targetAchievementPercent || 0).toFixed(1)}%
+                    </span>
+                  </Card>
+
+                  <Card style={{ padding: '12px' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Total Sales (Net)</span>
+                    <div style={{ fontSize: '16px', fontWeight: 700, color: '#3B82F6' }}>
                       PKR {formatPkr(drilldownData.metrics.sales)}
                     </div>
                     <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
@@ -990,42 +994,107 @@ export const EmployeeCostView: React.FC = () => {
                     </span>
                   </Card>
 
-                  <Card style={{ padding: '14px' }}>
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Total Employee Cost</span>
-                    <div style={{ fontSize: '18px', fontWeight: 700, color: '#E11D48' }}>
-                      PKR {formatPkr(drilldownData.metrics.totalEmployeeCost)}
+                  <Card style={{ padding: '12px', border: '1.5px solid #86efac' }}>
+                    <span style={{ fontSize: '11px', color: '#047857', fontWeight: 700 }}>Total Collection</span>
+                    <div style={{ fontSize: '16px', fontWeight: 800, color: '#047857' }}>
+                      PKR {formatPkr(drilldownData.metrics.totalCollection ?? 0)}
                     </div>
-                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                      Salary + Fuel + Other Expenses
+                    <span style={{ fontSize: '11px', color: '#065f46', fontWeight: 700 }}>
+                      Collection %: {formatCollectionPercent(Number(drilldownData.metrics.totalCollection ?? 0), Number(drilldownData.metrics.sales || 0))}
                     </span>
                   </Card>
 
-                  <Card style={{ padding: '14px' }}>
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Employee Cost %</span>
+                  <Card style={{ padding: '12px' }}>
+                    <span style={{ fontSize: '11px', color: '#b91c1c', fontWeight: 600 }}>Outstanding Dealer Balance</span>
+                    <div style={{ fontSize: '16px', fontWeight: 700, color: '#B91C1C' }}>
+                      PKR {formatPkr(drilldownData.metrics.outstandingBalance ?? drilldownData.metrics.creditExposure ?? 0)}
+                    </div>
+                    <span style={{ fontSize: '11px', color: '#991b1b' }}>
+                      Credit Exposure %: {Number(drilldownData.metrics.creditExposurePercent ?? drilldownData.metrics.creditPercentage ?? 0).toFixed(1)}%
+                    </span>
+                  </Card>
+
+                  <Card style={{ padding: '12px' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Credit Limit / Available</span>
+                    <div style={{ fontSize: '16px', fontWeight: 700, color: '#15803d' }}>
+                      PKR {formatPkr(drilldownData.metrics.availableCredit)}
+                    </div>
+                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                      Limit: PKR {formatPkr(drilldownData.metrics.creditLimit)}
+                    </span>
+                  </Card>
+
+                  <Card style={{ padding: '12px' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Total Salary</span>
+                    <div style={{ fontSize: '16px', fontWeight: 700, color: '#7c3aed' }}>
+                      PKR {formatPkr(drilldownData.metrics.salary)}
+                    </div>
+                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Posted Payroll</span>
+                  </Card>
+
+                  <Card style={{ padding: '12px' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Total Expenses</span>
+                    <div style={{ fontSize: '16px', fontWeight: 700, color: '#d97706' }}>
+                      PKR {formatPkr(drilldownData.metrics.totalExpenses ?? (Number(drilldownData.metrics.fuel || 0) + Number(drilldownData.metrics.otherExpenses || 0)))}
+                    </div>
+                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Fuel + Field Allowance</span>
+                  </Card>
+
+                  <Card style={{ padding: '12px' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Salary & Expense %</span>
                     <div
                       style={{
-                        fontSize: '20px',
+                        fontSize: '18px',
                         fontWeight: 700,
                         color: (drilldownData.metrics.costPercentage || 0) > drilldownData.metrics.maximumCostPercentage ? '#EF4444' : '#10B981',
                       }}
                     >
-                      {drilldownData.metrics.costPercentage !== null ? `${drilldownData.metrics.costPercentage.toFixed(2)}%` : 'N/A'}
+                      {drilldownData.metrics.costPercentage !== null ? `${drilldownData.metrics.costPercentage.toFixed(2)}%` : '0.00%'}
                     </div>
                     <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
                       Max Allowed: {drilldownData.metrics.maximumCostPercentage}%
                     </span>
                   </Card>
-
-                  <Card style={{ padding: '14px' }}>
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Remaining Cost Headroom</span>
-                    <div style={{ fontSize: '18px', fontWeight: 700, color: drilldownData.metrics.remainingHeadroom < 0 ? '#EF4444' : '#10B981' }}>
-                      PKR {formatPkr(drilldownData.metrics.remainingHeadroom)}
-                    </div>
-                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                      {drilldownData.metrics.remainingAllowedPercentage.toFixed(2)}% margin available
-                    </span>
-                  </Card>
                 </div>
+
+                {/* Dealer-wise Collection Breakdown Table */}
+                {Array.isArray(drilldownData.dealers || drilldownData.breakdown?.dealers) && (drilldownData.dealers || drilldownData.breakdown?.dealers).length > 0 && (
+                  <Card style={{ padding: '14px' }}>
+                    <h4 style={{ margin: '0 0 10px 0', fontSize: '13.5px', fontWeight: 700 }}>
+                      Dealer-wise Collection & Performance Breakdown
+                    </h4>
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+                        <thead>
+                          <tr style={{ backgroundColor: 'var(--bg-canvas)', borderBottom: '1px solid var(--border-default)' }}>
+                            <th style={{ padding: '8px' }}>Dealer Name</th>
+                            <th style={{ padding: '8px', textAlign: 'right' }}>Target</th>
+                            <th style={{ padding: '8px', textAlign: 'right' }}>Sales</th>
+                            <th style={{ padding: '8px', textAlign: 'right', color: '#047857' }}>Collection</th>
+                            <th style={{ padding: '8px', textAlign: 'right', color: '#b91c1c' }}>Outstanding</th>
+                            <th style={{ padding: '8px', textAlign: 'right' }}>Credit Limit</th>
+                            <th style={{ padding: '8px', textAlign: 'right', color: '#15803d' }}>Avail. Credit</th>
+                            <th style={{ padding: '8px', textAlign: 'right', color: '#047857' }}>Collection %</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(drilldownData.dealers || drilldownData.breakdown?.dealers).map((d: any) => (
+                            <tr key={d.dealerId} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                              <td style={{ padding: '8px', fontWeight: 600 }}>{stripEntityCode(d.dealerName)}</td>
+                              <td style={{ padding: '8px', textAlign: 'right' }}>{formatPkr(d.target)}</td>
+                              <td style={{ padding: '8px', textAlign: 'right', fontWeight: 600, color: '#2563EB' }}>{formatPkr(d.sales)}</td>
+                              <td style={{ padding: '8px', textAlign: 'right', fontWeight: 700, color: '#047857' }}>{formatPkr(d.collection)}</td>
+                              <td style={{ padding: '8px', textAlign: 'right', fontWeight: 600, color: '#B91C1C' }}>{formatPkr(d.outstanding)}</td>
+                              <td style={{ padding: '8px', textAlign: 'right' }}>{formatPkr(d.creditLimit)}</td>
+                              <td style={{ padding: '8px', textAlign: 'right', fontWeight: 600, color: '#15803D' }}>{formatPkr(d.availableCredit)}</td>
+                              <td style={{ padding: '8px', textAlign: 'right', fontWeight: 700, color: '#059669' }}>{formatCollectionPercent(Number(d.collection || 0), Number(d.sales || 0))}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </Card>
+                )}
 
                 {/* Policy Context */}
                 <Card style={{ padding: '16px', backgroundColor: 'var(--bg-canvas)' }}>
@@ -1309,7 +1378,7 @@ export const EmployeeCostView: React.FC = () => {
               >
                 {employees.map((emp) => (
                   <option key={emp.id} value={emp.id}>
-                    {emp.name} ({emp.employeeCode} - {emp.territory})
+                    {stripEntityCode(emp.name)} — {stripEntityCode(emp.territory)}
                   </option>
                 ))}
               </select>

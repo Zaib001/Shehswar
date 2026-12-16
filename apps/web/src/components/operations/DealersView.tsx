@@ -162,7 +162,7 @@ const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
   };
 
   const fullDisplayTitle = selectedOption
-    ? `${selectedOption.code ? `[${selectedOption.code}] ` : ''}${selectedOption.label}${selectedOption.sublabel ? ` (${selectedOption.sublabel})` : ''}`
+    ? `${selectedOption.label}${selectedOption.sublabel ? ` (${selectedOption.sublabel})` : ''}`
     : '';
 
   return (
@@ -242,11 +242,6 @@ const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
         >
           {selectedOption ? (
             <>
-              {selectedOption.code && (
-                <span style={{ fontWeight: 600, color: 'var(--color-primary, #1e40af)', marginRight: '6px' }}>
-                  {selectedOption.code}
-                </span>
-              )}
               {selectedOption.label}
               {selectedOption.sublabel && (
                 <span style={{ color: '#64748b', fontSize: '11px', marginLeft: '6px' }}>
@@ -385,11 +380,6 @@ const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
                           whiteSpace: 'nowrap',
                         }}
                       >
-                        {opt.code && (
-                          <span style={{ fontWeight: 700, color: '#2563eb', marginRight: '6px' }}>
-                            {opt.code}
-                          </span>
-                        )}
                         {opt.label}
                       </div>
                       {opt.sublabel && (
@@ -744,7 +734,7 @@ export const DealersView: React.FC<DealersViewProps> = ({ onNavigateToCreateOrde
 
       showToast({
         title: 'Dealer Updated',
-        message: `Changes saved for ${dealerToEdit.name} (${dealerToEdit.code})`,
+        message: `Changes saved for ${dealerToEdit.name}`,
         type: 'success',
       });
       setIsEditModalOpen(false);
@@ -787,7 +777,7 @@ export const DealersView: React.FC<DealersViewProps> = ({ onNavigateToCreateOrde
       await ApiClient.delete(`/api/v1/dealers/${dealerToDelete.id}?force=true`);
       showToast({
         title: 'Dealer Deleted',
-        message: `Dealer ${dealerToDelete.name} (${dealerToDelete.code}) and all related records were permanently deleted`,
+        message: `Dealer ${dealerToDelete.name} and all related records were permanently deleted`,
         type: 'success',
       });
       setIsDeleteModalOpen(false);
@@ -1229,7 +1219,7 @@ export const DealersView: React.FC<DealersViewProps> = ({ onNavigateToCreateOrde
       >
         <div style={{ padding: '6px 10px', borderBottom: '1px solid #f1f5f9', marginBottom: '2px' }}>
           <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-            Actions: {d.code}
+            Dealer Actions
           </div>
           <div style={{ fontSize: '12px', fontWeight: 600, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {d.name}
@@ -1657,7 +1647,7 @@ export const DealersView: React.FC<DealersViewProps> = ({ onNavigateToCreateOrde
       <Modal
         isOpen={isEditModalOpen}
         onClose={() => setIsEditModalOpen(false)}
-        title={`Edit Dealer Profile — ${dealerToEdit?.code}`}
+        title={`Edit Dealer Profile — ${dealerToEdit?.name || ''}`}
         size="lg"
         footer={
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
@@ -1878,7 +1868,7 @@ export const DealersView: React.FC<DealersViewProps> = ({ onNavigateToCreateOrde
             </div>
             <div>
               <div style={{ fontWeight: 700, fontSize: '15px', color: '#0f172a' }}>
-                {dealerToDelete?.name} ({dealerToDelete?.code})
+                {dealerToDelete?.name}
               </div>
               <div style={{ fontSize: '12px', color: '#64748b' }}>
                 City: {dealerToDelete?.city || 'N/A'} • Territory: {dealerToDelete?.territory?.name || 'Unassigned'}
@@ -1932,7 +1922,7 @@ export const DealersView: React.FC<DealersViewProps> = ({ onNavigateToCreateOrde
       <Modal
         isOpen={isHistoryModalOpen}
         onClose={() => setIsHistoryModalOpen(false)}
-        title={`Assignment History — ${selectedDealerForHistory?.name} (${selectedDealerForHistory?.code})`}
+        title={`Assignment History — ${selectedDealerForHistory?.name || ''}`}
         footer={
           <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
             <Button variant="outline" size="sm" onClick={() => window.print()}>

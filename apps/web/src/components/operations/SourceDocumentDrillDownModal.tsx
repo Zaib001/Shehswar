@@ -601,7 +601,7 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
                   {doc.warehouse && (
                     <div>
                       <span style={{ color: '#64748B' }}>Warehouse:</span>{' '}
-                      <strong style={{ color: '#0F172A' }}>{doc.warehouse.name} ({doc.warehouse.code})</strong>
+                      <strong style={{ color: '#0F172A' }}>{doc.warehouse.name}</strong>
                     </div>
                   )}
                   <div>

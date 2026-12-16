@@ -227,7 +227,7 @@ export const ControlAuditView: React.FC = () => {
             >
               {companies.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name} ({c.code})
+                  {c.name}
                 </option>
               ))}
             </select>

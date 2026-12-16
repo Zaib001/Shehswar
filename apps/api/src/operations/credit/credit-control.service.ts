@@ -15,6 +15,12 @@ import { Injectable, Logger, BadRequestException, NotFoundException } from '@nes
 import { PrismaService } from '../../core/database/prisma.service';
 import { v7 as uuidv7 } from 'uuid';
 import { AuthUser, CreditLevel, CreditStatus, CreditCheckResult, CreditCheckLevelResult } from '@shehswar/types';
+import {
+  CollectionMetricsService,
+  computeCollectionPercent,
+  roundMoney,
+  stripInternalEntityCode,
+} from '../ledger/collection-metrics.service';
 
 export interface CreditCheckInput {
   companyId: string;
@@ -51,7 +57,10 @@ export interface CreateCreditOverrideDto {
 export class CreditControlService {
   private readonly logger = new Logger(CreditControlService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly collectionMetrics: CollectionMetricsService,
+  ) {}
 
   /**
    * Authoritative exposure calculation: aggregated from underlying dealer ledgers
@@ -1037,6 +1046,14 @@ export class CreditControlService {
     if (params.startDate) dateFilter.gte = new Date(params.startDate);
     if (params.endDate) dateFilter.lte = new Date(params.endDate);
 
+    // Authoritative dealer collections in scope (Cash/Bank + eligible PR cash minus PR expenses, zero double-counting)
+    const collectionData = await this.collectionMetrics.getDealerCollections({
+      companyId,
+      dealerIds: dealers.map((d) => d.id),
+      startDate: params.startDate ? new Date(params.startDate) : undefined,
+      endDate: params.endDate ? new Date(params.endDate) : undefined,
+    });
+
     const reportItems = await Promise.all(
       dealers.map(async (d) => {
         const exposure = Math.max(0, Number(d.currentBalance || 0));
@@ -1048,6 +1065,7 @@ export class CreditControlService {
           companyId,
           dealerId: d.id,
           postingStatus: 'POSTED',
+          isDeliveryChallan: { not: true },
           ...(params.startDate || params.endDate ? { invoiceDate: dateFilter } : {}),
         };
         const invoices = await this.prisma.salesInvoice.findMany({
@@ -1057,38 +1075,26 @@ export class CreditControlService {
         const grossSales = invoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
 
         let returnsTotal = 0;
-        const invIds = invoices.map((i) => i.id);
-        if (invIds.length > 0) {
-          const returns = await this.prisma.salesReturn.findMany({
-            where: {
-              companyId,
-              salesInvoiceId: { in: invIds },
-              postingStatus: 'POSTED',
-              ...(params.startDate || params.endDate ? { returnDate: dateFilter } : {}),
-            },
-            select: { netAmount: true },
-          });
-          returnsTotal = returns.reduce((sum, r) => sum + Number(r.netAmount || 0), 0);
-        }
-        const netSales = Math.max(0, grossSales - returnsTotal);
-
-        // Collections for this dealer
-        const collWhere: any = {
-          companyId,
-          dealerId: d.id,
-          status: 'POSTED',
-          ...(params.startDate || params.endDate ? { paymentDate: dateFilter } : {}),
-        };
-        const payments = await this.prisma.dealerPaymentReceipt.findMany({
-          where: collWhere,
-          select: { amount: true },
+        const returns = await this.prisma.salesReturn.findMany({
+          where: {
+            companyId,
+            dealerId: d.id,
+            postingStatus: 'POSTED',
+            ...(params.startDate || params.endDate ? { returnDate: dateFilter } : {}),
+          },
+          select: { netAmount: true },
         });
-        const collections = payments.reduce((sum: number, p: any) => sum + Number(p.amount || 0), 0);
+        returnsTotal = returns.reduce((sum, r) => sum + Number(r.netAmount || 0), 0);
+        const netSales = roundMoney(grossSales - returnsTotal);
+
+        // Authoritative Collections for this dealer
+        const collections = roundMoney(collectionData.byDealerId.get(d.id) || 0);
+        const collectionPercent = computeCollectionPercent(collections, netSales);
 
         // Credit percentage calculation
         let creditPercentage = 0;
         let status = 'WITHIN_LIMIT';
-        const maxAllowedCredit = Math.round(netSales * (maxCreditPercent / 100) * 100) / 100;
+        const maxAllowedCredit = Math.round(Math.max(0, netSales) * (maxCreditPercent / 100) * 100) / 100;
         const availableCredit = Math.max(0, maxAllowedCredit - exposure);
 
         if (netSales <= 0) {
@@ -1109,23 +1115,24 @@ export class CreditControlService {
 
         return {
           id: d.id,
-          dealerName: d.name,
+          dealerName: stripInternalEntityCode(d.name) || d.name,
           dealerCode: d.code,
           officerId: d.assignedOfficer?.id || null,
           officerName: d.assignedOfficer ? `${d.assignedOfficer.firstName} ${d.assignedOfficer.lastName}` : 'Unassigned',
           territoryId: d.territoryId,
-          territoryName: d.territory?.name || 'Unassigned',
+          territoryName: stripInternalEntityCode(d.territory?.name || 'Unassigned') || 'Unassigned',
           zoneId: d.territory?.zoneId,
-          zoneName: d.territory?.zone?.name || 'Unassigned',
+          zoneName: stripInternalEntityCode(d.territory?.zone?.name || 'Unassigned') || 'Unassigned',
           regionId: d.territory?.zone?.regionId,
-          regionName: d.territory?.zone?.region?.name || 'Unassigned',
-          netSales: Math.round(netSales * 100) / 100,
-          collections: Math.round(collections * 100) / 100,
-          outstandingCredit: Math.round(exposure * 100) / 100,
+          regionName: stripInternalEntityCode(d.territory?.zone?.region?.name || 'Unassigned') || 'Unassigned',
+          netSales,
+          collections,
+          collectionPercent,
+          outstandingCredit: roundMoney(exposure),
           creditPercentage,
           maxCreditPercentage: maxCreditPercent,
           maxAllowedCredit,
-          availableCredit: Math.round(availableCredit * 100) / 100,
+          availableCredit: roundMoney(availableCredit),
           status,
         };
       }),
@@ -1140,15 +1147,17 @@ export class CreditControlService {
     const totalCollections = filtered.reduce((s, i) => s + i.collections, 0);
     const totalOutstanding = filtered.reduce((s, i) => s + i.outstandingCredit, 0);
     const overallCreditPercentage = totalSales > 0 ? Math.round((totalOutstanding / totalSales) * 10000) / 100 : 0;
+    const overallCollectionPercent = computeCollectionPercent(totalCollections, totalSales);
     const creditLockCount = filtered.filter((i) => i.status === 'CREDIT_LOCK').length;
     const nearLimitCount = filtered.filter((i) => i.status === 'NEAR_LIMIT' || i.status === 'LIMIT_REACHED').length;
 
     return {
       summary: {
         totalDealers: filtered.length,
-        totalSales: Math.round(totalSales * 100) / 100,
-        totalCollections: Math.round(totalCollections * 100) / 100,
-        totalOutstanding: Math.round(totalOutstanding * 100) / 100,
+        totalSales: roundMoney(totalSales),
+        totalCollections: roundMoney(totalCollections),
+        collectionPercent: overallCollectionPercent,
+        totalOutstanding: roundMoney(totalOutstanding),
         overallCreditPercentage,
         defaultMaxCreditPercentage: 20.0,
         creditLockCount,

@@ -278,7 +278,6 @@ export const IntercompanyTransferView: React.FC = () => {
         value: c.id,
         label: c.name,
         badge: c.isParent ? 'PARENT / MFR' : 'ENTITY',
-        subtext: `Code: ${c.code}`,
         searchTerms: `${c.name} ${c.code}`,
       })),
     [companies],
@@ -292,7 +291,6 @@ export const IntercompanyTransferView: React.FC = () => {
           value: c.id,
           label: c.name,
           badge: 'CHILD DISTRIBUTOR',
-          subtext: `Code: ${c.code}`,
           searchTerms: `${c.name} ${c.code}`,
         })),
     [companies, fromCompanyId],
@@ -304,7 +302,6 @@ export const IntercompanyTransferView: React.FC = () => {
         value: w.id,
         label: w.name,
         badge: 'STOCK OUT',
-        subtext: `Code: ${w.code}`,
         searchTerms: `${w.name} ${w.code}`,
       })),
     [availableParentWarehouses],
@@ -316,7 +313,6 @@ export const IntercompanyTransferView: React.FC = () => {
         value: w.id,
         label: w.name,
         badge: 'STOCK IN',
-        subtext: `Code: ${w.code}`,
         searchTerms: `${w.name} ${w.code}`,
       })),
     [availableChildWarehouses],
@@ -327,7 +323,7 @@ export const IntercompanyTransferView: React.FC = () => {
     return sourceStock.map((s) => ({
       value: s.finishedProductId,
       label: `${s.productName} (${s.packSize})`,
-      subtext: `Code: ${s.productCode} • Batch: ${s.batchNumber} • Avail: ${s.availableStock} • Cost: PKR ${s.unitCost.toLocaleString()}`,
+      subtext: `Batch: ${s.batchNumber} • Avail: ${s.availableStock} • Cost: PKR ${s.unitCost.toLocaleString()}`,
       badge: `${s.availableStock} in stock`,
       searchTerms: `${s.productCode} ${s.productName} ${s.batchNumber} ${s.packSize}`,
     }));
@@ -1326,8 +1322,6 @@ export const IntercompanyTransferView: React.FC = () => {
                                     alignItems: 'center',
                                   }}
                                 >
-                                  <span>{item.productCode}</span>
-                                  <span>•</span>
                                   <span style={{ color: 'var(--color-primary)' }}>{item.packSize}</span>
                                 </div>
                               </td>
@@ -1875,9 +1869,6 @@ export const IntercompanyTransferView: React.FC = () => {
                             <tr key={p.productId} style={{ borderBottom: '1px solid var(--border-default)' }}>
                               <td style={{ padding: '8px 10px' }}>
                                 <div style={{ fontWeight: 600 }}>{p.productName}</div>
-                                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                                  {p.productCode}
-                                </div>
                               </td>
                               <td style={{ padding: '8px 10px', color: 'var(--text-muted)' }}>
                                 {p.packSize}
@@ -1980,7 +1971,7 @@ export const IntercompanyTransferView: React.FC = () => {
                         .filter((c) => !c.isParent && c.code !== 'COMP-SHEHSWAR')
                         .map((c) => (
                           <option key={c.id} value={c.id}>
-                            {c.code} - {c.name}
+                            {c.name}
                           </option>
                         ))}
                     </select>
@@ -2105,7 +2096,7 @@ export const IntercompanyTransferView: React.FC = () => {
                               <td style={{ padding: '8px 10px' }}>
                                 <div style={{ fontWeight: 600 }}>{it.productName}</div>
                                 <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                                  {it.productCode} • {it.packSize}
+                                  {it.packSize}
                                 </div>
                               </td>
                               <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 600 }}>

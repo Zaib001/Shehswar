@@ -48,6 +48,7 @@ import { ExpenseManagementController } from './finance/expense-management.contro
 // Services
 import { InventoryService } from './inventory/inventory.service';
 import { DealerLedgerService } from './ledger/dealer-ledger.service';
+import { CollectionMetricsService } from './ledger/collection-metrics.service';
 import { VendorLedgerService } from './ledger/vendor-ledger.service';
 import { LedgerDrilldownService } from './ledger/ledger-drilldown.service';
 import { CostingService } from './costing/costing.service';
@@ -105,6 +106,7 @@ import { ExpenseManagementService } from './finance/expense-management.service';
   providers: [
     InventoryService,
     DealerLedgerService,
+    CollectionMetricsService,
     VendorLedgerService,
     LedgerDrilldownService,
     CostingService,
@@ -130,6 +132,7 @@ import { ExpenseManagementService } from './finance/expense-management.service';
   exports: [
     InventoryService,
     DealerLedgerService,
+    CollectionMetricsService,
     VendorLedgerService,
     LedgerDrilldownService,
     CostingService,

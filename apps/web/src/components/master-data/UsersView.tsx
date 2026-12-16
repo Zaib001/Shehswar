@@ -398,7 +398,7 @@ interface MarketAssignmentItem {
       header: 'Employee Profile',
       cell: ({ row }: any) => {
         const emp = employees.find((e) => e.id === row.original.employeeId);
-        return <span>{emp ? `${emp.employeeCode} (${emp.position})` : 'System User'}</span>;
+        return <span>{emp ? `${emp.firstName || ''} ${emp.lastName || ''}`.trim() + (emp.position ? ` (${emp.position})` : '') : 'System User'}</span>;
       },
     },
     {
@@ -1001,7 +1001,7 @@ interface MarketAssignmentItem {
                               <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0' }}>
                                 <td style={{ padding: '8px 12px', fontWeight: 600 }}>{a.roleScope}</td>
                                 <td style={{ padding: '8px 12px' }}>
-                                  {t ? `${t.name} (${t.code})` : z ? `${z.name} (${z.code})` : reg ? `${reg.name} (${reg.code})` : '—'}
+                                  {t ? t.name : z ? z.name : reg ? reg.name : '—'}
                                 </td>
                                 <td style={{ padding: '8px 12px' }}>
                                   <span style={{ color: a.isPrimary ? '#059669' : '#64748b', fontWeight: 600 }}>
@@ -1319,7 +1319,7 @@ interface MarketAssignmentItem {
                           <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0' }}>
                             <td style={{ padding: '8px 12px', fontWeight: 600 }}>{a.roleScope}</td>
                             <td style={{ padding: '8px 12px' }}>
-                              {t ? `${t.name} (${t.code})` : z ? `${z.name} (${z.code})` : reg ? `${reg.name} (${reg.code})` : '—'}
+                              {t ? t.name : z ? z.name : reg ? reg.name : '—'}
                             </td>
                             <td style={{ padding: '8px 12px' }}>
                               <span style={{ color: a.isPrimary ? '#059669' : '#64748b', fontWeight: 600 }}>
@@ -1437,7 +1437,7 @@ interface MarketAssignmentItem {
               </div>
               <div>
                 <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Linked Employee</span>
-                <div style={{ fontWeight: 600 }}>{employee ? `${employee.employeeCode} - ${employee.firstName} ${employee.lastName} (${employee.position})` : 'System User (No Employee Link)'}</div>
+                <div style={{ fontWeight: 600 }}>{employee ? `${employee.firstName} ${employee.lastName}${employee.position ? ` (${employee.position})` : ''}` : 'System User (No Employee Link)'}</div>
               </div>
               <div>
                 <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Sales Target</span>

@@ -27,6 +27,49 @@ export interface ColumnDef<T> {
   priority?: 'high' | 'medium' | 'low';
 }
 
+const HIDDEN_INTERNAL_CODE_KEYS = new Set([
+  'code',
+  'productCode',
+  'materialCode',
+  'vendorCode',
+  'dealerCode',
+  'employeeCode',
+  'warehouseCode',
+  'regionCode',
+  'zoneCode',
+  'territoryCode',
+  'partyCode',
+  'expenseHeadCode',
+  'companyCode',
+  'plantCode',
+  'departmentCode',
+  'sku',
+]);
+
+function isHiddenEntityCodeColumn<T>(col: ColumnDef<T>, idx: number): boolean {
+  const key = getColKey(col, idx);
+  if (HIDDEN_INTERNAL_CODE_KEYS.has(key)) {
+    const headerText = typeof col.header === 'string' ? col.header : typeof col.label === 'string' ? col.label : '';
+    // Keep functional references like Scheme Code, Account Code, Voucher/Invoice/PR/Batch
+    if (/scheme|account|voucher|invoice|batch|pr\b|order|receipt|formula/i.test(headerText)) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function deepValueMatches(val: any, term: string, depth = 0): boolean {
+  if (val === null || val === undefined || depth > 2) return false;
+  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+    return String(val).toLowerCase().includes(term);
+  }
+  if (typeof val === 'object' && !Array.isArray(val)) {
+    return Object.values(val).some((v) => deepValueMatches(v, term, depth + 1));
+  }
+  return false;
+}
+
 export function getColKey<T>(col: ColumnDef<T>, idx: number = 0): string {
   return String(col.key || col.id || col.accessorKey || `col-${idx}`);
 }
@@ -93,22 +136,25 @@ export function DataTable<T extends Record<string, any>>({
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
   const [currentPage, setCurrentPage] = useState(1);
-  const [visibleColumns, setVisibleColumns] = useState<string[]>(columns.map((c, idx) => getColKey(c, idx)));
+  const [visibleColumns, setVisibleColumns] = useState<string[]>(
+    columns
+      .map((c, idx) => ({ col: c, idx, key: getColKey(c, idx) }))
+      .filter(({ col, idx }) => !isHiddenEntityCodeColumn(col, idx))
+      .map(({ key }) => key),
+  );
   const [showColMenu, setShowColMenu] = useState(false);
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
 
-  // Filter Data
+  // Filter Data (always searches hidden internal entity codes even when columns are hidden)
   const filteredData = useMemo(() => {
     if (!searchTerm.trim()) return data;
     const term = searchTerm.toLowerCase();
 
     return data.filter((item) => {
-      if (searchField) {
-        return searchField(item).toLowerCase().includes(term);
+      if (searchField && searchField(item).toLowerCase().includes(term)) {
+        return true;
       }
-      return Object.values(item).some(
-        (val) => val !== null && val !== undefined && String(val).toLowerCase().includes(term),
-      );
+      return Object.values(item).some((val) => deepValueMatches(val, term));
     });
   }, [data, searchTerm, searchField]);
 

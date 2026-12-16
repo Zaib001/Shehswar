@@ -260,7 +260,7 @@ export const FinanceView: React.FC = () => {
               <option value="ALL">All Companies (Consolidated Group)</option>
               {companies.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name} ({c.code})
+                  {c.name}
                 </option>
               ))}
             </select>

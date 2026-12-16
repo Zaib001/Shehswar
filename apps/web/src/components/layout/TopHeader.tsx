@@ -429,7 +429,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onToggleSidebar, onOpenCom
                           <div>
                             <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
                               <span>{c.name}</span>
-                              <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>({c.code})</span>
                             </div>
                             <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '1px' }}>
                               {c.isParent

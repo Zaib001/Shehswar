@@ -240,7 +240,7 @@ export const ProductAutocompleteInput: React.FC<ProductAutocompleteInputProps> =
   }, [isOpen, onBlurRow]);
 
   const handleSelect = (option: ProductOption) => {
-    const display = option.code ? `[${option.code}] ${option.name}` : option.name;
+    const display = option.name;
     setSearchQuery(display);
     setIsOpen(false);
     setIsFocused(false);
@@ -417,22 +417,6 @@ export const ProductAutocompleteInput: React.FC<ProductAutocompleteInputProps> =
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                    {opt.code && (
-                      <span
-                        style={{
-                          fontFamily: 'var(--font-mono)',
-                          fontSize: '11px',
-                          fontWeight: 700,
-                          color: '#059669',
-                          backgroundColor: '#e6f4ea',
-                          padding: '2px 6px',
-                          borderRadius: '4px',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {opt.code}
-                      </span>
-                    )}
                     <span
                       style={{
                         fontSize: '13px',
@@ -2502,7 +2486,7 @@ export const PurchaseOrdersView: React.FC<PurchaseOrdersViewProps> = ({ onConver
                           >
                             {warehouses.map((w) => (
                               <option key={w.id} value={w.id}>
-                                {w.code} - {w.name}
+                                {w.name}
                               </option>
                             ))}
                           </select>

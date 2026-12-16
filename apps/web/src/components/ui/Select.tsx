@@ -3,6 +3,16 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { IconChevronDown, IconCheck, IconClose, IconSearch } from '../icons';
+import { stripEntityCode } from '../../lib/display-cleanup';
+
+const SELECT_ENTITY_CODE_BADGE_RE = /^(?!(?:PR|SI|SO|SR|INV|JV|PO|GRN|GP|DRCPT|VPAY|IC|REV|BATCH)[-_])[A-Z]{1,6}[-_]\d{2,10}(?:[-_][A-Z0-9]{1,6})?$/i;
+
+function isInternalSelectCodeBadge(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (SELECT_ENTITY_CODE_BADGE_RE.test(t)) return true;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t);
+}
 
 export interface SelectOption {
   label: string | any;
@@ -440,7 +450,7 @@ export const Select: React.FC<SelectProps> = ({
                   }}
                 >
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {safeFormatValue(opt?.label || v)}
+                    {stripEntityCode(safeFormatValue(opt?.label || v))}
                   </span>
                   <button
                     type="button"
@@ -471,9 +481,9 @@ export const Select: React.FC<SelectProps> = ({
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
               }}
-              title={safeFormatValue(selectedOptionObj?.label || selectedValues[0])}
+              title={stripEntityCode(safeFormatValue(selectedOptionObj?.label || selectedValues[0]))}
             >
-              {safeFormatValue(selectedOptionObj?.label || selectedValues[0])}
+              {stripEntityCode(safeFormatValue(selectedOptionObj?.label || selectedValues[0]))}
             </span>
           )}
         </div>
@@ -719,17 +729,17 @@ export const Select: React.FC<SelectProps> = ({
                   >
                     <div style={{ flex: 1, minWidth: 0, paddingRight: '8px' }}>
                       <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {safeFormatValue(opt.label)}
+                        {stripEntityCode(safeFormatValue(opt.label))}
                       </div>
                       {Boolean(opt.subtext) && Boolean(safeFormatSubtext(opt.subtext)) && (
                         <div style={{ fontSize: '11px', color: '#64748B', marginTop: '1px', fontWeight: 400 }}>
-                          {safeFormatSubtext(opt.subtext)}
+                          {stripEntityCode(safeFormatSubtext(opt.subtext))}
                         </div>
                       )}
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                      {opt.badge && (
+                      {opt.badge && !isInternalSelectCodeBadge(safeFormatValue(opt.badge)) && (
                         <span
                           style={{
                             fontSize: '10px',

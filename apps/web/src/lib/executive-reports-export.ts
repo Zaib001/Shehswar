@@ -10,6 +10,7 @@
  * 6. Group & Multi-Company Consolidated Drill-Down Report
  */
 import { resolveCompanyBranding } from './company-branding';
+import { stripEntityCode, formatCollectionPercent } from './display-cleanup';
 
 // Helper: Download CSV in browser
 export function downloadCsv(filename: string, headers: string[], rows: (string | number | boolean | null | undefined)[][]) {
@@ -301,16 +302,22 @@ export function exportEmployeeCostReportPdf(data: {
   employees: any[];
 }) {
   const sum = data.summary;
+  const totalCol = sum?.totalCollection ?? sum?.totalCollections ?? data.employees.reduce((s, e) => s + Number(e.totalCollection ?? e.collection ?? 0), 0);
+  const totalSales = sum?.totalSales ?? data.employees.reduce((s, e) => s + Number(e.sales || 0), 0);
+  const totalOut = sum?.totalOutstanding ?? data.employees.reduce((s, e) => s + Number(e.outstandingBalance ?? e.creditExposure ?? 0), 0);
+  const totalLim = sum?.totalCreditLimit ?? data.employees.reduce((s, e) => s + Number(e.creditLimit || 0), 0);
+  const totalAvail = sum?.availableCredit ?? Math.max(0, totalLim - totalOut);
+
   const kpisHtml = `
     <div class="kpi-grid">
-      <div class="kpi-card"><div class="kpi-label">Total Officers</div><div class="kpi-value">${sum?.totalEmployees ?? 0}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Net Sales (PKR)</div><div class="kpi-value">${formatPkr(sum?.totalSales)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total Officers</div><div class="kpi-value">${sum?.totalEmployees ?? data.employees.length}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total Net Sales</div><div class="kpi-value">${formatPkr(totalSales)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total Collection</div><div class="kpi-value" style="color: #047857;">${formatPkr(totalCol)} (${formatCollectionPercent(totalCol, totalSales)})</div></div>
+      <div class="kpi-card"><div class="kpi-label">Outstanding Balance</div><div class="kpi-value" style="color: #b91c1c;">${formatPkr(totalOut)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Available Credit</div><div class="kpi-value" style="color: #15803d;">${formatPkr(totalAvail)}</div></div>
       <div class="kpi-card"><div class="kpi-label">Posted Salaries</div><div class="kpi-value">${formatPkr(sum?.totalSalaries)}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Fuel Expenses</div><div class="kpi-value">${formatPkr(sum?.totalFuel)}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Other Expenses</div><div class="kpi-value">${formatPkr(sum?.totalOtherExpenses)}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Total Employee Cost</div><div class="kpi-value" style="color: #b91c1c;">${formatPkr(sum?.totalEmployeeCost)}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Average Cost %</div><div class="kpi-value">${sum?.averageCostPercentage ? sum.averageCostPercentage + '%' : '0%'}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Above Limit (13%)</div><div class="kpi-value" style="color: #b91c1c;">${sum?.employeesAboveLimit ?? 0}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total Expenses</div><div class="kpi-value">${formatPkr((sum?.totalFuel || 0) + (sum?.totalOtherExpenses || 0))}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Salary & Expense %</div><div class="kpi-value">${sum?.averageCostPercentage ? sum.averageCostPercentage + '%' : '0%'}</div></div>
     </div>
   `;
 
@@ -326,20 +333,22 @@ export function exportEmployeeCostReportPdf(data: {
           : e.status === 'LIMIT_EXCEEDED'
           ? 'badge-danger'
           : 'badge-neutral';
+      const colVal = Number(e.totalCollection ?? e.collection ?? 0);
+      const outVal = Number(e.outstandingBalance ?? e.creditExposure ?? 0);
 
       return `<tr>
         <td class="center">${idx + 1}</td>
-        <td><strong>${e.name}</strong><br><span style="font-size: 7pt; color: #64748b;">${e.employeeCode}</span></td>
-        <td>${e.territory}<br><span style="font-size: 7pt; color: #64748b;">${e.zone} / ${e.region}</span></td>
+        <td><strong>${stripEntityCode(e.name)}</strong><br><span style="font-size: 7pt; color: #64748b;">${stripEntityCode(e.territory)} / ${stripEntityCode(e.region)}</span></td>
+        <td class="num">${formatPkr(e.salesTarget)}</td>
         <td class="num" style="color: #0369a1; font-weight: 700;">${formatPkr(e.sales)}</td>
+        <td class="num" style="color: #047857; font-weight: 700;">${formatPkr(colVal)}</td>
+        <td class="num" style="color: #b91c1c; font-weight: 700;">${formatPkr(outVal)}</td>
+        <td class="num">${formatPkr(e.creditLimit)}</td>
+        <td class="num" style="color: #15803d; font-weight: 700;">${formatPkr(e.availableCredit)}</td>
+        <td class="num" style="color: #059669; font-weight: 700;">${formatCollectionPercent(colVal, Number(e.sales || 0))}</td>
         <td class="num">${formatPkr(e.salary)}</td>
-        <td class="num">${formatPkr(e.fuel)}</td>
-        <td class="num">${formatPkr(e.otherExpenses)}</td>
-        <td class="num" style="color: #b91c1c; font-weight: 700;">${formatPkr(e.totalCost)}</td>
-        <td class="center" style="font-weight: 700;">${e.costPercentage !== null ? e.costPercentage.toFixed(2) + '%' : 'N/A'}</td>
-        <td class="center">${e.maximumCostPercentage ? e.maximumCostPercentage.toFixed(1) + '%' : '13.0%'}</td>
-        <td class="num" style="color: ${e.remainingHeadroom < 0 ? '#b91c1c' : '#15803d'}; font-weight: 700;">${formatPkr(e.remainingHeadroom)}</td>
-        <td class="center">${e.targetAchievementPercent ? e.targetAchievementPercent.toFixed(1) + '%' : '0.0%'}</td>
+        <td class="num">${formatPkr((e.fuel || 0) + (e.otherExpenses || 0))}</td>
+        <td class="center" style="font-weight: 700;">${e.costPercentage !== null ? e.costPercentage.toFixed(2) + '%' : '0.00%'}</td>
         <td class="center"><span class="badge ${badgeCls}">${e.status}</span></td>
       </tr>`;
     })
@@ -350,25 +359,24 @@ export function exportEmployeeCostReportPdf(data: {
     <div class="notice">
       <strong>Company:</strong> ${branding.name} &nbsp;|&nbsp;
       <strong>Reporting Period:</strong> ${data.period || 'All Time / Year-to-Date'} &nbsp;|&nbsp;
-      <strong>Cost Policy:</strong> Maximum allowable cost ceiling = 13.00% &nbsp;|&nbsp;
-      <strong>Asset Rule:</strong> Vehicle bearings & asset maintenance strictly isolated from employee cost.
+      <strong>Cost Policy:</strong> Maximum allowable cost ceiling = 13.00%
     </div>
     ${kpisHtml}
     <table class="data-table">
       <thead>
         <tr>
-          <th style="width: 25px;" class="center">#</th>
+          <th style="width: 24px;" class="center">#</th>
           <th>Sales Officer</th>
-          <th>Territory / Region</th>
-          <th class="num">Net Sales</th>
+          <th class="num">Target</th>
+          <th class="num">Sales</th>
+          <th class="num">Collection</th>
+          <th class="num">Outstanding</th>
+          <th class="num">Credit Limit</th>
+          <th class="num">Avail. Credit</th>
+          <th class="num">Collection %</th>
           <th class="num">Salary</th>
-          <th class="num">Fuel</th>
-          <th class="num">Other</th>
-          <th class="num">Total Cost</th>
+          <th class="num">Expenses</th>
           <th class="center">Cost %</th>
-          <th class="center">Max %</th>
-          <th class="num">Headroom</th>
-          <th class="center">Target Achv %</th>
           <th class="center">Status</th>
         </tr>
       </thead>
@@ -968,53 +976,77 @@ export function exportConsolidatedDrillDownReportPdf(data: {
     [];
 
   const sum = rep.summary || rep.kpis || rep.totals || {};
-  const totalSales = sum.totalSales ?? rep.netSales ?? rep.grossSales ?? 0;
+  const totalTarget = sum.salesTarget ?? rep.salesTarget ?? rep.target ?? 0;
+  const totalSales = sum.totalSales ?? rep.sales ?? rep.netSales ?? rep.grossSales ?? 0;
   const totalCollections = sum.totalCollections ?? rep.collections ?? 0;
-  const totalOutstanding = sum.totalOutstanding ?? rep.outstandingCredit ?? 0;
+  const totalOutstanding = sum.totalOutstanding ?? rep.outstanding ?? rep.outstandingCredit ?? 0;
   const totalLimit = sum.totalCreditLimit ?? rep.creditLimit ?? 0;
-  const availCredit = sum.availableCredit ?? (totalLimit - totalOutstanding);
-  const netProfit = sum.netProfit ?? rep.grossProfit ?? 0;
+  const availCredit = sum.availableCredit ?? Math.max(0, totalLimit - totalOutstanding);
 
   const kpisHtml = `
     <div class="kpi-grid">
-      <div class="kpi-card"><div class="kpi-label">Gross / Net Sales</div><div class="kpi-value" style="color: #0369a1;">${formatPkr(totalSales)}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Collections Received</div><div class="kpi-value" style="color: #15803d; font-weight: 900;">${formatPkr(totalCollections)}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Outstanding Exposure</div><div class="kpi-value" style="color: #b45309;">${formatPkr(totalOutstanding)}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Total Credit Limit</div><div class="kpi-value">${formatPkr(totalLimit)}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Available Headroom</div><div class="kpi-value" style="color: #15803d;">${formatPkr(availCredit)}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Operating Margin / Profit</div><div class="kpi-value" style="color: #15803d;">${formatPkr(netProfit)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Sales Target</div><div class="kpi-value">${formatPkr(totalTarget)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total Sales</div><div class="kpi-value" style="color: #0369a1;">${formatPkr(totalSales)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total Collection</div><div class="kpi-value" style="color: #15803d; font-weight: 900;">${formatPkr(totalCollections)} (${formatCollectionPercent(Number(totalCollections), Number(totalSales))})</div></div>
+      <div class="kpi-card"><div class="kpi-label">Outstanding Balance</div><div class="kpi-value" style="color: #b45309;">${formatPkr(totalOutstanding)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Credit Limit</div><div class="kpi-value">${formatPkr(totalLimit)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Available Credit</div><div class="kpi-value" style="color: #15803d;">${formatPkr(availCredit)}</div></div>
     </div>
   `;
 
+  let gTarget = 0, gSales = 0, gCol = 0, gOut = 0, gLim = 0, gAvail = 0;
+
   const rowsHtml = rows
     .map((r: any, idx: number) => {
-      const name = r.name || r.title || r.company?.name || r.dealer?.name || 'Item ' + (idx + 1);
-      const sub = r.code || r.businessManager || r.areaManager || r.salesOfficer || r.level || '';
-      const sales = r.sales ?? r.netSales ?? r.totalSales ?? r.summary?.totalSales ?? 0;
-      const collections = r.collections ?? r.summary?.totalCollections ?? 0;
-      const outstanding = r.outstanding ?? r.outstandingCredit ?? r.summary?.totalOutstanding ?? 0;
-      const limit = r.creditLimit ?? r.limit ?? r.summary?.totalCreditLimit ?? 0;
-      const avail = r.availableCredit ?? r.summary?.availableCredit ?? (limit - outstanding);
+      const name = stripEntityCode(r.name || r.title || r.company?.name || r.dealer?.name || 'Item ' + (idx + 1));
+      const sub = r.businessManager || r.areaManager || r.salesOfficer || '';
+      const target = Number(r.salesTarget ?? r.target ?? r.summary?.salesTarget ?? 0);
+      const sales = Number(r.sales ?? r.netSales ?? r.totalSales ?? r.summary?.totalSales ?? 0);
+      const collections = Number(r.collections ?? r.totalCollection ?? r.summary?.totalCollections ?? 0);
+      const outstanding = Number(r.outstanding ?? r.outstandingCredit ?? r.summary?.totalOutstanding ?? 0);
+      const limit = Number(r.creditLimit ?? r.limit ?? r.summary?.totalCreditLimit ?? 0);
+      const avail = Number(r.availableCredit ?? r.summary?.availableCredit ?? Math.max(0, limit - outstanding));
+
+      gTarget += target;
+      gSales += sales;
+      gCol += collections;
+      gOut += outstanding;
+      gLim += limit;
+      gAvail += avail;
 
       return `<tr>
         <td class="center">${idx + 1}</td>
         <td><strong>${name}</strong>${sub ? `<br><span style="font-size: 7pt; color: #64748b;">${sub}</span>` : ''}</td>
+        <td class="num">${formatPkr(target)}</td>
         <td class="num" style="color: #0369a1; font-weight: 700;">${formatPkr(sales)}</td>
-        <td class="num" style="color: #15803d; font-weight: 600;">${formatPkr(collections)}</td>
+        <td class="num" style="color: #15803d; font-weight: 700;">${formatPkr(collections)}</td>
         <td class="num" style="color: #b45309; font-weight: 700;">${formatPkr(outstanding)}</td>
         <td class="num">${formatPkr(limit)}</td>
         <td class="num" style="color: ${avail < 0 ? '#b91c1c' : '#15803d'}; font-weight: 700;">${formatPkr(avail)}</td>
-        <td class="center"><span class="badge ${avail > 0 ? 'badge-success' : 'badge-danger'}">${avail > 0 ? 'Active' : 'Credit Hold'}</span></td>
+        <td class="num" style="color: #059669; font-weight: 700;">${formatCollectionPercent(collections, sales)}</td>
       </tr>`;
     })
     .join('');
 
-  const breadcrumbsTrail = (data.breadcrumbs || []).map((b) => b.name).join(' → ');
+  const grandTotalRow = rows.length > 0 ? `
+      <tr style="background: #f1f5f9; font-weight: 800; border-top: 2px solid #0f172a;">
+        <td colspan="2" class="num" style="text-align: left; padding-left: 8px;">GRAND TOTAL</td>
+        <td class="num">${formatPkr(gTarget)}</td>
+        <td class="num" style="color: #0369a1;">${formatPkr(gSales)}</td>
+        <td class="num" style="color: #15803d;">${formatPkr(gCol)}</td>
+        <td class="num" style="color: #b45309;">${formatPkr(gOut)}</td>
+        <td class="num">${formatPkr(gLim)}</td>
+        <td class="num" style="color: #15803d;">${formatPkr(gAvail)}</td>
+        <td class="num" style="color: #059669;">${formatCollectionPercent(gCol, gSales)}</td>
+      </tr>
+  ` : '';
+
+  const breadcrumbsTrail = (data.breadcrumbs || []).map((b) => stripEntityCode(b.name)).join(' → ');
 
   const branding = resolveCompanyBranding();
   const body = `
     <div class="notice">
-      <strong>Hierarchy Scope:</strong> ${data.scopeTitle || `${branding.name} Consolidated`} &nbsp;|&nbsp;
+      <strong>Hierarchy Scope:</strong> ${stripEntityCode(data.scopeTitle) || `${branding.name} Consolidated`} &nbsp;|&nbsp;
       <strong>Period:</strong> ${data.period || 'Current Fiscal Period'} &nbsp;|&nbsp;
       <strong>Path:</strong> ${breadcrumbsTrail || 'Consolidated Group Root'}
     </div>
@@ -1022,18 +1054,20 @@ export function exportConsolidatedDrillDownReportPdf(data: {
     <table class="data-table">
       <thead>
         <tr>
-          <th style="width: 25px;" class="center">#</th>
-          <th>Subordinate Unit / Entity</th>
-          <th class="num">Net Sales</th>
-          <th class="num">Collections</th>
-          <th class="num">Outstanding Exposure</th>
+          <th style="width: 24px;" class="center">#</th>
+          <th>Name</th>
+          <th class="num">Target</th>
+          <th class="num">Sales</th>
+          <th class="num">Collection</th>
+          <th class="num">Outstanding</th>
           <th class="num">Credit Limit</th>
           <th class="num">Available Credit</th>
-          <th class="center">Status</th>
+          <th class="num">Collection %</th>
         </tr>
       </thead>
       <tbody>
         ${rowsHtml}
+        ${grandTotalRow}
       </tbody>
     </table>
   `;

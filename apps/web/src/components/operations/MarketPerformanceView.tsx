@@ -42,6 +42,7 @@ import {
   generateMarketPerformanceHtml,
   MarketPerformancePdfData,
 } from '../../lib/pdf-export';
+import { stripEntityCode, formatCollectionPercent } from '../../lib/display-cleanup';
 import {
   IconTrendingUp,
   IconPackage,
@@ -108,6 +109,24 @@ export const MarketPerformanceView: React.FC = () => {
 
   // Dealer Ledger Modal state for direct Tier 4 inspection
   const [selectedDealerForLedger, setSelectedDealerForLedger] = useState<any | null>(null);
+
+  // Sales Officer Ledger Drawer / Modal state
+  const [officerLedgerData, setOfficerLedgerData] = useState<any | null>(null);
+  const [officerLedgerLoading, setOfficerLedgerLoading] = useState<boolean>(false);
+
+  const openOfficerLedger = async (officerId: string) => {
+    if (!officerId || officerId === 'UNASSIGNED') return;
+    setOfficerLedgerLoading(true);
+    try {
+      const periodQuery = buildPeriodParams();
+      const res = await ApiClient.get<any>(`/api/v1/market-performance/officer/${officerId}?${periodQuery}`);
+      setOfficerLedgerData((res as any)?.data || res);
+    } catch {
+      setOfficerLedgerData(null);
+    } finally {
+      setOfficerLedgerLoading(false);
+    }
+  };
 
   // Build query string based on active period preset
   const buildPeriodParams = useCallback(() => {
@@ -466,216 +485,283 @@ export const MarketPerformanceView: React.FC = () => {
     if (!performanceData) return null;
     const periodLabel = performanceData?.period?.periodLabel || `${monthNames[selectedMonth - 1]} ${selectedYear}`;
 
-    if (currentLevel === 'GROUP') {
+    const colBadge = (collection: number, sales: number) => {
+      const pct = sales > 0 ? Math.round((collection / sales) * 10000) / 100 : 0;
       return {
-        tierName: 'Executive Provincial Total',
-        scopeTitle: 'Punjab Provincial Total — Operating Regions',
+        text: `${pct.toFixed(1)}%`,
+        align: 'right' as const,
+        isBadge: true,
+        badgeBg: pct >= 80 ? '#dcfce7' : pct >= 50 ? '#e0f2fe' : '#fef3c7',
+        badgeColor: pct >= 80 ? '#166534' : pct >= 50 ? '#0369a1' : '#92400e',
+      };
+    };
+
+    if (currentLevel === 'GROUP') {
+      const rowsList = performanceData.regions || [];
+      const grandTarget = rowsList.reduce((s: number, r: any) => s + Number(r.target || 0), 0);
+      const grandSales = rowsList.reduce((s: number, r: any) => s + Number(r.actualSales || 0), 0);
+      const grandCol = rowsList.reduce((s: number, r: any) => s + Number(r.totalCollection || 0), 0);
+      const grandOut = rowsList.reduce((s: number, r: any) => s + Number(r.outstandingBalance || 0), 0);
+      const grandLimit = rowsList.reduce((s: number, r: any) => s + Number(r.creditLimit || 0), 0);
+      const grandAvail = Math.max(0, grandLimit - grandOut);
+
+      return {
+        tierName: 'Executive Group / Company Performance',
+        scopeTitle: 'Operating Regions — Sales, Collection & Credit Report',
         periodLabel,
         kpis: [
-          { label: 'Total Net Revenue', value: fmtPKR(metrics.totalRevenue), sub: 'Posted Net Sales Only', color: 'var(--brand-primary)' },
-          { label: 'Total Credit Limit', value: fmtPKR(metrics.creditLimit), sub: 'Approved Dealer Credit', color: '#059669' },
-          { label: 'Quota Achievement', value: `${metrics.achievementPercent || 0}%`, sub: 'of assigned target', color: Number(metrics.achievementPercent) >= 100 ? '#10b981' : '#0284c7' },
-          { label: 'Total Quantity Sold', value: `${Number(metrics.totalQuantity || 0).toLocaleString()} units`, sub: 'Finished Goods' },
-          { label: 'Posted Invoices', value: `${Number(metrics.totalOrders || 0).toLocaleString()}`, sub: 'Zero draft leakage' },
-          { label: 'Active Dealers', value: `${Number(metrics.activeDealers || 0).toLocaleString()}`, sub: 'Purchased in period', color: '#10b981' },
-          { label: 'Avg Dealer Sales', value: fmtPKR(metrics.averageDealerSales), sub: 'Revenue / Active Dealers' },
+          { label: 'Sales Target', value: fmtPKR(metrics.target), sub: 'Assigned Quota' },
+          { label: 'Total Net Sales', value: fmtPKR(metrics.totalRevenue), sub: 'Posted Net Sales', color: 'var(--brand-primary)' },
+          { label: 'Total Collection', value: fmtPKR(metrics.totalCollection), sub: `${metrics.collectionPercent || 0}% Collection`, color: '#059669' },
+          { label: 'Outstanding Balance', value: fmtPKR(metrics.outstandingBalance), sub: 'Dealer Receivable', color: '#dc2626' },
+          { label: 'Credit Limit', value: fmtPKR(metrics.creditLimit), sub: 'Approved Exposure' },
+          { label: 'Available Credit', value: fmtPKR(metrics.availableCredit), sub: 'Remaining Limit', color: '#15803d' },
         ],
-        tableTitle: 'Regional Sales Roster (Tier 1: Regions)',
-        tableSubtitle: 'Provincial geographic rollup across Business Manager regions',
+        tableTitle: 'Region Performance Breakdown',
+        tableSubtitle: 'Dynamic rollup across all operating regions with Grand Total',
         headers: [
-          { label: 'Region', align: 'left', width: '16%' },
-          { label: 'Business Manager', align: 'left', width: '16%' },
-          { label: 'Zones', align: 'center', width: '6%' },
-          { label: 'Target (PKR)', align: 'right', width: '13%' },
-          { label: 'Credit Limit (PKR)', align: 'right', width: '13%' },
-          { label: 'Actual Sales (PKR)', align: 'right', width: '13%' },
-          { label: 'Achievement', align: 'center', width: '9%' },
-          { label: 'Active Dealers', align: 'center', width: '6%' },
-          { label: 'Avg Dealer Sales', align: 'right', width: '8%' },
+          { label: 'Region Name', align: 'left', width: '18%' },
+          { label: 'Target (PKR)', align: 'right', width: '11%' },
+          { label: 'Sales (PKR)', align: 'right', width: '12%' },
+          { label: 'Collection (PKR)', align: 'right', width: '12%' },
+          { label: 'Outstanding (PKR)', align: 'right', width: '12%' },
+          { label: 'Credit Limit', align: 'right', width: '12%' },
+          { label: 'Available Credit', align: 'right', width: '12%' },
+          { label: 'Collection %', align: 'right', width: '11%' },
         ],
-        rows: (performanceData.regions || []).map((r: any) => [
-          { text: `${r.regionName} (${r.regionCode || ''})`, bold: true },
-          { text: r.businessManager || 'Unassigned' },
-          { text: r.zonesCount, align: 'center' },
-          { text: fmtPKR(r.target), align: 'right' },
-          { text: fmtPKR(r.creditLimit), align: 'right' },
-          { text: fmtPKR(r.actualSales), align: 'right', bold: true },
-          {
-            text: Number(r.target) > 0 ? `${r.achievementPercent}%` : (Number(r.actualSales) > 0 ? 'Active (No Quota)' : 'No Target'),
-            align: 'center',
-            isBadge: true,
-            badgeBg: Number(r.target) > 0 ? (r.achievementPercent >= 100 ? '#dcfce7' : '#e0f2fe') : (Number(r.actualSales) > 0 ? '#dcfce7' : '#f1f5f9'),
-            badgeColor: Number(r.target) > 0 ? (r.achievementPercent >= 100 ? '#166534' : '#0369a1') : (Number(r.actualSales) > 0 ? '#166534' : '#64748b'),
-          },
-          { text: r.activeDealers, align: 'center' },
-          { text: fmtPKR(r.averageDealerSales), align: 'right' },
-        ]),
+        rows: [
+          ...rowsList.map((r: any) => [
+            { text: stripEntityCode(r.regionName), bold: true },
+            { text: fmtPKR(r.target), align: 'right' as const },
+            { text: fmtPKR(r.actualSales), align: 'right' as const, bold: true },
+            { text: fmtPKR(r.totalCollection), align: 'right' as const, bold: true },
+            { text: fmtPKR(r.outstandingBalance), align: 'right' as const },
+            { text: fmtPKR(r.creditLimit), align: 'right' as const },
+            { text: fmtPKR(r.availableCredit), align: 'right' as const },
+            colBadge(Number(r.totalCollection || 0), Number(r.actualSales || 0)),
+          ]),
+          [
+            { text: 'GRAND TOTAL', bold: true },
+            { text: fmtPKR(grandTarget), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandSales), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandCol), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandOut), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandLimit), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandAvail), align: 'right' as const, bold: true },
+            colBadge(grandCol, grandSales),
+          ],
+        ],
       };
     } else if (currentLevel === 'REGION') {
       const reg = performanceData.region || {};
+      const rowsList = performanceData.zones || [];
+      const grandTarget = rowsList.reduce((s: number, z: any) => s + Number(z.target || 0), 0);
+      const grandSales = rowsList.reduce((s: number, z: any) => s + Number(z.actualSales || 0), 0);
+      const grandCol = rowsList.reduce((s: number, z: any) => s + Number(z.totalCollection || 0), 0);
+      const grandOut = rowsList.reduce((s: number, z: any) => s + Number(z.outstandingBalance || 0), 0);
+      const grandLimit = rowsList.reduce((s: number, z: any) => s + Number(z.creditLimit || 0), 0);
+      const grandAvail = Math.max(0, grandLimit - grandOut);
+
       return {
-        tierName: 'Regional Scope',
-        scopeTitle: `${reg.name} Region`,
+        tierName: 'Region Performance Report',
+        scopeTitle: `${stripEntityCode(reg.name)} Region`,
         periodLabel,
         metaFields: [
+          { label: 'Region Name', value: stripEntityCode(reg.name) || '—' },
           { label: 'Business Manager', value: reg.businessManager || 'Unassigned' },
-          { label: 'Total Zones', value: `${(performanceData.zones || []).length}` },
+          { label: 'Total Zones', value: `${rowsList.length}` },
         ],
         kpis: [
-          { label: 'Regional Revenue', value: fmtPKR(metrics.totalRevenue), sub: 'Posted Net Sales Only', color: 'var(--brand-primary)' },
-          { label: 'Regional Target', value: fmtPKR(metrics.target), sub: 'Monthly Quota' },
-          { label: 'Regional Credit Limit', value: fmtPKR(metrics.creditLimit), sub: 'Approved Credit', color: '#059669' },
-          { label: 'Quota Achievement', value: `${metrics.achievementPercent || 0}%`, sub: 'of regional target', color: Number(metrics.achievementPercent) >= 100 ? '#10b981' : '#0284c7' },
-          { label: 'Active Dealers', value: `${Number(metrics.activeDealers || 0).toLocaleString()}`, sub: 'Regional Accounts', color: '#10b981' },
-          { label: 'Avg Dealer Sales', value: fmtPKR(metrics.averageDealerSales), sub: 'Average Order Size' },
+          { label: 'Sales Target', value: fmtPKR(metrics.target), sub: 'Regional Quota' },
+          { label: 'Total Sales', value: fmtPKR(metrics.totalRevenue), sub: 'Posted Net Sales', color: 'var(--brand-primary)' },
+          { label: 'Total Collection', value: fmtPKR(metrics.totalCollection), sub: `${metrics.collectionPercent || 0}% Collection`, color: '#059669' },
+          { label: 'Outstanding Balance', value: fmtPKR(metrics.outstandingBalance), sub: 'Receivable Exposure', color: '#dc2626' },
+          { label: 'Credit Limit', value: fmtPKR(metrics.creditLimit), sub: 'Approved Credit' },
+          { label: 'Available Credit', value: fmtPKR(metrics.availableCredit), sub: 'Remaining Credit', color: '#15803d' },
         ],
-        tableTitle: 'Zonal Breakdown (Tier 2: Zones)',
-        tableSubtitle: `Supervised by Business Manager: ${reg.businessManager}`,
+        tableTitle: 'Zone-wise Breakdown',
+        tableSubtitle: `Region: ${stripEntityCode(reg.name)} • Business Manager: ${reg.businessManager || 'Unassigned'}`,
         headers: [
-          { label: 'Zone', align: 'left', width: '18%' },
-          { label: 'Area Manager', align: 'left', width: '18%' },
-          { label: 'Territories', align: 'center', width: '8%' },
-          { label: 'Target (PKR)', align: 'right', width: '13%' },
-          { label: 'Credit Limit (PKR)', align: 'right', width: '13%' },
-          { label: 'Actual Sales (PKR)', align: 'right', width: '13%' },
-          { label: 'Achievement', align: 'center', width: '9%' },
-          { label: 'Active Dealers', align: 'center', width: '8%' },
+          { label: 'Zone Name', align: 'left', width: '18%' },
+          { label: 'Target (PKR)', align: 'right', width: '11%' },
+          { label: 'Sales (PKR)', align: 'right', width: '12%' },
+          { label: 'Collection (PKR)', align: 'right', width: '12%' },
+          { label: 'Outstanding (PKR)', align: 'right', width: '12%' },
+          { label: 'Credit Limit', align: 'right', width: '12%' },
+          { label: 'Available Credit', align: 'right', width: '12%' },
+          { label: 'Collection %', align: 'right', width: '11%' },
         ],
-        rows: (performanceData.zones || []).map((z: any) => [
-          { text: `${z.zoneName} (${z.zoneCode || ''})`, bold: true },
-          { text: z.areaManager || 'Unassigned' },
-          { text: z.territoriesCount, align: 'center' },
-          { text: fmtPKR(z.target), align: 'right' },
-          { text: fmtPKR(z.creditLimit), align: 'right' },
-          { text: fmtPKR(z.actualSales), align: 'right', bold: true },
-          {
-            text: Number(z.target) > 0 ? `${z.achievementPercent}%` : (Number(z.actualSales) > 0 ? 'Active (No Quota)' : 'No Target'),
-            align: 'center',
-            isBadge: true,
-            badgeBg: Number(z.target) > 0 ? (z.achievementPercent >= 100 ? '#dcfce7' : '#e0f2fe') : (Number(z.actualSales) > 0 ? '#dcfce7' : '#f1f5f9'),
-            badgeColor: Number(z.target) > 0 ? (z.achievementPercent >= 100 ? '#166534' : '#0369a1') : (Number(z.actualSales) > 0 ? '#166534' : '#64748b'),
-          },
-          { text: z.activeDealers, align: 'center' },
-        ]),
+        rows: [
+          ...rowsList.map((z: any) => [
+            { text: stripEntityCode(z.zoneName), bold: true },
+            { text: fmtPKR(z.target), align: 'right' as const },
+            { text: fmtPKR(z.actualSales), align: 'right' as const, bold: true },
+            { text: fmtPKR(z.totalCollection), align: 'right' as const, bold: true },
+            { text: fmtPKR(z.outstandingBalance), align: 'right' as const },
+            { text: fmtPKR(z.creditLimit), align: 'right' as const },
+            { text: fmtPKR(z.availableCredit), align: 'right' as const },
+            colBadge(Number(z.totalCollection || 0), Number(z.actualSales || 0)),
+          ]),
+          [
+            { text: 'GRAND TOTAL', bold: true },
+            { text: fmtPKR(grandTarget), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandSales), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandCol), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandOut), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandLimit), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandAvail), align: 'right' as const, bold: true },
+            colBadge(grandCol, grandSales),
+          ],
+        ],
       };
     } else if (currentLevel === 'ZONE') {
       const zone = performanceData.zone || {};
+      const rowsList = performanceData.territories || [];
+      const grandTarget = rowsList.reduce((s: number, t: any) => s + Number(t.target || 0), 0);
+      const grandSales = rowsList.reduce((s: number, t: any) => s + Number(t.actualSales || 0), 0);
+      const grandCol = rowsList.reduce((s: number, t: any) => s + Number(t.totalCollection || 0), 0);
+      const grandOut = rowsList.reduce((s: number, t: any) => s + Number(t.outstandingBalance || 0), 0);
+      const grandLimit = rowsList.reduce((s: number, t: any) => s + Number(t.creditLimit || 0), 0);
+      const grandAvail = Math.max(0, grandLimit - grandOut);
+
       return {
-        tierName: 'Zonal Scope',
-        scopeTitle: `${zone.name} Zone`,
+        tierName: 'Zone Performance Report',
+        scopeTitle: `${stripEntityCode(zone.name)} Zone`,
         periodLabel,
         metaFields: [
+          { label: 'Zone Name', value: stripEntityCode(zone.name) || '—' },
+          { label: 'Region Name', value: stripEntityCode(zone.regionName) || '—' },
           { label: 'Area Manager', value: zone.areaManager || 'Unassigned' },
-          { label: 'Parent Region', value: zone.regionName || '—' },
         ],
         kpis: [
-          { label: 'Zone Revenue', value: fmtPKR(metrics.totalRevenue), sub: 'Posted Net Sales Only', color: 'var(--brand-primary)' },
-          { label: 'Zone Target', value: fmtPKR(metrics.target), sub: 'Monthly Quota' },
-          { label: 'Zone Credit Limit', value: fmtPKR(metrics.creditLimit), sub: 'Approved Credit', color: '#059669' },
-          { label: 'Quota Achievement', value: `${metrics.achievementPercent || 0}%`, sub: 'of zonal target', color: Number(metrics.achievementPercent) >= 100 ? '#10b981' : '#0284c7' },
-          { label: 'Dealers (Active / Reg)', value: `${Number(metrics.activeDealers || 0).toLocaleString()} / ${Number(metrics.assignedDealers || metrics.activeDealers || 0).toLocaleString()}`, sub: 'Trading / Registered', color: '#10b981' },
+          { label: 'Sales Target', value: fmtPKR(metrics.target), sub: 'Zonal Quota' },
+          { label: 'Total Sales', value: fmtPKR(metrics.totalRevenue), sub: 'Posted Net Sales', color: 'var(--brand-primary)' },
+          { label: 'Total Collection', value: fmtPKR(metrics.totalCollection), sub: `${metrics.collectionPercent || 0}% Collection`, color: '#059669' },
+          { label: 'Outstanding Balance', value: fmtPKR(metrics.outstandingBalance), sub: 'Receivable Exposure', color: '#dc2626' },
+          { label: 'Credit Limit', value: fmtPKR(metrics.creditLimit), sub: 'Approved Credit' },
+          { label: 'Available Credit', value: fmtPKR(metrics.availableCredit), sub: 'Remaining Credit', color: '#15803d' },
         ],
-        tableTitle: 'Territories Breakdown (Tier 3: Territories)',
-        tableSubtitle: `Managed by Area Manager: ${zone.areaManager}`,
+        tableTitle: 'Territory-wise Breakdown',
+        tableSubtitle: `Zone: ${stripEntityCode(zone.name)} • Region: ${stripEntityCode(zone.regionName)}`,
         headers: [
-          { label: 'Territory', align: 'left', width: '20%' },
-          { label: 'Primary Sales Officer', align: 'left', width: '18%' },
-          { label: 'Target (PKR)', align: 'right', width: '14%' },
-          { label: 'Credit Limit (PKR)', align: 'right', width: '14%' },
-          { label: 'Actual Sales (PKR)', align: 'right', width: '14%' },
-          { label: 'Achievement', align: 'center', width: '9%' },
-          { label: 'Dealers (Active / Reg)', align: 'center', width: '11%' },
+          { label: 'Territory Name', align: 'left', width: '18%' },
+          { label: 'Target (PKR)', align: 'right', width: '11%' },
+          { label: 'Sales (PKR)', align: 'right', width: '12%' },
+          { label: 'Collection (PKR)', align: 'right', width: '12%' },
+          { label: 'Outstanding (PKR)', align: 'right', width: '12%' },
+          { label: 'Credit Limit', align: 'right', width: '12%' },
+          { label: 'Available Credit', align: 'right', width: '12%' },
+          { label: 'Collection %', align: 'right', width: '11%' },
         ],
-        rows: (performanceData.territories || []).map((t: any) => [
-          { text: `${t.territoryName} (${t.territoryCode || ''})`, bold: true },
-          { text: t.primaryOfficer || 'Direct' },
-          { text: fmtPKR(t.target), align: 'right' },
-          { text: fmtPKR(t.creditLimit), align: 'right' },
-          { text: fmtPKR(t.actualSales), align: 'right', bold: true },
-          {
-            text: Number(t.target) > 0 ? `${t.achievementPercent}%` : (Number(t.actualSales) > 0 ? 'Active (No Quota)' : 'No Target'),
-            align: 'center',
-            isBadge: true,
-            badgeBg: Number(t.target) > 0 ? (t.achievementPercent >= 100 ? '#dcfce7' : '#e0f2fe') : (Number(t.actualSales) > 0 ? '#dcfce7' : '#f1f5f9'),
-            badgeColor: Number(t.target) > 0 ? (t.achievementPercent >= 100 ? '#166534' : '#0369a1') : (Number(t.actualSales) > 0 ? '#166534' : '#64748b'),
-          },
-          { text: `${t.activeDealers ?? 0} / ${t.assignedDealers ?? 0}`, align: 'center' },
-        ]),
+        rows: [
+          ...rowsList.map((t: any) => [
+            { text: stripEntityCode(t.territoryName), bold: true },
+            { text: fmtPKR(t.target), align: 'right' as const },
+            { text: fmtPKR(t.actualSales), align: 'right' as const, bold: true },
+            { text: fmtPKR(t.totalCollection), align: 'right' as const, bold: true },
+            { text: fmtPKR(t.outstandingBalance), align: 'right' as const },
+            { text: fmtPKR(t.creditLimit), align: 'right' as const },
+            { text: fmtPKR(t.availableCredit), align: 'right' as const },
+            colBadge(Number(t.totalCollection || 0), Number(t.actualSales || 0)),
+          ]),
+          [
+            { text: 'GRAND TOTAL', bold: true },
+            { text: fmtPKR(grandTarget), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandSales), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandCol), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandOut), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandLimit), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandAvail), align: 'right' as const, bold: true },
+            colBadge(grandCol, grandSales),
+          ],
+        ],
       };
     } else if (currentLevel === 'TERRITORY') {
       const terr = performanceData.territory || {};
+      const rowsList = performanceData.dealers || [];
+      const grandTarget = rowsList.reduce((s: number, d: any) => s + Number(d.target || d.monthlyTarget || 0), 0);
+      const grandSales = rowsList.reduce((s: number, d: any) => s + Number(d.actualSales || 0), 0);
+      const grandCol = rowsList.reduce((s: number, d: any) => s + Number(d.totalCollection || 0), 0);
+      const grandOut = rowsList.reduce((s: number, d: any) => s + Number(d.outstandingBalance ?? d.usedCredit ?? 0), 0);
+      const grandLimit = rowsList.reduce((s: number, d: any) => s + Number(d.creditLimit || 0), 0);
+      const grandAvail = Math.max(0, grandLimit - grandOut);
+
       return {
-        tierName: 'Territory Scope',
-        scopeTitle: `${terr.name} Territory`,
+        tierName: 'Territory Performance Report',
+        scopeTitle: `${stripEntityCode(terr.name)} Territory`,
         periodLabel,
         metaFields: [
-          { label: 'Parent Zone', value: terr.zoneName || '—' },
-          { label: 'Primary Officer', value: terr.primaryOfficer || 'Unassigned' },
+          { label: 'Territory Name', value: stripEntityCode(terr.name) || '—' },
+          { label: 'Zone Name', value: stripEntityCode(terr.zoneName) || '—' },
+          { label: 'Region Name', value: stripEntityCode(terr.regionName) || '—' },
+          { label: 'Assigned Sales Officer', value: terr.assignedOfficer || terr.primaryOfficer || 'Unassigned' },
         ],
         kpis: [
-          { label: 'Territory Revenue', value: fmtPKR(metrics.totalRevenue), color: 'var(--brand-primary)' },
-          { label: 'Territory Target', value: fmtPKR(metrics.target) },
-          { label: 'Territory Credit Limit', value: fmtPKR(metrics.creditLimit), color: '#059669' },
-          { label: 'Quota Achievement', value: `${metrics.achievementPercent || 0}%`, color: Number(metrics.achievementPercent) >= 100 ? '#10b981' : '#0284c7' },
-          { label: 'Active Dealers', value: `${Number(metrics.activeDealers || 0).toLocaleString()}`, color: '#10b981' },
+          { label: 'Sales Target', value: fmtPKR(metrics.target), sub: 'Territory Quota' },
+          { label: 'Total Sales', value: fmtPKR(metrics.totalRevenue), sub: 'Posted Net Sales', color: 'var(--brand-primary)' },
+          { label: 'Total Collection', value: fmtPKR(metrics.totalCollection), sub: `${metrics.collectionPercent || 0}% Collection`, color: '#059669' },
+          { label: 'Outstanding Balance', value: fmtPKR(metrics.outstandingBalance), sub: 'Receivable Exposure', color: '#dc2626' },
+          { label: 'Credit Limit', value: fmtPKR(metrics.creditLimit), sub: 'Approved Credit' },
+          { label: 'Available Credit', value: fmtPKR(metrics.availableCredit), sub: 'Remaining Credit', color: '#15803d' },
         ],
-        tableTitle: 'Territory Dealers Network',
-        tableSubtitle: `Dealers belonging directly to ${terr.name}`,
+        tableTitle: 'Dealer-wise Breakdown',
+        tableSubtitle: `Territory: ${stripEntityCode(terr.name)} • Assigned Sales Officer: ${terr.assignedOfficer || terr.primaryOfficer || 'Unassigned'}`,
         headers: [
-          { label: 'Dealer Account', align: 'left', width: '24%' },
-          { label: 'City', align: 'left', width: '14%' },
-          { label: 'Target (PKR)', align: 'right', width: '15%' },
-          { label: 'Credit Limit (PKR)', align: 'right', width: '15%' },
-          { label: 'Actual Sales (PKR)', align: 'right', width: '18%' },
-          { label: 'Achievement', align: 'center', width: '14%' },
+          { label: 'Dealer Name', align: 'left', width: '18%' },
+          { label: 'Target (PKR)', align: 'right', width: '11%' },
+          { label: 'Sales (PKR)', align: 'right', width: '12%' },
+          { label: 'Collection (PKR)', align: 'right', width: '12%' },
+          { label: 'Outstanding (PKR)', align: 'right', width: '12%' },
+          { label: 'Credit Limit', align: 'right', width: '12%' },
+          { label: 'Available Credit', align: 'right', width: '12%' },
+          { label: 'Collection %', align: 'right', width: '11%' },
         ],
-        rows: (performanceData.dealers || []).map((d: any) => [
-          { text: `${d.dealerName} (${d.dealerCode})`, bold: true },
-          { text: d.city || '—' },
-          { text: fmtPKR(d.target || d.monthlyTarget), align: 'right' },
-          { text: fmtPKR(d.creditLimit), align: 'right' },
-          { text: fmtPKR(d.actualSales), align: 'right', bold: true },
-          {
-            text: Number(d.target || d.monthlyTarget) > 0 ? `${d.achievementPercent}%` : (Number(d.actualSales) > 0 ? 'Active (No Quota)' : 'No Target'),
-            align: 'center',
-            isBadge: true,
-            badgeBg: Number(d.target || d.monthlyTarget) > 0 ? (d.achievementPercent >= 100 ? '#dcfce7' : '#e0f2fe') : (Number(d.actualSales) > 0 ? '#dcfce7' : '#f1f5f9'),
-            badgeColor: Number(d.target || d.monthlyTarget) > 0 ? (d.achievementPercent >= 100 ? '#166534' : '#0369a1') : (Number(d.actualSales) > 0 ? '#166534' : '#64748b'),
-          },
-        ]),
+        rows: [
+          ...rowsList.map((d: any) => [
+            { text: stripEntityCode(d.dealerName), bold: true },
+            { text: fmtPKR(d.target || d.monthlyTarget), align: 'right' as const },
+            { text: fmtPKR(d.actualSales), align: 'right' as const, bold: true },
+            { text: fmtPKR(d.totalCollection), align: 'right' as const, bold: true },
+            { text: fmtPKR(d.outstandingBalance ?? d.usedCredit), align: 'right' as const },
+            { text: fmtPKR(d.creditLimit), align: 'right' as const },
+            { text: fmtPKR(d.availableCredit ?? d.pendingCredit), align: 'right' as const },
+            colBadge(Number(d.totalCollection || 0), Number(d.actualSales || 0)),
+          ]),
+          [
+            { text: 'GRAND TOTAL', bold: true },
+            { text: fmtPKR(grandTarget), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandSales), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandCol), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandOut), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandLimit), align: 'right' as const, bold: true },
+            { text: fmtPKR(grandAvail), align: 'right' as const, bold: true },
+            colBadge(grandCol, grandSales),
+          ],
+        ],
       };
     } else if (currentLevel === 'DEALER') {
       const dlr = performanceData.dealer || {};
       const tg = performanceData.targets || {};
       const cc = performanceData.creditControl || {};
       return {
-        tierName: 'Dealer Target & Performance Card',
-        scopeTitle: `${dlr.name} (${dlr.code})`,
+        tierName: 'Dealer Performance & Collection Card',
+        scopeTitle: stripEntityCode(dlr.name),
         periodLabel,
         metaFields: [
-          { label: 'Territory', value: dlr.territory || '—' },
-          { label: 'Zone', value: dlr.zone || '—' },
-          { label: 'Region', value: dlr.region || '—' },
-          { label: 'Field Officer', value: dlr.assignedOfficer || '—' },
+          { label: 'Territory', value: stripEntityCode(dlr.territory) || '—' },
+          { label: 'Zone', value: stripEntityCode(dlr.zone) || '—' },
+          { label: 'Region', value: stripEntityCode(dlr.region) || '—' },
+          { label: 'Sales Officer', value: dlr.assignedOfficer || '—' },
           { label: 'Credit Limit', value: fmtPKR(cc.creditLimit) },
-          { label: 'Current Exposure', value: fmtPKR(cc.currentBalance) },
+          { label: 'Available Credit', value: fmtPKR(cc.availableCredit) },
         ],
         kpis: [
-          { label: 'Period Actual Sales', value: fmtPKR(tg.monthlyActualSales), color: 'var(--brand-primary)' },
-          { label: 'Period Target', value: Number(tg.monthlyTarget || 0) > 0 ? fmtPKR(tg.monthlyTarget) : 'Not Assigned' },
-          {
-            label: 'Period Achievement',
-            value: Number(tg.monthlyTarget || 0) > 0 ? `${tg.monthlyAchievementPercent || 0}%` : (Number(tg.monthlyActualSales || 0) > 0 ? 'Active Sales (No Quota)' : 'No Target Set'),
-            color: Number(tg.monthlyAchievementPercent) >= 100 || (!tg.monthlyTarget && Number(tg.monthlyActualSales || 0) > 0) ? '#10b981' : '#0284c7',
-          },
-          { label: 'Annual Agreement Target', value: Number(tg.annualAgreementTarget || 0) > 0 ? fmtPKR(tg.annualAgreementTarget) : 'No Annual Quota' },
-          {
-            label: 'YTD Actual Sales',
-            value: fmtPKR(tg.ytdActualSales),
-            sub: Number(tg.annualAgreementTarget || 0) > 0 ? `${tg.ytdAchievementPercent || 0}% Annual Achieved` : 'Fiscal YTD Posted',
-            color: '#0284c7',
-          },
-          { label: 'FO Commercial Return', value: `${performanceData.salaryJustification?.returnMultiple || 'N/A'} Return`, color: '#10b981' },
+          { label: 'Total Sales', value: fmtPKR(tg.monthlyActualSales), color: 'var(--brand-primary)' },
+          { label: 'Total Collection', value: fmtPKR(metrics.totalCollection), sub: `${metrics.collectionPercent || 0}% Collection`, color: '#059669' },
+          { label: 'Outstanding Balance', value: fmtPKR(cc.usedCredit ?? cc.currentBalance), color: '#dc2626' },
+          { label: 'Credit Limit', value: fmtPKR(cc.creditLimit) },
+          { label: 'Available Credit', value: fmtPKR(cc.availableCredit), color: '#15803d' },
+          { label: 'YTD Sales / Collection', value: `${fmtPKR(tg.ytdActualSales)} / ${fmtPKR(metrics.ytdCollection)}`, color: '#0284c7' },
         ],
         tableTitle: 'Product-Level Sales Breakdown',
         tableSubtitle: 'Commercial volume and revenue per agricultural chemical formulation',
@@ -687,7 +773,7 @@ export const MarketPerformanceView: React.FC = () => {
           { label: 'Share %', align: 'center', width: '12%' },
         ],
         rows: (performanceData.products || []).map((p: any) => [
-          { text: p.productName, bold: true },
+          { text: stripEntityCode(p.productName), bold: true },
           { text: p.packing, align: 'center' },
           { text: Number(p.quantitySold).toLocaleString(), align: 'right' },
           { text: fmtPKR(p.salesAmount), align: 'right', bold: true },
@@ -1125,11 +1211,11 @@ export const MarketPerformanceView: React.FC = () => {
           </div>
         </Card>
 
-        {/* Metric 3: Credit Limit */}
+        {/* Metric 3: Total Collection & Collection % */}
         <Card
           style={{
             background: '#fff',
-            border: '1px solid #e2e8f0',
+            border: '1.5px solid #bbf7d0',
             borderRadius: '12px',
             padding: '18px 20px',
             boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)',
@@ -1139,23 +1225,25 @@ export const MarketPerformanceView: React.FC = () => {
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              Total Credit Limit
+            <span style={{ fontSize: '11px', fontWeight: 700, color: '#047857', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+              Total Collection (PKR)
             </span>
-            <div style={{ padding: '7px', borderRadius: '8px', background: 'rgba(5, 150, 105, 0.08)', color: '#059669' }}>
+            <div style={{ padding: '7px', borderRadius: '8px', background: 'rgba(5, 150, 105, 0.1)', color: '#059669' }}>
               <IconCreditCard size={16} />
             </div>
           </div>
-          <div style={{ fontSize: '24px', fontWeight: 800, color: '#0f172a', fontFamily: 'monospace', letterSpacing: '-0.02em', marginTop: '2px' }}>
-            {fmtPKR(metrics.creditLimit)}
+          <div style={{ fontSize: '24px', fontWeight: 800, color: '#047857', fontFamily: 'monospace', letterSpacing: '-0.02em', marginTop: '2px' }}>
+            {fmtPKR(metrics.totalCollection)}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
-            <span>Approved Dealer Credit</span>
-            <span style={{ color: '#059669', fontWeight: 700 }}>Monitored Exposure</span>
+            <span>Posted Dealer Payments</span>
+            <span style={{ color: '#059669', fontWeight: 800 }}>
+              {formatCollectionPercent(Number(metrics.totalCollection || 0), Number(metrics.totalRevenue || 0))} Collection
+            </span>
           </div>
         </Card>
 
-        {/* Metric 4: Volume & Orders */}
+        {/* Metric 4: Outstanding & Available Credit */}
         <Card
           style={{
             background: '#fff',
@@ -1170,18 +1258,18 @@ export const MarketPerformanceView: React.FC = () => {
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              Sales Volume & Orders
+              Outstanding / Available Credit
             </span>
             <div style={{ padding: '7px', borderRadius: '8px', background: 'rgba(234, 88, 12, 0.08)', color: '#ea580c' }}>
               <IconPackage size={16} />
             </div>
           </div>
-          <div style={{ fontSize: '24px', fontWeight: 800, color: '#0f172a', fontFamily: 'monospace', letterSpacing: '-0.02em', marginTop: '2px' }}>
-            {Number(metrics.totalQuantity || 0).toLocaleString()} <span style={{ fontSize: '14px', fontWeight: 600, color: '#64748b' }}>Units</span>
+          <div style={{ fontSize: '22px', fontWeight: 800, color: '#b91c1c', fontFamily: 'monospace', letterSpacing: '-0.02em', marginTop: '2px' }}>
+            {fmtPKR(metrics.outstandingBalance)}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
-            <span>{metrics.totalOrders || 0} Posted Invoices</span>
-            <span style={{ color: '#10b981', fontWeight: 700 }}>{metrics.activeDealers || 0} Active Dealers</span>
+            <span>Limit: {fmtPKR(metrics.creditLimit)}</span>
+            <span style={{ color: '#15803d', fontWeight: 700 }}>Avail: {fmtPKR(metrics.availableCredit)}</span>
           </div>
         </Card>
       </div>
@@ -1284,22 +1372,21 @@ export const MarketPerformanceView: React.FC = () => {
                   <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
                     <thead>
                       <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Region</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Business Manager</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Zones</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Target (PKR)</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Name</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Target</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Sales</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#047857', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Collection</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#b91c1c', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Outstanding</th>
                         <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Credit Limit</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Actual Posted Sales</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Achievement</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Active Dealers</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Avg Dealer Sales</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#15803d', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Available Credit</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#047857', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Collection %</th>
                         <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Action</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredRegions.length === 0 ? (
                         <tr>
-                          <td colSpan={10} style={{ padding: '36px', textAlign: 'center', color: '#64748b' }}>
+                          <td colSpan={9} style={{ padding: '36px', textAlign: 'center', color: '#64748b' }}>
                             No operating regions found.
                           </td>
                         </tr>
@@ -1312,43 +1399,41 @@ export const MarketPerformanceView: React.FC = () => {
                               cursor: 'pointer',
                               transition: 'background-color 150ms ease',
                             }}
+                            onClick={() => navigateToRegion(r.regionId, stripEntityCode(r.regionName), r.regionCode)}
                             onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#f8fafc')}
                             onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                           >
                             <td style={{ padding: '12px 16px' }}>
-                              <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.regionName}</div>
-                              <div style={{ fontSize: '11px', color: '#64748b', fontFamily: 'monospace' }}>{r.regionCode}</div>
-                            </td>
-                            <td style={{ padding: '12px 16px', color: '#1e293b' }}>
-                              {r.businessManager || <span style={{ color: '#94a3b8' }}>Unassigned</span>}
-                            </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, fontFamily: 'monospace', color: '#0f172a' }}>
-                              {r.zonesCount}
+                              <div style={{ fontWeight: 700, color: '#0f172a' }}>{stripEntityCode(r.regionName)}</div>
+                              <div style={{ fontSize: '11px', color: '#64748b' }}>BM: {r.businessManager || 'Unassigned'} • {r.zonesCount} Zones</div>
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
                               {fmtPKR(r.target)}
                             </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
-                              {fmtPKR(r.creditLimit)}
-                            </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#2563eb', fontFamily: 'monospace' }}>
                               {fmtPKR(r.actualSales)}
                             </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                              {renderAchievementBadge(r.achievementPercent, r.target, r.actualSales)}
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#047857', fontFamily: 'monospace' }}>
+                              {fmtPKR(r.totalCollection)}
                             </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, fontFamily: 'monospace', color: '#0f172a' }}>
-                              {r.activeDealers}
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 700, color: '#b91c1c', fontFamily: 'monospace' }}>
+                              {fmtPKR(r.outstandingBalance)}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
-                              {fmtPKR(r.averageDealerSales)}
+                              {fmtPKR(r.creditLimit)}
+                            </td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 700, color: '#15803d', fontFamily: 'monospace' }}>
+                              {fmtPKR(r.availableCredit)}
+                            </td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#059669', fontFamily: 'monospace' }}>
+                              {formatCollectionPercent(Number(r.totalCollection || 0), Number(r.actualSales || 0))}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'center' }}>
                               <Button
                                 variant="secondary"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  navigateToRegion(r.regionId, r.regionName, r.regionCode);
+                                  navigateToRegion(r.regionId, stripEntityCode(r.regionName), r.regionCode);
                                 }}
                                 style={{ fontSize: '12px', padding: '5px 12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                               >
@@ -1360,6 +1445,21 @@ export const MarketPerformanceView: React.FC = () => {
                         ))
                       )}
                     </tbody>
+                    {filteredRegions.length > 0 && (
+                      <tfoot style={{ background: '#f8fafc', borderTop: '2px solid #cbd5e1', fontWeight: 800 }}>
+                        <tr>
+                          <td style={{ padding: '12px 16px', color: '#0f172a' }}>GRAND TOTAL</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(filteredRegions.reduce((s: number, r: any) => s + Number(r.target || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#2563eb' }}>{fmtPKR(filteredRegions.reduce((s: number, r: any) => s + Number(r.actualSales || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#047857' }}>{fmtPKR(filteredRegions.reduce((s: number, r: any) => s + Number(r.totalCollection || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#b91c1c' }}>{fmtPKR(filteredRegions.reduce((s: number, r: any) => s + Number(r.outstandingBalance || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(filteredRegions.reduce((s: number, r: any) => s + Number(r.creditLimit || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#15803d' }}>{fmtPKR(filteredRegions.reduce((s: number, r: any) => s + Number(r.availableCredit || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#059669' }}>{formatCollectionPercent(filteredRegions.reduce((s: number, r: any) => s + Number(r.totalCollection || 0), 0), filteredRegions.reduce((s: number, r: any) => s + Number(r.actualSales || 0), 0))}</td>
+                          <td></td>
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                 </div>
               </CardContent>
@@ -1416,22 +1516,21 @@ export const MarketPerformanceView: React.FC = () => {
                   <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
                     <thead>
                       <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Zone</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Area Manager</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Territories</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Target (PKR)</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Name</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Target</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Sales</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#047857', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Collection</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#b91c1c', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Outstanding</th>
                         <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Credit Limit</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Actual Posted Sales</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Achievement</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Active Dealers</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Avg Dealer Sales</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#15803d', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Available Credit</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#047857', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Collection %</th>
                         <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Action</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredZones.length === 0 ? (
                         <tr>
-                          <td colSpan={10} style={{ padding: '36px', textAlign: 'center', color: '#64748b' }}>
+                          <td colSpan={9} style={{ padding: '36px', textAlign: 'center', color: '#64748b' }}>
                             No zones found in this region.
                           </td>
                         </tr>
@@ -1444,43 +1543,41 @@ export const MarketPerformanceView: React.FC = () => {
                               cursor: 'pointer',
                               transition: 'background-color 150ms ease',
                             }}
+                            onClick={() => navigateToZone(z.zoneId, stripEntityCode(z.zoneName), z.zoneCode)}
                             onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#f8fafc')}
                             onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                           >
                             <td style={{ padding: '12px 16px' }}>
-                              <div style={{ fontWeight: 700, color: '#0f172a' }}>{z.zoneName}</div>
-                              <div style={{ fontSize: '11px', color: '#64748b', fontFamily: 'monospace' }}>{z.zoneCode}</div>
-                            </td>
-                            <td style={{ padding: '12px 16px', color: '#1e293b' }}>
-                              {z.areaManager || <span style={{ color: '#94a3b8' }}>Unassigned</span>}
-                            </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, fontFamily: 'monospace', color: '#0f172a' }}>
-                              {z.territoriesCount}
+                              <div style={{ fontWeight: 700, color: '#0f172a' }}>{stripEntityCode(z.zoneName)}</div>
+                              <div style={{ fontSize: '11px', color: '#64748b' }}>AM: {z.areaManager || 'Unassigned'} • {z.territoriesCount} Territories</div>
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
                               {fmtPKR(z.target)}
                             </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
-                              {fmtPKR(z.creditLimit)}
-                            </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#2563eb', fontFamily: 'monospace' }}>
                               {fmtPKR(z.actualSales)}
                             </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                              {renderAchievementBadge(z.achievementPercent, z.target, z.actualSales)}
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#047857', fontFamily: 'monospace' }}>
+                              {fmtPKR(z.totalCollection)}
                             </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, fontFamily: 'monospace', color: '#0f172a' }}>
-                              {z.activeDealers}
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 700, color: '#b91c1c', fontFamily: 'monospace' }}>
+                              {fmtPKR(z.outstandingBalance)}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
-                              {fmtPKR(z.averageDealerSales)}
+                              {fmtPKR(z.creditLimit)}
+                            </td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 700, color: '#15803d', fontFamily: 'monospace' }}>
+                              {fmtPKR(z.availableCredit)}
+                            </td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#059669', fontFamily: 'monospace' }}>
+                              {formatCollectionPercent(Number(z.totalCollection || 0), Number(z.actualSales || 0))}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'center' }}>
                               <Button
                                 variant="secondary"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  navigateToZone(z.zoneId, z.zoneName, z.zoneCode);
+                                  navigateToZone(z.zoneId, stripEntityCode(z.zoneName), z.zoneCode);
                                 }}
                                 style={{ fontSize: '12px', padding: '5px 12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                               >
@@ -1492,6 +1589,21 @@ export const MarketPerformanceView: React.FC = () => {
                         ))
                       )}
                     </tbody>
+                    {filteredZones.length > 0 && (
+                      <tfoot style={{ background: '#f8fafc', borderTop: '2px solid #cbd5e1', fontWeight: 800 }}>
+                        <tr>
+                          <td style={{ padding: '12px 16px', color: '#0f172a' }}>GRAND TOTAL</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(filteredZones.reduce((s: number, z: any) => s + Number(z.target || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#2563eb' }}>{fmtPKR(filteredZones.reduce((s: number, z: any) => s + Number(z.actualSales || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#047857' }}>{fmtPKR(filteredZones.reduce((s: number, z: any) => s + Number(z.totalCollection || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#b91c1c' }}>{fmtPKR(filteredZones.reduce((s: number, z: any) => s + Number(z.outstandingBalance || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(filteredZones.reduce((s: number, z: any) => s + Number(z.creditLimit || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#15803d' }}>{fmtPKR(filteredZones.reduce((s: number, z: any) => s + Number(z.availableCredit || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#059669' }}>{formatCollectionPercent(filteredZones.reduce((s: number, z: any) => s + Number(z.totalCollection || 0), 0), filteredZones.reduce((s: number, z: any) => s + Number(z.actualSales || 0), 0))}</td>
+                          <td></td>
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                 </div>
               </CardContent>
@@ -1548,14 +1660,14 @@ export const MarketPerformanceView: React.FC = () => {
                   <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
                     <thead>
                       <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Territory</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Primary Sales Officer</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Target (PKR)</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Name</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Target</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Sales</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#047857', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Collection</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#b91c1c', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Outstanding</th>
                         <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Credit Limit</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Actual Posted Sales</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Achievement</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Active / Assigned</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Avg Dealer Sales</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#15803d', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Available Credit</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#047857', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Collection %</th>
                         <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Action</th>
                       </tr>
                     </thead>
@@ -1575,55 +1687,43 @@ export const MarketPerformanceView: React.FC = () => {
                               cursor: 'pointer',
                               transition: 'background-color 150ms ease',
                             }}
+                            onClick={() => navigateToTerritory(t.territoryId, stripEntityCode(t.territoryName), t.territoryCode)}
                             onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#f8fafc')}
                             onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                           >
                             <td style={{ padding: '12px 16px' }}>
-                              <div style={{ fontWeight: 700, color: '#0f172a' }}>{t.territoryName}</div>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
-                                <span style={{ fontSize: '11px', color: '#64748b', fontFamily: 'monospace' }}>{t.territoryCode}</span>
-                                <span
-                                  style={{
-                                    fontSize: '10.5px',
-                                    padding: '2px 7px',
-                                    borderRadius: '4px',
-                                    background: t.assignedDealers > 0 ? '#ecfdf5' : '#f1f5f9',
-                                    color: t.assignedDealers > 0 ? '#047857' : '#64748b',
-                                    border: t.assignedDealers > 0 ? '1px solid #a7f3d0' : '1px solid #e2e8f0',
-                                    fontWeight: 700,
-                                  }}
-                                >
-                                  {t.assignedDealers} Dealer account(s) registered
-                                </span>
+                              <div style={{ fontWeight: 700, color: '#0f172a' }}>{stripEntityCode(t.territoryName)}</div>
+                              <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
+                                SO: {t.primaryOfficer || 'Unassigned'} • {t.assignedDealers} Dealer(s)
                               </div>
-                            </td>
-                            <td style={{ padding: '12px 16px', color: '#1e293b' }}>
-                              <div style={{ fontWeight: 600 }}>{t.primaryOfficer || 'Direct / Unassigned'}</div>
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
                               {fmtPKR(t.target)}
                             </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
-                              {fmtPKR(t.creditLimit)}
-                            </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#2563eb', fontFamily: 'monospace' }}>
                               {fmtPKR(t.actualSales)}
                             </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                              {renderAchievementBadge(t.achievementPercent, t.target, t.actualSales)}
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#047857', fontFamily: 'monospace' }}>
+                              {fmtPKR(t.totalCollection)}
                             </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, fontFamily: 'monospace', color: '#0f172a' }}>
-                              {t.activeDealers} / {t.assignedDealers}
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 700, color: '#b91c1c', fontFamily: 'monospace' }}>
+                              {fmtPKR(t.outstandingBalance)}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
-                              {fmtPKR(t.averageDealerSales)}
+                              {fmtPKR(t.creditLimit)}
+                            </td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 700, color: '#15803d', fontFamily: 'monospace' }}>
+                              {fmtPKR(t.availableCredit)}
+                            </td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#059669', fontFamily: 'monospace' }}>
+                              {formatCollectionPercent(Number(t.totalCollection || 0), Number(t.actualSales || 0))}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'center' }}>
                               <Button
                                 variant="primary"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  navigateToTerritory(t.territoryId, t.territoryName, t.territoryCode);
+                                  navigateToTerritory(t.territoryId, stripEntityCode(t.territoryName), t.territoryCode);
                                 }}
                                 style={{ fontSize: '12px', padding: '5px 12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                               >
@@ -1635,15 +1735,93 @@ export const MarketPerformanceView: React.FC = () => {
                         ))
                       )}
                     </tbody>
+                    {filteredTerritories.length > 0 && (
+                      <tfoot style={{ background: '#f8fafc', borderTop: '2px solid #cbd5e1', fontWeight: 800 }}>
+                        <tr>
+                          <td style={{ padding: '12px 16px', color: '#0f172a' }}>GRAND TOTAL</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(filteredTerritories.reduce((s: number, t: any) => s + Number(t.target || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#2563eb' }}>{fmtPKR(filteredTerritories.reduce((s: number, t: any) => s + Number(t.actualSales || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#047857' }}>{fmtPKR(filteredTerritories.reduce((s: number, t: any) => s + Number(t.totalCollection || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#b91c1c' }}>{fmtPKR(filteredTerritories.reduce((s: number, t: any) => s + Number(t.outstandingBalance || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(filteredTerritories.reduce((s: number, t: any) => s + Number(t.creditLimit || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#15803d' }}>{fmtPKR(filteredTerritories.reduce((s: number, t: any) => s + Number(t.availableCredit || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#059669' }}>{formatCollectionPercent(filteredTerritories.reduce((s: number, t: any) => s + Number(t.totalCollection || 0), 0), filteredTerritories.reduce((s: number, t: any) => s + Number(t.actualSales || 0), 0))}</td>
+                          <td></td>
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                 </div>
               </CardContent>
             </Card>
           )}
 
-          {/* TIER 4: TERRITORY SCOPE (DIRECT DEALERS NETWORK) */}
+          {/* TIER 4: TERRITORY SCOPE (SALES OFFICERS PERFORMANCE + DEALERS NETWORK) */}
           {currentLevel === 'TERRITORY' && (
-            <Card style={{ border: '1px solid #e2e8f0', borderRadius: '12px', background: '#fff', boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)', overflow: 'hidden' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {/* Sales Officers Performance Table for this Territory */}
+              {Array.isArray(performanceData.officers) && performanceData.officers.length > 0 && (
+                <Card style={{ border: '1px solid #e2e8f0', borderRadius: '12px', background: '#fff', boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)', overflow: 'hidden' }}>
+                  <CardHeader style={{ padding: '14px 20px', borderBottom: '1px solid #e2e8f0', background: '#fff', margin: 0 }}>
+                    <CardTitle style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
+                      Sales Officer Performance — {stripEntityCode(performanceData.territory?.name || 'Territory')}
+                    </CardTitle>
+                    <CardDescription style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
+                      Click any Sales Officer to open full Sales Officer Ledger (Target, Sales, Collection, Outstanding, Salary & Expenses)
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent style={{ padding: 0 }}>
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
+                        <thead>
+                          <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                            <th style={{ padding: '10px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase' }}>Name</th>
+                            <th style={{ padding: '10px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', textAlign: 'right' }}>Target</th>
+                            <th style={{ padding: '10px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', textAlign: 'right' }}>Sales</th>
+                            <th style={{ padding: '10px 16px', fontWeight: 700, color: '#047857', fontSize: '11px', textTransform: 'uppercase', textAlign: 'right' }}>Collection</th>
+                            <th style={{ padding: '10px 16px', fontWeight: 700, color: '#b91c1c', fontSize: '11px', textTransform: 'uppercase', textAlign: 'right' }}>Outstanding</th>
+                            <th style={{ padding: '10px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', textAlign: 'right' }}>Credit Limit</th>
+                            <th style={{ padding: '10px 16px', fontWeight: 700, color: '#15803d', fontSize: '11px', textTransform: 'uppercase', textAlign: 'right' }}>Available Credit</th>
+                            <th style={{ padding: '10px 16px', fontWeight: 700, color: '#047857', fontSize: '11px', textTransform: 'uppercase', textAlign: 'right' }}>Collection %</th>
+                            <th style={{ padding: '10px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', textAlign: 'center' }}>Officer Ledger</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {performanceData.officers.map((off: any) => (
+                            <tr key={off.officerId} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '10px 16px', fontWeight: 700, color: '#0f172a' }}>{off.officerName}</td>
+                              <td style={{ padding: '10px 16px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(off.target)}</td>
+                              <td style={{ padding: '10px 16px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: '#2563eb' }}>{fmtPKR(off.actualSales)}</td>
+                              <td style={{ padding: '10px 16px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: '#047857' }}>{fmtPKR(off.totalCollection)}</td>
+                              <td style={{ padding: '10px 16px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#b91c1c' }}>{fmtPKR(off.outstandingBalance)}</td>
+                              <td style={{ padding: '10px 16px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(off.creditLimit)}</td>
+                              <td style={{ padding: '10px 16px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#15803d' }}>{fmtPKR(off.availableCredit)}</td>
+                              <td style={{ padding: '10px 16px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: '#059669' }}>{formatCollectionPercent(Number(off.totalCollection || 0), Number(off.actualSales || 0))}</td>
+                              <td style={{ padding: '10px 16px', textAlign: 'center' }}>
+                                {off.officerId !== 'UNASSIGNED' ? (
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => openOfficerLedger(off.officerId)}
+                                    disabled={officerLedgerLoading}
+                                    style={{ fontSize: '11.5px', padding: '4px 10px' }}
+                                  >
+                                    Open Officer Ledger
+                                  </Button>
+                                ) : (
+                                  <span style={{ color: '#94a3b8', fontSize: '11px' }}>—</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+
+              <Card style={{ border: '1px solid #e2e8f0', borderRadius: '12px', background: '#fff', boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)', overflow: 'hidden' }}>
               <CardHeader
                 style={{
                   padding: '16px 20px',
@@ -1659,10 +1837,10 @@ export const MarketPerformanceView: React.FC = () => {
               >
                 <div>
                   <CardTitle style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>
-                    Tier 4: {performanceData.territory?.name || 'Territory'} — Dealers Network
+                    Tier 4: {stripEntityCode(performanceData.territory?.name || 'Territory')} — Dealers Network
                   </CardTitle>
                   <CardDescription style={{ fontSize: '12px', color: '#64748b', marginTop: '3px' }}>
-                    Primary Sales Officer: <strong>{performanceData.territory?.primaryOfficer || 'Assigned'}</strong> • All Dealer accounts belonging to this territory
+                    Primary Sales Officer: <strong>{performanceData.territory?.assignedOfficer || performanceData.territory?.primaryOfficer || 'Assigned'}</strong> • All Dealer accounts belonging to this territory
                   </CardDescription>
                 </div>
                 <div style={{ position: 'relative', width: '260px' }}>
@@ -1671,7 +1849,7 @@ export const MarketPerformanceView: React.FC = () => {
                     type="text"
                     value={tableSearch}
                     onChange={(e) => setTableSearch(e.target.value)}
-                    placeholder="Filter dealers..."
+                    placeholder="Filter dealers (name or code)..."
                     style={{
                       width: '100%',
                       padding: '7px 12px 7px 32px',
@@ -1691,24 +1869,21 @@ export const MarketPerformanceView: React.FC = () => {
                   <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
                     <thead>
                       <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Dealer Account</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>City</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Assigned Sales Officer</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Target (PKR)</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Name</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Target</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Sales</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#047857', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Collection</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#b91c1c', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Outstanding</th>
                         <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Credit Limit</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#b91c1c', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Used Credit</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#15803d', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Pending Credit</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Actual Posted Sales</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Achievement</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Units Sold</th>
-                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Invoices</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#15803d', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Available Credit</th>
+                        <th style={{ padding: '11px 16px', fontWeight: 700, color: '#047857', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'right' }}>Collection %</th>
                         <th style={{ padding: '11px 16px', fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.05em', textAlign: 'center' }}>Ledger</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredDealers.length === 0 ? (
                         <tr>
-                          <td colSpan={12} style={{ padding: '40px', textAlign: 'center', color: '#64748b' }}>
+                          <td colSpan={9} style={{ padding: '40px', textAlign: 'center', color: '#64748b' }}>
                             <IconPackage size={32} style={{ color: '#94a3b8', margin: '0 auto 8px', display: 'block' }} />
                             <div style={{ fontWeight: 700, color: '#0f172a' }}>No Dealers Found</div>
                             <div style={{ fontSize: '12px', marginTop: '2px' }}>No dealer accounts mapped to this territory yet.</div>
@@ -1716,8 +1891,8 @@ export const MarketPerformanceView: React.FC = () => {
                         </tr>
                       ) : (
                         filteredDealers.map((d: any) => {
-                          const usedCr = d.usedCredit !== undefined ? Number(d.usedCredit) : Math.max(0, Number(d.currentBalance ?? d.actualSales ?? 0));
-                          const pendCr = d.pendingCredit !== undefined ? Number(d.pendingCredit) : Math.max(0, Number(d.creditLimit || 0) - usedCr);
+                          const usedCr = d.outstandingBalance !== undefined ? Number(d.outstandingBalance) : (d.usedCredit !== undefined ? Number(d.usedCredit) : Math.max(0, Number(d.currentBalance ?? 0)));
+                          const pendCr = d.availableCredit !== undefined ? Number(d.availableCredit) : (d.pendingCredit !== undefined ? Number(d.pendingCredit) : Math.max(0, Number(d.creditLimit || 0) - usedCr));
 
                           return (
                           <tr
@@ -1732,46 +1907,36 @@ export const MarketPerformanceView: React.FC = () => {
                           >
                             <td
                               style={{ padding: '12px 16px' }}
-                              onClick={() => navigateToDealer(d.dealerId, d.dealerName, d.dealerCode)}
+                              onClick={() => navigateToDealer(d.dealerId, stripEntityCode(d.dealerName), d.dealerCode)}
                               title="Click to view full Dealer Performance Card"
                             >
                               <div style={{ fontWeight: 700, color: '#1d4ed8' }} className="hover:underline">
-                                {d.dealerName}
+                                {stripEntityCode(d.dealerName)}
                               </div>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
-                                <span style={{ fontSize: '11px', color: '#64748b', fontFamily: 'monospace' }}>{d.dealerCode}</span>
-                                {d.phone && <span style={{ fontSize: '11px', color: '#94a3b8' }}>• {d.phone}</span>}
+                              <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
+                                {d.city || '—'} • SO: {d.assignedOfficer || performanceData.territory?.assignedOfficer || 'Assigned'}
                               </div>
-                            </td>
-                            <td style={{ padding: '12px 16px', color: '#1e293b' }}>
-                              {d.city || '—'}
-                            </td>
-                            <td style={{ padding: '12px 16px', color: '#1e293b' }}>
-                              <div style={{ fontWeight: 600 }}>{d.assignedOfficer || performanceData.territory?.primaryOfficer || 'Assigned'}</div>
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
                               {fmtPKR(d.target)}
                             </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
-                              {fmtPKR(d.creditLimit)}
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#2563eb', fontFamily: 'monospace' }}>
+                              {fmtPKR(d.actualSales)}
+                            </td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#047857', fontFamily: 'monospace' }}>
+                              {fmtPKR(d.totalCollection)}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#b91c1c', fontWeight: 700 }}>
                               {fmtPKR(usedCr)}
                             </td>
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
+                              {fmtPKR(d.creditLimit)}
+                            </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#15803d', fontWeight: 700 }}>
                               {fmtPKR(pendCr)}
                             </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#2563eb', fontFamily: 'monospace' }}>
-                              {fmtPKR(d.actualSales)}
-                            </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                              {renderAchievementBadge(d.achievementPercent, d.target, d.actualSales)}
-                            </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, fontFamily: 'monospace', color: '#0f172a' }}>
-                              {Number(d.totalQuantity || 0).toLocaleString()}
-                            </td>
-                            <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, fontFamily: 'monospace', color: '#0f172a' }}>
-                              {d.ordersCount || 0}
+                            <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#059669', fontFamily: 'monospace' }}>
+                              {formatCollectionPercent(Number(d.totalCollection || 0), Number(d.actualSales || 0))}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'center' }}>
                               <Button
@@ -1780,12 +1945,12 @@ export const MarketPerformanceView: React.FC = () => {
                                   e.stopPropagation();
                                   setSelectedDealerForLedger({
                                     id: d.dealerId,
-                                    name: d.dealerName,
+                                    name: stripEntityCode(d.dealerName),
                                     code: d.dealerCode,
                                     phone: d.phone,
                                     city: d.city,
                                     creditLimit: d.creditLimit,
-                                    currentBalance: d.currentBalance ?? d.actualSales,
+                                    currentBalance: d.currentBalance ?? usedCr,
                                     usedCredit: usedCr,
                                     pendingCredit: pendCr,
                                   });
@@ -1812,10 +1977,26 @@ export const MarketPerformanceView: React.FC = () => {
                         })
                       )}
                     </tbody>
+                    {filteredDealers.length > 0 && (
+                      <tfoot style={{ background: '#f8fafc', borderTop: '2px solid #cbd5e1', fontWeight: 800 }}>
+                        <tr>
+                          <td style={{ padding: '12px 16px', color: '#0f172a' }}>GRAND TOTAL</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(filteredDealers.reduce((s: number, d: any) => s + Number(d.target || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#2563eb' }}>{fmtPKR(filteredDealers.reduce((s: number, d: any) => s + Number(d.actualSales || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#047857' }}>{fmtPKR(filteredDealers.reduce((s: number, d: any) => s + Number(d.totalCollection || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#b91c1c' }}>{fmtPKR(filteredDealers.reduce((s: number, d: any) => s + Number(d.outstandingBalance ?? d.usedCredit ?? 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(filteredDealers.reduce((s: number, d: any) => s + Number(d.creditLimit || 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#15803d' }}>{fmtPKR(filteredDealers.reduce((s: number, d: any) => s + Number(d.availableCredit ?? d.pendingCredit ?? 0), 0))}</td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#059669' }}>{formatCollectionPercent(filteredDealers.reduce((s: number, d: any) => s + Number(d.totalCollection || 0), 0), filteredDealers.reduce((s: number, d: any) => s + Number(d.actualSales || 0), 0))}</td>
+                          <td></td>
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                 </div>
               </CardContent>
             </Card>
+            </div>
           )}
 
           {/* TIER 5: DEALER TARGET & PERFORMANCE CARD */}
@@ -1835,11 +2016,8 @@ export const MarketPerformanceView: React.FC = () => {
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                       <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#0f172a' }}>
-                        {performanceData.dealer?.name}
+                        {stripEntityCode(performanceData.dealer?.name)}
                       </h2>
-                      <span style={{ fontSize: '12px', padding: '3px 8px', borderRadius: '6px', background: '#f1f5f9', border: '1px solid #e2e8f0', fontFamily: 'monospace', fontWeight: 700, color: '#475569' }}>
-                        {performanceData.dealer?.code}
-                      </span>
                       <span style={{ fontSize: '11px', padding: '3px 8px', borderRadius: '12px', background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', fontWeight: 700 }}>
                         {performanceData.dealer?.status || 'ACTIVE'}
                       </span>
@@ -1993,13 +2171,13 @@ export const MarketPerformanceView: React.FC = () => {
                   </div>
                 </Card>
 
-                <Card style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '18px 20px', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' }}>
-                  <div style={{ fontSize: '11px', color: '#64748b', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.05em' }}>Salary Return Multiple</div>
-                  <div style={{ fontSize: '22px', fontWeight: 800, color: '#16a34a', fontFamily: 'monospace', marginTop: '4px' }}>
-                    {performanceData.salaryJustification?.returnMultiple || 'N/A'} Return
+                <Card style={{ background: '#fff', border: '1.5px solid #bbf7d0', borderRadius: '12px', padding: '18px 20px', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' }}>
+                  <div style={{ fontSize: '11px', color: '#047857', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.05em' }}>Period Collection</div>
+                  <div style={{ fontSize: '22px', fontWeight: 800, color: '#047857', fontFamily: 'monospace', marginTop: '4px' }}>
+                    {fmtPKR(metrics.totalCollection)}
                   </div>
-                  <div style={{ fontSize: '12px', color: '#64748b', marginTop: '8px' }}>
-                    Commercial return on field sales cost
+                  <div style={{ fontSize: '12px', color: '#065f46', fontWeight: 600, marginTop: '8px' }}>
+                    Collection %: {formatCollectionPercent(Number(metrics.totalCollection || 0), Number(performanceData.targets?.monthlyActualSales || 0))} • YTD: {fmtPKR(metrics.ytdCollection)}
                   </div>
                 </Card>
               </div>
@@ -2149,6 +2327,195 @@ export const MarketPerformanceView: React.FC = () => {
         onClose={() => setSelectedDealerForLedger(null)}
         dealer={selectedDealerForLedger}
       />
+
+      {/* Sales Officer Ledger Modal (Requirement 8) */}
+      {officerLedgerData && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 60,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+          onClick={() => setOfficerLedgerData(null)}
+        >
+          <div
+            style={{
+              background: '#fff',
+              borderRadius: '14px',
+              width: '100%',
+              maxWidth: '1050px',
+              maxHeight: '88vh',
+              overflowY: 'auto',
+              padding: '22px 24px',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: '12px', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: '#0f172a' }}>
+                  Sales Officer Ledger — {officerLedgerData.officer?.name || 'Sales Officer'}
+                </h2>
+                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
+                  Period: {officerLedgerData.period?.periodLabel || 'Current Period'} • Dynamic Dealer Portfolio Performance
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    const m = officerLedgerData.metrics || {};
+                    const dealersList = officerLedgerData.dealers || [];
+                    const pdfData: MarketPerformancePdfData = {
+                      tierName: 'Sales Officer Ledger & Collection Report',
+                      scopeTitle: officerLedgerData.officer?.name || 'Sales Officer',
+                      periodLabel: officerLedgerData.period?.periodLabel || '',
+                      metaFields: [
+                        { label: 'Sales Officer', value: officerLedgerData.officer?.name || '—' },
+                        { label: 'Total Salary', value: fmtPKR(m.totalSalary) },
+                        { label: 'Total Expenses', value: fmtPKR(m.totalExpenses) },
+                        { label: 'Salary & Expense %', value: `${m.salaryAndExpensePercent || 0}%` },
+                        { label: 'Credit Exposure %', value: `${m.creditExposurePercent || 0}%` },
+                      ],
+                      kpis: [
+                        { label: 'Sales Target', value: fmtPKR(m.target) },
+                        { label: 'Total Sales', value: fmtPKR(m.totalRevenue), sub: `${m.achievementPercent || 0}% Achievement` },
+                        { label: 'Total Collection', value: fmtPKR(m.totalCollection), sub: `${m.collectionPercent || 0}% Collection`, color: '#059669' },
+                        { label: 'Outstanding Balance', value: fmtPKR(m.outstandingBalance), color: '#dc2626' },
+                        { label: 'Credit Limit', value: fmtPKR(m.creditLimit) },
+                        { label: 'Available Credit', value: fmtPKR(m.availableCredit), color: '#15803d' },
+                      ],
+                      tableTitle: 'Dealer-wise Collection Breakdown',
+                      headers: [
+                        { label: 'Dealer Name', align: 'left', width: '20%' },
+                        { label: 'Target', align: 'right', width: '11%' },
+                        { label: 'Sales', align: 'right', width: '12%' },
+                        { label: 'Collection', align: 'right', width: '12%' },
+                        { label: 'Outstanding', align: 'right', width: '12%' },
+                        { label: 'Credit Limit', align: 'right', width: '11%' },
+                        { label: 'Avail. Credit', align: 'right', width: '11%' },
+                        { label: 'Collection %', align: 'right', width: '11%' },
+                      ],
+                      rows: [
+                        ...dealersList.map((d: any) => [
+                          { text: stripEntityCode(d.dealerName), bold: true },
+                          { text: fmtPKR(d.target), align: 'right' as const },
+                          { text: fmtPKR(d.actualSales), align: 'right' as const, bold: true },
+                          { text: fmtPKR(d.totalCollection), align: 'right' as const, bold: true },
+                          { text: fmtPKR(d.outstandingBalance), align: 'right' as const },
+                          { text: fmtPKR(d.creditLimit), align: 'right' as const },
+                          { text: fmtPKR(d.availableCredit), align: 'right' as const },
+                          { text: formatCollectionPercent(Number(d.totalCollection || 0), Number(d.actualSales || 0)), align: 'right' as const, bold: true },
+                        ]),
+                        [
+                          { text: 'GRAND TOTAL', bold: true },
+                          { text: fmtPKR(dealersList.reduce((s: number, d: any) => s + Number(d.target || 0), 0)), align: 'right' as const, bold: true },
+                          { text: fmtPKR(m.totalRevenue), align: 'right' as const, bold: true },
+                          { text: fmtPKR(m.totalCollection), align: 'right' as const, bold: true },
+                          { text: fmtPKR(m.outstandingBalance), align: 'right' as const, bold: true },
+                          { text: fmtPKR(m.creditLimit), align: 'right' as const, bold: true },
+                          { text: fmtPKR(m.availableCredit), align: 'right' as const, bold: true },
+                          { text: `${m.collectionPercent || 0}%`, align: 'right' as const, bold: true },
+                        ],
+                      ],
+                    };
+                    exportMarketPerformancePdf(pdfData);
+                  }}
+                >
+                  <IconDownload size={14} /> Download Officer PDF
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => setOfficerLedgerData(null)}>
+                  Close
+                </Button>
+              </div>
+            </div>
+
+            {(() => {
+              const m = officerLedgerData.metrics || {};
+              const dealersList = officerLedgerData.dealers || [];
+              return (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))', gap: '10px', marginBottom: '16px' }}>
+                    <div style={{ padding: '10px 12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
+                      <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Sales Target</div>
+                      <div style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a', fontFamily: 'monospace' }}>{fmtPKR(m.target)}</div>
+                      <div style={{ fontSize: '11px', color: '#0284c7', fontWeight: 600 }}>Ach: {m.achievementPercent || 0}%</div>
+                    </div>
+                    <div style={{ padding: '10px 12px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '8px' }}>
+                      <div style={{ fontSize: '10px', fontWeight: 700, color: '#1d4ed8', textTransform: 'uppercase' }}>Total Sales</div>
+                      <div style={{ fontSize: '15px', fontWeight: 800, color: '#1e3a8a', fontFamily: 'monospace' }}>{fmtPKR(m.totalRevenue)}</div>
+                    </div>
+                    <div style={{ padding: '10px 12px', background: '#ecfdf5', border: '1.5px solid #6ee7b7', borderRadius: '8px' }}>
+                      <div style={{ fontSize: '10px', fontWeight: 700, color: '#047857', textTransform: 'uppercase' }}>Total Collection</div>
+                      <div style={{ fontSize: '15px', fontWeight: 800, color: '#047857', fontFamily: 'monospace' }}>{fmtPKR(m.totalCollection)}</div>
+                      <div style={{ fontSize: '11px', color: '#065f46', fontWeight: 700 }}>{m.collectionPercent || 0}% Collection</div>
+                    </div>
+                    <div style={{ padding: '10px 12px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px' }}>
+                      <div style={{ fontSize: '10px', fontWeight: 700, color: '#b91c1c', textTransform: 'uppercase' }}>Outstanding Balance</div>
+                      <div style={{ fontSize: '15px', fontWeight: 800, color: '#b91c1c', fontFamily: 'monospace' }}>{fmtPKR(m.outstandingBalance)}</div>
+                      <div style={{ fontSize: '11px', color: '#991b1b', fontWeight: 600 }}>Exposure: {m.creditExposurePercent || 0}%</div>
+                    </div>
+                    <div style={{ padding: '10px 12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
+                      <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Credit Limit</div>
+                      <div style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a', fontFamily: 'monospace' }}>{fmtPKR(m.creditLimit)}</div>
+                    </div>
+                    <div style={{ padding: '10px 12px', background: '#f0fdf4', border: '1px solid #86efac', borderRadius: '8px' }}>
+                      <div style={{ fontSize: '10px', fontWeight: 700, color: '#15803d', textTransform: 'uppercase' }}>Available Credit</div>
+                      <div style={{ fontSize: '15px', fontWeight: 800, color: '#15803d', fontFamily: 'monospace' }}>{fmtPKR(m.availableCredit)}</div>
+                    </div>
+                    <div style={{ padding: '10px 12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
+                      <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Total Salary</div>
+                      <div style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a', fontFamily: 'monospace' }}>{fmtPKR(m.totalSalary)}</div>
+                    </div>
+                    <div style={{ padding: '10px 12px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px' }}>
+                      <div style={{ fontSize: '10px', fontWeight: 700, color: '#b45309', textTransform: 'uppercase' }}>Total Expenses</div>
+                      <div style={{ fontSize: '15px', fontWeight: 800, color: '#92400e', fontFamily: 'monospace' }}>{fmtPKR(m.totalExpenses)}</div>
+                      <div style={{ fontSize: '11px', color: '#b45309', fontWeight: 600 }}>Sal+Exp: {m.salaryAndExpensePercent || 0}%</div>
+                    </div>
+                  </div>
+
+                  <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', overflowX: 'auto' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', textAlign: 'left' }}>
+                      <thead>
+                        <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                          <th style={{ padding: '10px 12px', fontWeight: 700 }}>Dealer</th>
+                          <th style={{ padding: '10px 12px', fontWeight: 700, textAlign: 'right' }}>Target</th>
+                          <th style={{ padding: '10px 12px', fontWeight: 700, textAlign: 'right' }}>Sales</th>
+                          <th style={{ padding: '10px 12px', fontWeight: 700, textAlign: 'right', color: '#047857' }}>Collection</th>
+                          <th style={{ padding: '10px 12px', fontWeight: 700, textAlign: 'right', color: '#b91c1c' }}>Outstanding</th>
+                          <th style={{ padding: '10px 12px', fontWeight: 700, textAlign: 'right' }}>Credit Limit</th>
+                          <th style={{ padding: '10px 12px', fontWeight: 700, textAlign: 'right', color: '#15803d' }}>Available Credit</th>
+                          <th style={{ padding: '10px 12px', fontWeight: 700, textAlign: 'right', color: '#047857' }}>Collection %</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {dealersList.map((d: any) => (
+                          <tr key={d.dealerId} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '10px 12px', fontWeight: 700, color: '#0f172a' }}>{stripEntityCode(d.dealerName)}</td>
+                            <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(d.target)}</td>
+                            <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#2563eb' }}>{fmtPKR(d.actualSales)}</td>
+                            <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#047857' }}>{fmtPKR(d.totalCollection)}</td>
+                            <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#b91c1c' }}>{fmtPKR(d.outstandingBalance)}</td>
+                            <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(d.creditLimit)}</td>
+                            <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#15803d' }}>{fmtPKR(d.availableCredit)}</td>
+                            <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#059669' }}>{formatCollectionPercent(Number(d.totalCollection || 0), Number(d.actualSales || 0))}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -49,6 +49,7 @@ import { useAuth } from '../../context/auth-context';
 import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { exportProvisionalReceiptToPdf } from '../../lib/pdf-export';
+import { stripEntityCode } from '../../lib/display-cleanup';
 
 export const ProvisionalReceiptsView: React.FC = () => {
   const { showToast } = useToast();
@@ -366,7 +367,7 @@ const extractArray = (res: any): any[] => {
       ...prev,
       partyDealerId: dealerId,
       partyCode: dlr?.code || '',
-      receivedFrom: dlr ? `${dlr.name} (${dlr.code})` : prev.receivedFrom,
+      receivedFrom: dlr ? stripEntityCode(dlr.name) : prev.receivedFrom,
     }));
   };
 
@@ -936,8 +937,9 @@ const extractArray = (res: any): any[] => {
                 options={[
                   { label: 'All Group Companies', value: 'ALL' },
                   ...(Array.isArray(companies) ? companies : []).map((c) => ({
-                    label: `${c.name} (${c.code})`,
+                    label: stripEntityCode(c.name),
                     value: c.id,
+                    searchTerms: c.code || '',
                   })),
                 ]}
               />
@@ -1021,13 +1023,12 @@ const extractArray = (res: any): any[] => {
                       </td>
                       <td style={{ padding: '12px 14px' }}>{new Date(pr.receiptDate).toLocaleDateString()}</td>
                       <td style={{ padding: '12px 14px' }}>
-                        <div style={{ fontWeight: 600 }}>{pr.receivedFrom}</div>
-                        {pr.partyCode && <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Code: {pr.partyCode}</div>}
+                        <div style={{ fontWeight: 600 }}>{stripEntityCode(pr.receivedFrom)}</div>
                       </td>
-                      <td style={{ padding: '12px 14px' }}>{pr.company?.name || '-'}</td>
+                      <td style={{ padding: '12px 14px' }}>{stripEntityCode(pr.company?.name) || '-'}</td>
                       <td style={{ padding: '12px 14px', fontSize: '12px' }}>
-                        <div>{pr.region?.name || '-'}</div>
-                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{pr.territory?.name || '-'}</div>
+                        <div>{stripEntityCode(pr.region?.name) || '-'}</div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{stripEntityCode(pr.territory?.name) || '-'}</div>
                       </td>
                       <td style={{ padding: '12px 14px' }}>
                         <span style={{ padding: '3px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: 600, background: 'rgba(2, 132, 199, 0.1)', color: '#0284c7' }}>
@@ -1134,13 +1135,8 @@ const extractArray = (res: any): any[] => {
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Active Company Context:</span>
               <span style={{ fontSize: '13px', fontWeight: 700, color: '#0d9488' }}>
-                {activeCompanyName || activeCompany?.name || 'Selected Company'}
+                {stripEntityCode(activeCompanyName || activeCompany?.name) || 'Selected Company'}
               </span>
-              {activeCompany?.code && (
-                <span style={{ fontSize: '11px', background: '#0d9488', color: '#fff', padding: '2px 6px', borderRadius: '4px', fontWeight: 600 }}>
-                  {activeCompany.code}
-                </span>
-              )}
             </div>
             <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
               Child company isolation strictly enforced • Zero redundant selector
@@ -1208,9 +1204,9 @@ const extractArray = (res: any): any[] => {
                   placeholder="Search sales officer..."
                   options={salesOfficers.map((o) => ({
                     value: o.id,
-                    label: o.name,
+                    label: stripEntityCode(o.name),
                     subtext: `${o.position || 'Sales Officer'}${o.dealerCount ? ` • ${o.dealerCount} Dealers` : ''}`,
-                    badge: o.code,
+                    searchTerms: `${o.code || ''} ${o.name || ''}`,
                   }))}
                 />
               </div>
@@ -1231,9 +1227,10 @@ const extractArray = (res: any): any[] => {
                   }
                   options={officerDealers.map((d) => ({
                     value: d.id,
-                    label: `${d.code} - ${d.name}`,
-                    subtext: `Shop: ${d.businessName || d.name} • ${d.territoryName || ''}`,
+                    label: stripEntityCode(d.name),
+                    subtext: `${d.businessName ? `${stripEntityCode(d.businessName)} • ` : ''}${stripEntityCode(d.territoryName) || ''}`,
                     badge: `PKR ${Number(d.currentBalance || 0).toLocaleString()}`,
+                    searchTerms: `${d.code || ''} ${d.name || ''} ${d.businessName || ''} ${d.territoryName || ''}`,
                   }))}
                 />
               </div>
@@ -1348,28 +1345,24 @@ const extractArray = (res: any): any[] => {
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '10px', fontSize: '12px' }}>
                 <div>
-                  <span style={{ color: 'var(--text-secondary)', display: 'block', fontSize: '11px' }}>Party Code</span>
-                  <span style={{ fontWeight: 700, fontFamily: 'monospace' }}>{selectedDealer.code}</span>
-                </div>
-                <div>
-                  <span style={{ color: 'var(--text-secondary)', display: 'block', fontSize: '11px' }}>Shop / Business</span>
-                  <span style={{ fontWeight: 700 }}>{selectedDealer.businessName || selectedDealer.name}</span>
+                  <span style={{ color: 'var(--text-secondary)', display: 'block', fontSize: '11px' }}>Dealer / Shop</span>
+                  <span style={{ fontWeight: 700 }}>{stripEntityCode(selectedDealer.businessName || selectedDealer.name)}</span>
                 </div>
                 <div>
                   <span style={{ color: 'var(--text-secondary)', display: 'block', fontSize: '11px' }}>Territory</span>
-                  <span style={{ fontWeight: 600 }}>{selectedDealer.territoryName}</span>
+                  <span style={{ fontWeight: 600 }}>{stripEntityCode(selectedDealer.territoryName)}</span>
                 </div>
                 <div>
                   <span style={{ color: 'var(--text-secondary)', display: 'block', fontSize: '11px' }}>Zone</span>
-                  <span style={{ fontWeight: 600 }}>{selectedDealer.zoneName}</span>
+                  <span style={{ fontWeight: 600 }}>{stripEntityCode(selectedDealer.zoneName)}</span>
                 </div>
                 <div>
                   <span style={{ color: 'var(--text-secondary)', display: 'block', fontSize: '11px' }}>Region</span>
-                  <span style={{ fontWeight: 600 }}>{selectedDealer.regionName}</span>
+                  <span style={{ fontWeight: 600 }}>{stripEntityCode(selectedDealer.regionName)}</span>
                 </div>
                 <div>
                   <span style={{ color: 'var(--text-secondary)', display: 'block', fontSize: '11px' }}>Province</span>
-                  <span style={{ fontWeight: 600 }}>{selectedDealer.provinceName}</span>
+                  <span style={{ fontWeight: 600 }}>{stripEntityCode(selectedDealer.provinceName)}</span>
                 </div>
                 <div>
                   <span style={{ color: 'var(--text-secondary)', display: 'block', fontSize: '11px' }}>Address</span>
@@ -1481,7 +1474,7 @@ const extractArray = (res: any): any[] => {
                                 <option value="">-- Select Expense Head * --</option>
                                 {expenseHeads.map((h) => (
                                   <option key={h.id} value={h.id}>
-                                    [{h.mainDivision}] {h.name}
+                                    {stripEntityCode(h.name)}
                                   </option>
                                 ))}
                               </select>
@@ -1534,7 +1527,7 @@ const extractArray = (res: any): any[] => {
                                 <option value="">-- Optional Sub-Category --</option>
                                 {subCats.map((s: any) => (
                                   <option key={s.id} value={s.id}>
-                                    {s.name}
+                                    {stripEntityCode(s.name)}
                                   </option>
                                 ))}
                               </select>
@@ -1587,7 +1580,7 @@ const extractArray = (res: any): any[] => {
                                 <option value="">-- Optional Item / Account --</option>
                                 {items.map((it: any) => (
                                   <option key={it.id} value={it.id}>
-                                    {it.name}
+                                    {stripEntityCode(it.name)}
                                   </option>
                                 ))}
                               </select>
@@ -1684,7 +1677,7 @@ const extractArray = (res: any): any[] => {
               <div style={{ textAlign: 'right', fontSize: '12px', color: 'var(--text-secondary)' }}>
                 <div>{expenseLines.filter((l) => Number(l.amount) > 0).length} expense item(s) entered</div>
                 <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginTop: '2px' }}>
-                  Credited to Dealer: {selectedDealer ? `${selectedDealer.name} (${selectedDealer.code})` : 'Selected Dealer'}
+                  Credited to Dealer: {selectedDealer ? stripEntityCode(selectedDealer.name) : 'Selected Dealer'}
                 </div>
               </div>
             </div>
@@ -1720,7 +1713,7 @@ const extractArray = (res: any): any[] => {
               <div style={{ textAlign: 'right', fontSize: '12px', color: 'var(--text-secondary)' }}>
                 <div>{prForm.paymentMethod === 'CASH' ? 'Direct Cash Collection Voucher' : `Bank Deposit / ${prForm.paymentMethod}`}</div>
                 <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginTop: '2px' }}>
-                  Credited to Dealer: {selectedDealer ? `${selectedDealer.name} (${selectedDealer.code})` : 'Selected Dealer'}
+                  Credited to Dealer: {selectedDealer ? stripEntityCode(selectedDealer.name) : 'Selected Dealer'}
                 </div>
               </div>
             </div>
@@ -1831,8 +1824,9 @@ const extractArray = (res: any): any[] => {
                 setQuickSubCatHeadId(val);
               }}
               options={expenseHeads.map((h) => ({
-                label: `[${h.mainDivision}] ${h.name}`,
+                label: stripEntityCode(h.name),
                 value: h.id,
+                searchTerms: `${h.code || ''} ${h.mainDivision || ''}`,
               }))}
             />
           </div>
@@ -1875,8 +1869,9 @@ const extractArray = (res: any): any[] => {
                 setQuickItemSubCatId('');
               }}
               options={expenseHeads.map((h) => ({
-                label: `[${h.mainDivision}] ${h.name}`,
+                label: stripEntityCode(h.name),
                 value: h.id,
+                searchTerms: `${h.code || ''} ${h.mainDivision || ''}`,
               }))}
             />
           </div>
@@ -1893,8 +1888,9 @@ const extractArray = (res: any): any[] => {
                 ...(expenseHeads
                   .find((h) => h.id === quickItemHeadId)
                   ?.subCategories?.map((s: any) => ({
-                    label: s.name,
+                    label: stripEntityCode(s.name),
                     value: s.id,
+                    searchTerms: s.code || '',
                   })) || []),
               ]}
             />
@@ -1970,7 +1966,7 @@ const extractArray = (res: any): any[] => {
                         <option value="">-- Select Dealer --</option>
                         {(Array.isArray(dealers) ? dealers : []).map((d) => (
                           <option key={d.id} value={d.id}>
-                            {d.code} - {d.name} (Bal: PKR {Number(d.currentBalance || 0).toLocaleString()})
+                            {stripEntityCode(d.name)} (Bal: PKR {Number(d.currentBalance || 0).toLocaleString()})
                           </option>
                         ))}
                       </select>
@@ -2244,8 +2240,7 @@ const extractArray = (res: any): any[] => {
                       prDetail.allocations.map((a: any) => (
                         <tr key={a.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                           <td style={{ padding: '8px 12px' }}>
-                            <div style={{ fontWeight: 600 }}>{a.dealer?.name || a.dealerName}</div>
-                            <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Code: {a.dealer?.code || a.partyCode}</div>
+                            <div style={{ fontWeight: 600 }}>{stripEntityCode(a.dealer?.name || a.dealerName)}</div>
                           </td>
                           <td style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 700, color: '#10b981' }}>
                             PKR {Number(a.allocatedAmount).toLocaleString()}

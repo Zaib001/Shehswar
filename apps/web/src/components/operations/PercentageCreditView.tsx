@@ -61,6 +61,7 @@ interface PercentageCreditItem {
   regionName: string;
   netSales: number;
   collections: number;
+  collectionPercent?: number;
   outstandingCredit: number;
   creditPercentage: number;
   maxCreditPercentage: number;
@@ -429,7 +430,8 @@ export const PercentageCreditView: React.FC = () => {
                 <th style={{ padding: '12px 14px' }}>Dealer</th>
                 <th style={{ padding: '12px 14px' }}>Sales Officer / Territory</th>
                 <th style={{ padding: '12px 14px', textAlign: 'right' }}>Net Sales</th>
-                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Collections</th>
+                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Collection (PKR)</th>
+                <th style={{ padding: '12px 14px', textAlign: 'center' }}>Collection %</th>
                 <th style={{ padding: '12px 14px', textAlign: 'right' }}>Outstanding Credit</th>
                 <th style={{ padding: '12px 14px', textAlign: 'center' }}>Credit %</th>
                 <th style={{ padding: '12px 14px', textAlign: 'center' }}>Max %</th>
@@ -441,13 +443,13 @@ export const PercentageCreditView: React.FC = () => {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={10} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                  <td colSpan={11} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
                     Loading percentage credit monitoring records from PostgreSQL...
                   </td>
                 </tr>
               ) : filteredItems.length === 0 ? (
                 <tr>
-                  <td colSpan={10} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                  <td colSpan={11} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
                     No dealer accounts match the selected criteria.
                   </td>
                 </tr>
@@ -462,7 +464,6 @@ export const PercentageCreditView: React.FC = () => {
                   >
                     <td style={{ padding: '12px 14px' }}>
                       <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{item.dealerName}</div>
-                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{item.dealerCode}</div>
                     </td>
 
                     <td style={{ padding: '12px 14px' }}>
@@ -478,6 +479,10 @@ export const PercentageCreditView: React.FC = () => {
 
                     <td style={{ padding: '12px 14px', textAlign: 'right', color: '#10B981', fontWeight: 500 }}>
                       {formatPkr(item.collections)}
+                    </td>
+
+                    <td style={{ padding: '12px 14px', textAlign: 'center', fontWeight: 600, color: '#047857' }}>
+                      {`${Number(item.collectionPercent ?? (item.netSales > 0 ? (item.collections / item.netSales) * 100 : 0)).toFixed(1)}%`}
                     </td>
 
                     <td style={{ padding: '12px 14px', textAlign: 'right', fontWeight: 700, color: item.status === 'CREDIT_LOCK' ? '#EF4444' : '#EA580C' }}>
@@ -567,7 +572,7 @@ export const PercentageCreditView: React.FC = () => {
             >
               {items.map((d) => (
                 <option key={d.dealerId} value={d.dealerId}>
-                  {d.dealerName} ({d.dealerCode} - Current: {d.creditPercentage}%)
+                  {d.dealerName} (Current Credit: {d.creditPercentage}%)
                 </option>
               ))}
             </select>

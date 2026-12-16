@@ -15,12 +15,22 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
 import { Prisma } from '@shehswar/database';
 import { DealerLedgerInput } from '@shehswar/types';
+import {
+  CollectionMetricsService,
+  computeAvailableCredit,
+  computeCollectionPercent,
+  roundMoney,
+  stripInternalEntityCode,
+} from './collection-metrics.service';
 
 @Injectable()
 export class DealerLedgerService {
   private readonly logger = new Logger(DealerLedgerService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly collectionMetrics: CollectionMetricsService,
+  ) {}
 
   /**
    * Post a ledger entry inside an existing transaction.
@@ -102,11 +112,16 @@ export class DealerLedgerService {
    */
   async getLedger(
     dealerId: string,
-    _companyId?: string,
+    companyId?: string,
     options?: { fromDate?: Date; toDate?: Date; limit?: number },
   ): Promise<any> {
-    const dealer = await this.prisma.dealer.findUnique({
-      where: { id: dealerId },
+    const compFilter =
+      companyId && companyId.trim() !== '' && companyId.toLowerCase() !== 'all'
+        ? { companyId }
+        : {};
+
+    const dealer = await this.prisma.dealer.findFirst({
+      where: { id: dealerId, ...compFilter },
       select: { currentBalance: true, creditLimit: true, name: true, code: true, phone: true, city: true, address: true, companyId: true },
     });
 
@@ -114,7 +129,7 @@ export class DealerLedgerService {
       throw new NotFoundException('Dealer not found');
     }
 
-    const where: any = { dealerId };
+    const where: any = { dealerId, companyId: dealer.companyId };
 
     if (options?.fromDate || options?.toDate) {
       where.entryDate = {};
@@ -122,218 +137,333 @@ export class DealerLedgerService {
       if (options.toDate) where.entryDate.lte = options.toDate;
     }
 
-    const entries = await this.prisma.dealerLedgerEntry.findMany({
-      where,
-      include: {
-        salesInvoice: {
-          include: {
-            items: {
-              include: {
-                finishedProduct: {
-                  include: {
-                    packSize: true,
-                    category: true,
+    const [entries, collectionData, priorEntries] = await Promise.all([
+      this.prisma.dealerLedgerEntry.findMany({
+        where,
+        include: {
+          salesInvoice: {
+            include: {
+              items: {
+                include: {
+                  finishedProduct: {
+                    include: {
+                      packSize: true,
+                      category: true,
+                    },
                   },
+                  batch: true,
                 },
-                batch: true,
               },
-            },
-            salesOrder: {
-              include: {
-                scheme: true,
-                items: {
-                  include: {
-                    scheme: true,
-                    finishedProduct: true,
+              salesOrder: {
+                include: {
+                  scheme: true,
+                  items: {
+                    include: {
+                      scheme: true,
+                      finishedProduct: true,
+                    },
                   },
                 },
               },
             },
           },
-        },
-        dealerPayment: true,
-        salesReturn: {
-          include: {
-            items: {
-              include: {
-                finishedProduct: true,
+          dealerPayment: true,
+          salesReturn: {
+            include: {
+              items: {
+                include: {
+                  finishedProduct: true,
+                },
               },
             },
           },
         },
-      },
-      orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }],
-      take: options?.limit ?? 500,
-    });
+        orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }],
+        take: options?.limit ?? 500,
+      }),
+      this.collectionMetrics.getDealerCollections({
+        companyId: dealer.companyId,
+        dealerIds: [dealerId],
+        startDate: options?.fromDate,
+        endDate: options?.toDate,
+      }),
+      options?.fromDate
+        ? this.prisma.dealerLedgerEntry.findMany({
+            where: {
+              dealerId,
+              companyId: dealer.companyId,
+              entryDate: { lt: options.fromDate },
+            },
+            select: { debit: true, credit: true },
+          })
+        : Promise.resolve([]),
+    ]);
 
     if (entries.length === 0 && !options?.fromDate && !options?.toDate) {
       const hasInvoices = await this.prisma.salesInvoice.count({
-        where: { dealerId, postingStatus: 'POSTED' },
+        where: { dealerId, companyId: dealer.companyId, postingStatus: 'POSTED' },
       });
       if (hasInvoices > 0) {
         return this.recalculateLedger(dealerId, dealer.companyId);
       }
     }
 
-    return {
-      dealer,
-      entries: entries.map((e) => {
-        const sourceType =
-          e.sourceType ||
-          (e.voucherNumber.startsWith('SO-')
-            ? 'SALES_ORDER'
-            : e.voucherNumber.startsWith('PR-')
-            ? 'PROVISIONAL_RECEIPT'
-            : e.voucherNumber.startsWith('IC-')
-            ? 'INTERCOMPANY_TRANSFER'
-            : e.salesInvoiceId
-            ? 'SALE_INVOICE'
-            : e.dealerPaymentId
-            ? 'PAYMENT_RECEIPT'
-            : e.salesReturnId
-            ? 'SALES_RETURN'
-            : e.entryType || 'SALE_INVOICE');
-        const sourceId =
-          e.sourceId ||
+    // Calculate authoritative summary totals matching:
+    // Closing Receivable = Opening Receivable + Posted Sales - Posted Collections - Sales Returns + Financial Adjustments
+    let openingBalance = priorEntries.reduce(
+      (sum, pe) => sum + Number(pe.debit || 0) - Number(pe.credit || 0),
+      0,
+    );
+    let totalSales = 0;
+    let totalCollection = 0;
+    let salesReturns = 0;
+    let financialAdjustments = 0;
+
+    const mappedEntries = entries.map((e) => {
+      const entryTypeUpper = (e.entryType || '').toUpperCase();
+      const isPrEntry =
+        entryTypeUpper === 'PR_ALLOCATION' ||
+        entryTypeUpper === 'PR_REVERSAL' ||
+        e.voucherNumber.startsWith('PR-') ||
+        e.voucherNumber.startsWith('REV-PR-');
+
+      const sourceType =
+        isPrEntry
+          ? 'PROVISIONAL_RECEIPT'
+          : e.sourceType ||
+            (e.voucherNumber.startsWith('SO-')
+              ? 'SALES_ORDER'
+              : e.voucherNumber.startsWith('IC-')
+              ? 'INTERCOMPANY_TRANSFER'
+              : e.salesInvoiceId
+              ? 'SALE_INVOICE'
+              : e.dealerPaymentId
+              ? 'PAYMENT_RECEIPT'
+              : e.salesReturnId
+              ? 'SALES_RETURN'
+              : e.entryType || 'SALE_INVOICE');
+
+      const collectionMeta = collectionData.byLedgerEntryId.get(e.id);
+      const collectionAmount = collectionMeta ? collectionMeta.collectionAmount : 0;
+      const collectionClassification = collectionMeta ? collectionMeta.classification : 'NON_COLLECTION';
+
+      const sourceId = isPrEntry
+        ? collectionMeta?.prId || e.referenceId || e.provisionalReceiptAllocationId || e.sourceId
+        : e.sourceId ||
           e.salesInvoiceId ||
           e.dealerPaymentId ||
           e.salesReturnId ||
           e.provisionalReceiptAllocationId ||
           e.referenceId;
-        const sourceNumber = e.sourceNumber || e.voucherNumber;
+      const sourceNumber = e.sourceNumber || e.voucherNumber;
 
-        let mappedItems: any[] = [];
+      const debit = Number(e.debit || 0);
+      const credit = Number(e.credit || 0);
 
-        if (e.salesInvoice?.items && e.salesInvoice.items.length > 0) {
-          mappedItems = e.salesInvoice.items.map((it: any) => {
-            const fp = it.finishedProduct;
-            const soItem = e.salesInvoice?.salesOrder?.items?.find(
-              (soi: any) => soi.finishedProductId === it.finishedProductId
-            );
-            const orderScheme = soItem?.scheme || e.salesInvoice?.salesOrder?.scheme;
-            const ppc = Number(fp?.ppc ?? 1) > 0 ? Number(fp?.ppc) : 1;
-            const qty = Number(it.quantity || 0);
-            const ctn = Math.ceil(qty / ppc);
-            const rate = Number(it.rate || soItem?.unitPrice || 0);
-            const discPct = Number(soItem?.discountPercent ?? orderScheme?.discountPct ?? orderScheme?.defaultDiscountPct ?? 0);
-            const discRupees = Number(it.discountAmount ?? soItem?.discountAmount ?? 0);
-            const schemeCode = orderScheme?.shortCode || orderScheme?.code || e.salesInvoice?.pricingPhase || '';
-            const packRaw = it.packing || fp?.packSize?.name || (fp?.packingQuantity ? `${fp.packingQuantity} ${fp.packingUnit || ''}` : '');
+      if (entryTypeUpper === 'OPENING_BALANCE') {
+        openingBalance += debit - credit;
+      } else if (entryTypeUpper === 'SALE_INVOICE' || entryTypeUpper === 'SALES_INVOICE') {
+        totalSales += debit;
+        if (credit > 0) financialAdjustments -= credit;
+      } else if (entryTypeUpper === 'SALES_RETURN') {
+        salesReturns += credit;
+        if (debit > 0) financialAdjustments += debit;
+      } else if (entryTypeUpper === 'PAYMENT_RECEIPT' || entryTypeUpper === 'PR_ALLOCATION') {
+        totalCollection += collectionAmount;
+        const nonCollectionCredit = roundMoney(credit - collectionAmount);
+        if (nonCollectionCredit !== 0) financialAdjustments -= nonCollectionCredit;
+        if (debit > 0) financialAdjustments += debit;
+      } else {
+        financialAdjustments += debit - credit;
+      }
 
-            return {
-              productName: it.productName || fp?.productName || 'Finished Product',
-              productCode: fp?.productCode || '',
-              description: fp?.productType || fp?.grade || fp?.brand || e.salesInvoice?.commercialCondition || fp?.description || 'Finished Goods',
-              packSize: packRaw ? String(packRaw).trim() : '—',
-              ppc,
-              ctn,
-              batchNumber: it.batchNumber || it.batch?.batchNumber || e.salesInvoice?.batchNumber || '—',
-              quantity: qty,
-              price: rate,
-              grossAmount: Number(it.grossAmount || (qty * rate)),
-              discountPercent: discPct,
-              discountRupees: discRupees,
-              netAmount: Number(it.netAmount || 0),
-              schemeCode,
-            };
-          });
-        } else if (e.description && e.description.includes('[INTERCOMPANY_TRANSFER]')) {
-          try {
-            const jsonMatch = e.description.match(/\{[\s\S]*\}/);
-            if (jsonMatch) {
-              const parsed = JSON.parse(jsonMatch[0]);
-              if (Array.isArray(parsed.items)) {
-                mappedItems = parsed.items.map((it: any) => {
-                  const qty = Number(it.quantity || 0);
-                  const ppc = Number(it.ppc || 12);
-                  return {
-                    productName: it.productName || 'Intercompany Product',
-                    productCode: it.productCode || '',
-                    description: it.description || 'Inter Company Sale',
-                    packSize: it.packSize || '—',
-                    ppc,
-                    ctn: Math.ceil(qty / ppc),
-                    batchNumber: it.batchNumber || 'STD-BATCH',
-                    quantity: qty,
-                    price: Number(it.sellingPrice || it.unitCost || 0),
-                    grossAmount: Number(it.totalSales || (qty * Number(it.sellingPrice || 0))),
-                    discountPercent: 0,
-                    discountRupees: 0,
-                    netAmount: Number(it.totalSales || 0),
-                    schemeCode: 'IC-SALE',
-                  };
-                });
-              }
+      let mappedItems: any[] = [];
+
+      if (e.salesInvoice?.items && e.salesInvoice.items.length > 0) {
+        mappedItems = e.salesInvoice.items.map((it: any) => {
+          const fp = it.finishedProduct;
+          const soItem = e.salesInvoice?.salesOrder?.items?.find(
+            (soi: any) => soi.finishedProductId === it.finishedProductId
+          );
+          const orderScheme = soItem?.scheme || e.salesInvoice?.salesOrder?.scheme;
+          const ppc = Number(fp?.ppc ?? 1) > 0 ? Number(fp?.ppc) : 1;
+          const qty = Number(it.quantity || 0);
+          const ctn = Math.ceil(qty / ppc);
+          const rate = Number(it.rate || soItem?.unitPrice || 0);
+          const discPct = Number(soItem?.discountPercent ?? orderScheme?.discountPct ?? orderScheme?.defaultDiscountPct ?? 0);
+          const discRupees = Number(it.discountAmount ?? soItem?.discountAmount ?? 0);
+          const schemeCode = orderScheme?.shortCode || orderScheme?.code || e.salesInvoice?.pricingPhase || '';
+          const packRaw = it.packing || fp?.packSize?.name || (fp?.packingQuantity ? `${fp.packingQuantity} ${fp.packingUnit || ''}` : '');
+          const cleanName = stripInternalEntityCode(it.productName || fp?.productName || 'Finished Product');
+
+          return {
+            productName: cleanName || 'Finished Product',
+            productCode: fp?.productCode || '',
+            description: fp?.productType || fp?.grade || fp?.brand || e.salesInvoice?.commercialCondition || fp?.description || 'Finished Goods',
+            packSize: packRaw ? String(packRaw).trim() : '—',
+            ppc,
+            ctn,
+            batchNumber: it.batchNumber || it.batch?.batchNumber || e.salesInvoice?.batchNumber || '—',
+            quantity: qty,
+            price: rate,
+            grossAmount: Number(it.grossAmount || (qty * rate)),
+            discountPercent: discPct,
+            discountRupees: discRupees,
+            netAmount: Number(it.netAmount || 0),
+            schemeCode,
+          };
+        });
+      } else if (e.description && e.description.includes('[INTERCOMPANY_TRANSFER]')) {
+        try {
+          const jsonMatch = e.description.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            const parsed = JSON.parse(jsonMatch[0]);
+            if (Array.isArray(parsed.items)) {
+              mappedItems = parsed.items.map((it: any) => {
+                const qty = Number(it.quantity || 0);
+                const ppc = Number(it.ppc || 12);
+                return {
+                  productName: stripInternalEntityCode(it.productName || 'Intercompany Product') || 'Intercompany Product',
+                  productCode: it.productCode || '',
+                  description: it.description || 'Inter Company Sale',
+                  packSize: it.packSize || '—',
+                  ppc,
+                  ctn: Math.ceil(qty / ppc),
+                  batchNumber: it.batchNumber || 'STD-BATCH',
+                  quantity: qty,
+                  price: Number(it.sellingPrice || it.unitCost || 0),
+                  grossAmount: Number(it.totalSales || (qty * Number(it.sellingPrice || 0))),
+                  discountPercent: 0,
+                  discountRupees: 0,
+                  netAmount: Number(it.totalSales || 0),
+                  schemeCode: 'IC-SALE',
+                };
+              });
             }
-          } catch {
-            // fallback
           }
-        } else if (e.salesReturn?.items && e.salesReturn.items.length > 0) {
-          mappedItems = e.salesReturn.items.map((it: any) => {
-            const fp = it.finishedProduct;
-            const qty = Number(it.quantity || 0);
-            const ppc = Number(fp?.ppc || 1);
-            return {
-              productName: it.productName || fp?.productName || 'Returned Product',
-              productCode: fp?.productCode || '',
-              description: it.reason || e.salesReturn?.reason || 'Sales Return',
-              packSize: fp?.packSize?.name || it.packing || '—',
-              ppc,
-              ctn: Math.ceil(qty / ppc),
-              batchNumber: it.batchNumber || '—',
-              quantity: qty,
-              price: Number(it.rate || 0),
-              grossAmount: Number(it.netAmount || 0),
-              discountPercent: 0,
-              discountRupees: 0,
-              netAmount: Number(it.netAmount || 0),
-              schemeCode: 'RETURN',
-            };
-          });
+        } catch {
+          // fallback
         }
+      } else if (e.salesReturn?.items && e.salesReturn.items.length > 0) {
+        mappedItems = e.salesReturn.items.map((it: any) => {
+          const fp = it.finishedProduct;
+          const qty = Number(it.quantity || 0);
+          const ppc = Number(fp?.ppc || 1);
+          return {
+            productName: stripInternalEntityCode(it.productName || fp?.productName || 'Returned Product') || 'Returned Product',
+            productCode: fp?.productCode || '',
+            description: it.reason || e.salesReturn?.reason || 'Sales Return',
+            packSize: fp?.packSize?.name || it.packing || '—',
+            ppc,
+            ctn: Math.ceil(qty / ppc),
+            batchNumber: it.batchNumber || '—',
+            quantity: qty,
+            price: Number(it.rate || 0),
+            grossAmount: Number(it.netAmount || 0),
+            discountPercent: 0,
+            discountRupees: 0,
+            netAmount: Number(it.netAmount || 0),
+            schemeCode: 'RETURN',
+          };
+        });
+      }
 
-        const firstItem = mappedItems[0];
-        const totalQty = mappedItems.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
-        const totalCtn = mappedItems.reduce((sum, it) => sum + Number(it.ctn || 0), 0);
+      const firstItem = mappedItems[0];
+      const totalQty = mappedItems.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+      const totalCtn = mappedItems.reduce((sum, it) => sum + Number(it.ctn || 0), 0);
+      const cleanDescription = e.description ? stripInternalEntityCode(e.description) : e.description;
 
-        return {
-          id: e.id,
-          entryType: e.entryType,
-          voucherNumber: e.voucherNumber,
-          referenceId: e.referenceId,
-          sourceType,
-          sourceId,
-          sourceNumber,
-          salesInvoiceId: e.salesInvoiceId,
-          dealerPaymentId: e.dealerPaymentId,
-          salesReturnId: e.salesReturnId,
-          provisionalReceiptAllocationId: e.provisionalReceiptAllocationId,
-          description: e.description,
-          debit: Number(e.debit),
-          credit: Number(e.credit),
-          runningBalance: Number(e.runningBalance),
-          entryDate: e.entryDate,
-          // Structured Line Items & Product Commercial Attributes:
-          items: mappedItems,
-          productName: firstItem ? (mappedItems.length > 1 ? `${firstItem.productName} (+${mappedItems.length - 1} more)` : firstItem.productName) : (e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT') ? 'Payment Receipt' : '—'),
-          descriptionSummary: firstItem?.description || e.description || (e.entryType?.includes('PAYMENT') ? 'Commercial Receipt' : '—'),
-          packSize: firstItem ? (mappedItems.length > 1 ? `${firstItem.packSize} (+more)` : firstItem.packSize) : '—',
-          ctn: totalCtn > 0 ? totalCtn : (e.salesInvoice?.cartons || '—'),
-          batchNumber: firstItem?.batchNumber || e.salesInvoice?.batchNumber || '—',
-          quantity: totalQty > 0 ? totalQty : '—',
-          price: firstItem?.price || '—',
-          isAcknowledged: Boolean(e.salesInvoice?.salesOrder?.isAcknowledged),
-          acknowledgement: e.salesInvoice?.salesOrder?.isAcknowledged ? 'Received' : 'Pending',
-          salesOrderNumber: e.salesInvoice?.salesOrder?.orderNumber || '—',
-          schemeCode: firstItem?.schemeCode || e.salesInvoice?.pricingPhase || '—',
-          discountPercent: firstItem?.discountPercent || 0,
-          discountRupees: firstItem?.discountRupees || 0,
-        };
-      }),
-      currentBalance: Number(dealer.currentBalance ?? 0),
-      creditLimit: Number(dealer.creditLimit || 0),
-      usedCredit: Math.max(0, Number(dealer.currentBalance ?? 0)),
-      pendingCredit: Math.max(0, Number(dealer.creditLimit || 0) - Number(dealer.currentBalance ?? 0)),
+      return {
+        id: e.id,
+        entryType: e.entryType,
+        voucherNumber: e.voucherNumber,
+        referenceId: e.referenceId,
+        sourceType,
+        sourceId,
+        sourceNumber,
+        salesInvoiceId: e.salesInvoiceId,
+        dealerPaymentId: e.dealerPaymentId,
+        salesReturnId: e.salesReturnId,
+        provisionalReceiptAllocationId: e.provisionalReceiptAllocationId,
+        description: cleanDescription,
+        debit,
+        credit,
+        collection: collectionAmount,
+        collectionClassification,
+        runningBalance: Number(e.runningBalance),
+        entryDate: e.entryDate,
+        // Structured Line Items & Product Commercial Attributes:
+        items: mappedItems,
+        productName: firstItem
+          ? (mappedItems.length > 1 ? `${firstItem.productName} (+${mappedItems.length - 1} more)` : firstItem.productName)
+          : (entryTypeUpper === 'PR_ALLOCATION'
+            ? (collectionAmount > 0 ? 'Provisional Receipt Collection' : 'PR Adjustment / Expense')
+            : entryTypeUpper === 'PR_REVERSAL'
+            ? 'PR Reversal'
+            : e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT')
+            ? 'Payment Receipt'
+            : entryTypeUpper === 'OPENING_BALANCE'
+            ? 'Opening Balance'
+            : '—'),
+        descriptionSummary: firstItem?.description || cleanDescription || (e.entryType?.includes('PAYMENT') ? 'Commercial Receipt' : '—'),
+        packSize: firstItem ? (mappedItems.length > 1 ? `${firstItem.packSize} (+more)` : firstItem.packSize) : '—',
+        ctn: totalCtn > 0 ? totalCtn : (e.salesInvoice?.cartons || '—'),
+        batchNumber: firstItem?.batchNumber || e.salesInvoice?.batchNumber || '—',
+        quantity: totalQty > 0 ? totalQty : '—',
+        price: firstItem?.price || '—',
+        isAcknowledged: Boolean(e.salesInvoice?.salesOrder?.isAcknowledged),
+        acknowledgement: e.salesInvoice?.salesOrder?.isAcknowledged ? 'Received' : 'Pending',
+        salesOrderNumber: e.salesInvoice?.salesOrder?.orderNumber || '—',
+        schemeCode: firstItem?.schemeCode || e.salesInvoice?.pricingPhase || '—',
+        discountPercent: firstItem?.discountPercent || 0,
+        discountRupees: firstItem?.discountRupees || 0,
+      };
+    });
+
+    const openingBalRounded = roundMoney(openingBalance);
+    const totalSalesRounded = roundMoney(totalSales);
+    const totalCollectionRounded = roundMoney(totalCollection);
+    const salesReturnsRounded = roundMoney(salesReturns);
+    const financialAdjustmentsRounded = roundMoney(financialAdjustments);
+    const computedClosing = roundMoney(
+      openingBalRounded + totalSalesRounded - totalCollectionRounded - salesReturnsRounded + financialAdjustmentsRounded,
+    );
+    const closingOutstandingBalance =
+      !options?.fromDate && !options?.toDate
+        ? roundMoney(Number(dealer.currentBalance ?? computedClosing))
+        : computedClosing;
+    const creditLimit = roundMoney(Number(dealer.creditLimit || 0));
+    const availableCredit = computeAvailableCredit(creditLimit, closingOutstandingBalance);
+    const netSales = Math.max(0, roundMoney(totalSalesRounded - salesReturnsRounded));
+    const collectionPercent = computeCollectionPercent(totalCollectionRounded, netSales);
+
+    return {
+      dealer,
+      entries: mappedEntries,
+      summary: {
+        openingBalance: openingBalRounded,
+        totalSales: totalSalesRounded,
+        netSales,
+        totalCollection: totalCollectionRounded,
+        salesReturns: salesReturnsRounded,
+        financialAdjustments: financialAdjustmentsRounded,
+        closingOutstandingBalance,
+        creditLimit,
+        availableCredit,
+        collectionPercent,
+      },
+      openingBalance: openingBalRounded,
+      totalSales: totalSalesRounded,
+      totalCollection: totalCollectionRounded,
+      salesReturns: salesReturnsRounded,
+      financialAdjustments: financialAdjustmentsRounded,
+      closingOutstandingBalance,
+      currentBalance: closingOutstandingBalance,
+      creditLimit,
+      usedCredit: Math.max(0, closingOutstandingBalance),
+      pendingCredit: availableCredit,
+      availableCredit,
+      collectionPercent,
     };
   }
 
@@ -350,11 +480,15 @@ export class DealerLedgerService {
   }
 
   /**
-   * Get current dealer balance (fast read from dealer record).
+   * Get current dealer balance (fast read from dealer record with optional company isolation).
    */
-  async getDealerBalance(dealerId: string, _companyId?: string): Promise<number> {
-    const dealer = await this.prisma.dealer.findUnique({
-      where: { id: dealerId },
+  async getDealerBalance(dealerId: string, companyId?: string): Promise<number> {
+    const compFilter =
+      companyId && companyId.trim() !== '' && companyId.toLowerCase() !== 'all'
+        ? { companyId }
+        : {};
+    const dealer = await this.prisma.dealer.findFirst({
+      where: { id: dealerId, ...compFilter },
       select: { currentBalance: true },
     });
     return dealer ? Number(dealer.currentBalance) : 0;

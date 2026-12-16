@@ -130,7 +130,7 @@ const SearchableEntitySelect: React.FC<SearchableSelectProps> = ({
   };
 
   const fullDisplayTitle = selectedOption
-    ? `${selectedOption.code ? `[${selectedOption.code}] ` : ''}${selectedOption.label}${selectedOption.sublabel ? ` (${selectedOption.sublabel})` : ''}`
+    ? `${selectedOption.label}${selectedOption.sublabel ? ` (${selectedOption.sublabel})` : ''}`
     : '';
 
   return (
@@ -204,11 +204,6 @@ const SearchableEntitySelect: React.FC<SearchableSelectProps> = ({
         >
           {selectedOption ? (
             <>
-              {selectedOption.code && (
-                <span style={{ fontWeight: 600, color: 'var(--color-primary, #1e40af)', marginRight: '6px' }}>
-                  [{selectedOption.code}]
-                </span>
-              )}
               {selectedOption.label}
               {selectedOption.sublabel && (
                 <span style={{ color: '#64748b', fontSize: '11px', marginLeft: '6px' }}>
@@ -326,11 +321,6 @@ const SearchableEntitySelect: React.FC<SearchableSelectProps> = ({
                           whiteSpace: 'nowrap',
                         }}
                       >
-                        {opt.code && (
-                          <span style={{ fontWeight: 700, color: '#2563eb', marginRight: '6px' }}>
-                            [{opt.code}]
-                          </span>
-                        )}
                         {opt.label}
                       </div>
                       {opt.sublabel && (
@@ -781,10 +771,11 @@ export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab
                           <tr key={d.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                             <td style={{ padding: '10px 12px' }}>
                               <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{d.name}</div>
-                              <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                                <span style={{ fontFamily: 'monospace', fontWeight: 600, color: '#1e40af' }}>{d.code}</span>
-                                {d.officerName && ` • SO: ${d.officerName}`}
-                              </div>
+                              {d.officerName && (
+                                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                                  SO: {d.officerName}
+                                </div>
+                              )}
                             </td>
                             <td style={{ padding: '10px 12px', color: 'var(--text-secondary)' }}>
                               {d.regionName} → {d.zoneName} → {d.territoryName}
@@ -1223,7 +1214,7 @@ export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '14px', color: '#1e3a8a' }}>
-                    {currentSelectedDealer.name} ({currentSelectedDealer.code})
+                    {currentSelectedDealer.name}
                   </div>
                   <div style={{ fontSize: '11px', color: '#475569', marginTop: '2px' }}>
                     📍 {currentSelectedDealer.territory?.name || 'Unassigned Territory'}

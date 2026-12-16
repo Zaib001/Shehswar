@@ -67,6 +67,8 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
     notifications: 0,
     totalPoSpend: 0,
     totalSalesRevenue: 0,
+    totalCollection: 0,
+    monthCollection: 0,
     totalStockOnHand: 0,
   });
 
@@ -98,6 +100,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
         stockRes,
         auditsRes,
         notifsRes,
+        collectionsRes,
       ] = await Promise.allSettled([
         ApiClient.get<any>('/api/v1/master-data/companies'),
         ApiClient.get<any>('/api/v1/master-data/plants'),
@@ -115,6 +118,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
         ApiClient.get<any>('/api/v1/warehouse-stock/report'),
         ApiClient.get<any>('/api/v1/audit/logs?limit=8'),
         ApiClient.get<any>('/api/v1/notifications'),
+        ApiClient.get<any>('/api/v1/financial-transactions/collections-dashboard'),
       ]);
 
       const unwrap = (res: PromiseSettledResult<any>): any[] => {
@@ -163,6 +167,12 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
         (sum: number, st: any) => sum + (Number(st.quantityOnHand) || 0),
         0
       );
+      const colData =
+        collectionsRes.status === 'fulfilled'
+          ? (collectionsRes.value as any)?.data || collectionsRes.value || {}
+          : {};
+      const totalCollection = Number(colData?.allTime?.total || 0);
+      const monthCollection = Number(colData?.thisMonth?.total || 0);
 
       // Real Monthly Spend Histogram from Actual PO records
       const now = new Date();
@@ -213,6 +223,8 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
         notifications: notifs.filter((n: any) => !n.isRead).length,
         totalPoSpend,
         totalSalesRevenue,
+        totalCollection,
+        monthCollection,
         totalStockOnHand,
       });
 
@@ -791,6 +803,18 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
                 subtitle={`${counts.salesOrders + counts.salesInvoices} commercial transactions`}
                 status="positive"
                 accentColor="#059669"
+              />
+            </div>
+
+            {/* Real Posted Collections */}
+            <div onClick={() => onNavigate('market-performance')} style={{ cursor: 'pointer', height: '100%' }}>
+              <KpiCard
+                title="Total Collection"
+                value={formatCurrency(counts.totalCollection)}
+                icon={<IconSales size={22} />}
+                subtitle={`This Month: ${formatCurrency(counts.monthCollection)}`}
+                status="positive"
+                accentColor="#10B981"
               />
             </div>
 

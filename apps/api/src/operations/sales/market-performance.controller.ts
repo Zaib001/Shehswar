@@ -28,11 +28,22 @@ export class MarketPerformanceController {
   constructor(private readonly performanceService: MarketPerformanceService) {}
 
   private resolveCompanyId(user: AuthUser, queryCompanyId?: string, headerCompanyId?: string): string {
-    if (queryCompanyId && queryCompanyId.trim() !== '' && queryCompanyId.toLowerCase() !== 'all') {
-      return queryCompanyId;
+    const canSwitchCompany = Boolean(
+      user?.isSuperAdmin ||
+      user?.roles?.includes('ROLE_SUPER_ADMIN') ||
+      user?.permissions?.includes('company:cross_company_view') ||
+      (user as any)?.company?.isParent,
+    );
+
+    if (!canSwitchCompany) {
+      return user.companyId;
     }
-    if (headerCompanyId && headerCompanyId.trim() !== '' && headerCompanyId.toLowerCase() !== 'all') {
-      return headerCompanyId;
+
+    if (queryCompanyId && queryCompanyId.trim() !== '') {
+      return queryCompanyId.trim();
+    }
+    if (headerCompanyId && headerCompanyId.trim() !== '') {
+      return headerCompanyId.trim();
     }
     return user.companyId;
   }

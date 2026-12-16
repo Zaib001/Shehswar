@@ -17,6 +17,11 @@ import {
 import { PrismaService } from '../../core/database/prisma.service';
 import { FinanceService } from './finance.service';
 import { DealerLedgerService } from '../ledger/dealer-ledger.service';
+import {
+  CollectionMetricsService,
+  roundMoney,
+  stripInternalEntityCode,
+} from '../ledger/collection-metrics.service';
 import { VendorLedgerService } from '../ledger/vendor-ledger.service';
 import { v7 as uuidv7 } from 'uuid';
 
@@ -72,6 +77,7 @@ export class FinancialTransactionsService {
     private readonly financeService: FinanceService,
     private readonly dealerLedgerService: DealerLedgerService,
     private readonly vendorLedgerService: VendorLedgerService,
+    private readonly collectionMetricsService: CollectionMetricsService,
   ) {}
 
   /**
@@ -785,53 +791,52 @@ export class FinancialTransactionsService {
     const startOfYear = new Date(now.getFullYear(), 0, 1);
 
     const compWhere: any = {};
-    if (filters.companyId && filters.companyId !== 'ALL') compWhere.companyId = filters.companyId;
+    if (filters.companyId && filters.companyId.toLowerCase() !== 'all') {
+      compWhere.companyId = filters.companyId;
+    }
 
-    // Fetch receipts
-    const txs = await this.prisma.financialTransaction.findMany({
-      where: {
-        ...compWhere,
-        status: 'POSTED',
-        transactionType: { in: ['CASH_RECEIPT', 'BANK_RECEIPT'] },
-      },
+    // Fetch dealers in scope for market filtering & metadata
+    const dealerWhere: any = { ...compWhere, deletedAt: null };
+    if (filters.territoryId) {
+      dealerWhere.territoryId = filters.territoryId;
+    } else if (filters.zoneId) {
+      dealerWhere.territory = { zoneId: filters.zoneId };
+    } else if (filters.regionId) {
+      dealerWhere.territory = { zone: { regionId: filters.regionId } };
+    }
+
+    const dealers = await this.prisma.dealer.findMany({
+      where: dealerWhere,
       select: {
-        transactionType: true,
-        amount: true,
-        transactionDate: true,
-        companyId: true,
-      },
-    });
-
-    // Fetch PR allocations (collections from dealers)
-    const prAllocations = await this.prisma.provisionalReceiptAllocation.findMany({
-      where: {
-        status: 'POSTED',
-        ...(filters.regionId ? { regionId: filters.regionId } : {}),
-        ...(filters.territoryId ? { territoryId: filters.territoryId } : {}),
-      },
-      include: {
-        provisionalReceipt: { select: { companyId: true, receiptDate: true } },
-        dealer: {
+        id: true,
+        code: true,
+        name: true,
+        territory: {
           select: {
             id: true,
-            code: true,
             name: true,
-            territory: {
+            zone: {
               select: {
                 id: true,
                 name: true,
-                zone: {
-                  select: {
-                    id: true,
-                    name: true,
-                    region: { select: { id: true, name: true } },
-                  },
-                },
+                region: { select: { id: true, name: true } },
               },
             },
           },
         },
       },
+    });
+
+    const dealerInfoMap = new Map(dealers.map((d) => [d.id, d]));
+    const filteredDealerIds =
+      filters.regionId || filters.zoneId || filters.territoryId
+        ? dealers.map((d) => d.id)
+        : undefined;
+
+    // Single authoritative source (zero double-counting between Cash/Bank receipts & PR allocations)
+    const collectionData = await this.collectionMetricsService.getDealerCollections({
+      companyId: filters.companyId,
+      dealerIds: filteredDealerIds,
     });
 
     let todayCash = 0;
@@ -847,124 +852,71 @@ export class FinancialTransactionsService {
     let totalBank = 0;
     let totalPr = 0;
 
-    for (const t of txs) {
-      const amt = Number(t.amount);
-      const d = new Date(t.transactionDate);
-      const isC = t.transactionType === 'CASH_RECEIPT';
+    const dealerTotals = new Map<string, { code: string; name: string; amount: number; territory: string; region: string }>();
 
-      if (isC) totalCash += amt;
-      else totalBank += amt;
+    for (const ev of collectionData.events) {
+      const amt = Number(ev.amount || 0);
+      const d = new Date(ev.entryDate);
+      const isPr = ev.sourceType === 'PR_ALLOCATION';
+      const isBank = ['BANK', 'CHEQUE', 'DD', 'ONLINE', 'BANK_TRANSFER'].includes((ev.paymentMethod || '').toUpperCase());
 
-      if (d >= startOfToday) {
-        if (isC) todayCash += amt;
-        else todayBank += amt;
+      if (isPr) {
+        totalPr += amt;
+        if (d >= startOfToday) todayPr += amt;
+        if (d >= startOfMonth) monthPr += amt;
+        if (d >= startOfYear) yearPr += amt;
+      } else if (isBank) {
+        totalBank += amt;
+        if (d >= startOfToday) todayBank += amt;
+        if (d >= startOfMonth) monthBank += amt;
+        if (d >= startOfYear) yearBank += amt;
+      } else {
+        totalCash += amt;
+        if (d >= startOfToday) todayCash += amt;
+        if (d >= startOfMonth) monthCash += amt;
+        if (d >= startOfYear) yearCash += amt;
       }
-      if (d >= startOfMonth) {
-        if (isC) monthCash += amt;
-        else monthBank += amt;
-      }
-      if (d >= startOfYear) {
-        if (isC) yearCash += amt;
-        else yearBank += amt;
-      }
-    }
 
-    for (const a of prAllocations) {
-      const amt = Number(a.allocatedAmount);
-      const d = new Date(a.createdAt);
-      totalPr += amt;
-
-      if (d >= startOfToday) todayPr += amt;
-      if (d >= startOfMonth) monthPr += amt;
-      if (d >= startOfYear) yearPr += amt;
-    }
-
-    // Dealer-level breakdown of collections
-    const dealerMap = new Map<string, { code: string; name: string; amount: number; territory: string; region: string }>();
-    for (const a of prAllocations) {
-      const dId = a.dealerId;
-      const existing = dealerMap.get(dId) || {
-        code: a.dealer.code,
-        name: a.dealer.name,
+      const dInfo = dealerInfoMap.get(ev.dealerId);
+      const existing = dealerTotals.get(ev.dealerId) || {
+        code: dInfo?.code || '',
+        name: stripInternalEntityCode(dInfo?.name || 'Dealer') || dInfo?.name || 'Dealer',
         amount: 0,
-        territory: a.dealer.territory?.name || 'Unassigned',
-        region: a.dealer.territory?.zone?.region?.name || 'Unassigned',
+        territory: stripInternalEntityCode(dInfo?.territory?.name || 'Unassigned') || 'Unassigned',
+        region: stripInternalEntityCode(dInfo?.territory?.zone?.region?.name || 'Unassigned') || 'Unassigned',
       };
-      existing.amount += Number(a.allocatedAmount);
-      dealerMap.set(dId, existing);
+      existing.amount = roundMoney(existing.amount + amt);
+      dealerTotals.set(ev.dealerId, existing);
     }
 
-    // Direct dealer payment receipts
-    const directDealerPayments = await this.prisma.dealerPaymentReceipt.findMany({
-      where: {
-        ...compWhere,
-        status: 'CONFIRMED',
-      },
-      include: {
-        dealer: {
-          select: {
-            id: true,
-            code: true,
-            name: true,
-            territory: {
-              select: {
-                id: true,
-                name: true,
-                zone: {
-                  select: {
-                    id: true,
-                    name: true,
-                    region: { select: { id: true, name: true } },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    for (const dp of directDealerPayments) {
-      const dId = dp.dealerId;
-      const existing = dealerMap.get(dId) || {
-        code: dp.dealer.code,
-        name: dp.dealer.name,
-        amount: 0,
-        territory: dp.dealer.territory?.name || 'Unassigned',
-        region: dp.dealer.territory?.zone?.region?.name || 'Unassigned',
-      };
-      existing.amount += Number(dp.amount);
-      dealerMap.set(dId, existing);
-    }
-
-    const dealerCollections = Array.from(dealerMap.values())
+    const dealerCollections = Array.from(dealerTotals.values())
       .sort((a, b) => b.amount - a.amount)
       .slice(0, 20);
 
     return {
       today: {
-        total: Math.round((todayCash + todayBank + todayPr) * 100) / 100,
-        cash: Math.round(todayCash * 100) / 100,
-        bank: Math.round(todayBank * 100) / 100,
-        pr: Math.round(todayPr * 100) / 100,
+        total: roundMoney(todayCash + todayBank + todayPr),
+        cash: roundMoney(todayCash),
+        bank: roundMoney(todayBank),
+        pr: roundMoney(todayPr),
       },
       thisMonth: {
-        total: Math.round((monthCash + monthBank + monthPr) * 100) / 100,
-        cash: Math.round(monthCash * 100) / 100,
-        bank: Math.round(monthBank * 100) / 100,
-        pr: Math.round(monthPr * 100) / 100,
+        total: roundMoney(monthCash + monthBank + monthPr),
+        cash: roundMoney(monthCash),
+        bank: roundMoney(monthBank),
+        pr: roundMoney(monthPr),
       },
       thisYear: {
-        total: Math.round((yearCash + yearBank + yearPr) * 100) / 100,
-        cash: Math.round(yearCash * 100) / 100,
-        bank: Math.round(yearBank * 100) / 100,
-        pr: Math.round(yearPr * 100) / 100,
+        total: roundMoney(yearCash + yearBank + yearPr),
+        cash: roundMoney(yearCash),
+        bank: roundMoney(yearBank),
+        pr: roundMoney(yearPr),
       },
       allTime: {
-        total: Math.round((totalCash + totalBank + totalPr) * 100) / 100,
-        cash: Math.round(totalCash * 100) / 100,
-        bank: Math.round(totalBank * 100) / 100,
-        pr: Math.round(totalPr * 100) / 100,
+        total: roundMoney(totalCash + totalBank + totalPr),
+        cash: roundMoney(totalCash),
+        bank: roundMoney(totalBank),
+        pr: roundMoney(totalPr),
       },
       topDealers: dealerCollections,
     };

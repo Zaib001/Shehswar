@@ -369,7 +369,7 @@ export const PurchaseReturnsView: React.FC = () => {
                       <datalist id={`material-options-${idx}`}>
                         {(item.materialType === 'RAW_MATERIAL' ? rawMaterials : packingMaterials).map((m) => (
                           <option key={m.id} value={m.materialName}>
-                            {m.materialCode ? `[${m.materialCode}] ` : ''}{m.materialName}
+                            {m.materialName}
                           </option>
                         ))}
                       </datalist>

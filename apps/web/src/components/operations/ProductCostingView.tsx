@@ -1497,7 +1497,7 @@ export function ProductCostingView() {
                     const compTag = wh.company?.name ? ` [${wh.company.name}]` : '';
                     return (
                       <option key={wh.id} value={wh.id}>
-                        {wh.code ? `${wh.code} - ${wh.name}` : wh.name}{compTag}
+                        {wh.name}{compTag}
                       </option>
                     );
                   })}
@@ -1528,7 +1528,7 @@ export function ProductCostingView() {
                   <option value="">Select Contractor / Vendor...</option>
                   {vendors.map((v) => (
                     <option key={v.id} value={v.id}>
-                      {v.code ? `${v.code} — ${v.name}` : v.name}
+                      {v.name}
                     </option>
                   ))}
                 </select>

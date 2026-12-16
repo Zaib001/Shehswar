@@ -3,6 +3,16 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { IconSearch, IconChevronDown, IconClose, IconCheck, IconPlus } from '../icons';
+import { stripEntityCode } from '../../lib/display-cleanup';
+
+const ENTITY_CODE_BADGE_RE = /^(?!(?:PR|SI|SO|SR|INV|JV|PO|GRN|GP|DRCPT|VPAY|IC|REV|BATCH)[-_])[A-Z]{1,6}[-_]\d{2,10}(?:[-_][A-Z0-9]{1,6})?$/i;
+
+function isInternalCodeBadge(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (ENTITY_CODE_BADGE_RE.test(t)) return true;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t);
+}
 
 export interface ComboboxOption {
   value: string;
@@ -110,7 +120,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
       if (!value) {
         setQuery('');
       } else {
-        setQuery(selectedOption ? safeFormatValue(selectedOption.label) : '');
+        setQuery(selectedOption ? stripEntityCode(safeFormatValue(selectedOption.label)) : '');
       }
     }
   }, [value, selectedOption, isOpen]);
@@ -152,7 +162,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
 
   // Filter options based on typed query
   const filteredOptions = useMemo(() => {
-    const selectedLabel = selectedOption ? safeFormatValue(selectedOption.label) : '';
+    const selectedLabel = selectedOption ? stripEntityCode(safeFormatValue(selectedOption.label)) : '';
     if (!query || (selectedOption && query === selectedLabel)) {
       return options;
     }
@@ -196,7 +206,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
       ) {
         setIsOpen(false);
         setIsFocused(false);
-        setQuery(selectedOption ? safeFormatValue(selectedOption.label) : '');
+        setQuery(selectedOption ? stripEntityCode(safeFormatValue(selectedOption.label)) : '');
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -297,7 +307,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
           setIsOpen(false);
         } else {
           setIsOpen(false);
-          setQuery(selectedOption ? safeFormatValue(selectedOption.label) : '');
+          setQuery(selectedOption ? stripEntityCode(safeFormatValue(selectedOption.label)) : '');
         }
       }
       // Let tab event propagate to move naturally to next element
@@ -447,7 +457,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
                         lineHeight: 1.35,
                       }}
                     >
-                      {safeFormatValue(opt.label)}
+                      {stripEntityCode(safeFormatValue(opt.label))}
                     </span>
                     {isSelected && <IconCheck size={14} style={{ color: '#2563EB', flexShrink: 0 }} />}
                   </div>
@@ -461,12 +471,12 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
                         lineHeight: 1.35,
                       }}
                     >
-                      {safeFormatValue(opt.subtext)}
+                      {stripEntityCode(safeFormatValue(opt.subtext))}
                     </span>
                   )}
                 </div>
 
-                {Boolean(opt.badge) && Boolean(safeFormatValue(opt.badge)) && (
+                {Boolean(opt.badge) && Boolean(safeFormatValue(opt.badge)) && !isInternalCodeBadge(safeFormatValue(opt.badge)) && (
                   <span
                     style={{
                       fontSize: '11px',

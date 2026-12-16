@@ -35,6 +35,7 @@ import {
   exportConsolidatedDrillDownReportPdf,
   exportConsolidatedDrillDownReportCsv,
 } from '../../lib/executive-reports-export';
+import { stripEntityCode, formatCollectionPercent } from '../../lib/display-cleanup';
 
 type DrillLevel = 'GROUP' | 'COMPANY' | 'REGION' | 'ZONE' | 'TERRITORY' | 'DEALER';
 
@@ -270,6 +271,9 @@ export const ConsolidatedReportingView: React.FC = () => {
                 <div style={{ fontSize: 'var(--font-size-lg)', fontWeight: 800, color: '#16A34A', marginTop: '4px' }}>
                   {formatPKR(summary.totalCollections ?? summary.collections)}
                 </div>
+                <div style={{ fontSize: '11px', color: '#15803D', fontWeight: 700, marginTop: '2px' }}>
+                  Collection %: {formatCollectionPercent(Number(summary.totalCollections ?? summary.collections ?? 0), Number(summary.totalSales ?? summary.sales ?? 0))}
+                </div>
               </CardContent>
             </Card>
 
@@ -357,11 +361,13 @@ export const ConsolidatedReportingView: React.FC = () => {
                         ? 'Territory'
                         : 'Dealer'}
                     </th>
+                    <th style={{ padding: '10px 12px', textAlign: 'right' }}>Target</th>
                     <th style={{ padding: '10px 12px', textAlign: 'right' }}>Sales</th>
-                    <th style={{ padding: '10px 12px', textAlign: 'right' }}>Collections</th>
+                    <th style={{ padding: '10px 12px', textAlign: 'right' }}>Collection</th>
                     <th style={{ padding: '10px 12px', textAlign: 'right' }}>Outstanding</th>
                     <th style={{ padding: '10px 12px', textAlign: 'right' }}>Credit Limit</th>
                     <th style={{ padding: '10px 12px', textAlign: 'right' }}>Available Credit</th>
+                    <th style={{ padding: '10px 12px', textAlign: 'right' }}>Collection %</th>
                     <th style={{ padding: '10px 12px', textAlign: 'center' }}>Action</th>
                   </tr>
                 </thead>
@@ -370,13 +376,13 @@ export const ConsolidatedReportingView: React.FC = () => {
                   {currentBreadcrumb.level === 'GROUP' &&
                     (reportData.companies || []).map((comp: any) => {
                       const cId = comp.id || comp.company?.id;
-                      const cName = comp.name || comp.company?.name || 'Company';
-                      const cCode = comp.code || comp.company?.code || '';
-                      const cSales = comp.sales ?? comp.summary?.totalSales;
-                      const cCollections = comp.collections ?? comp.summary?.totalCollections;
-                      const cOutstanding = comp.outstanding ?? comp.summary?.totalOutstanding;
-                      const cLimit = comp.creditLimit ?? comp.summary?.totalCreditLimit;
-                      const cAvailable = comp.availableCredit ?? comp.summary?.availableCredit;
+                      const cName = stripEntityCode(comp.name || comp.company?.name || 'Company');
+                      const cTarget = comp.target ?? comp.salesTarget ?? comp.summary?.salesTarget ?? 0;
+                      const cSales = comp.sales ?? comp.summary?.totalSales ?? 0;
+                      const cCollections = comp.collections ?? comp.summary?.totalCollections ?? 0;
+                      const cOutstanding = comp.outstanding ?? comp.summary?.totalOutstanding ?? 0;
+                      const cLimit = comp.creditLimit ?? comp.summary?.totalCreditLimit ?? 0;
+                      const cAvailable = comp.availableCredit ?? comp.summary?.availableCredit ?? 0;
 
                       return (
                         <tr key={cId} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
@@ -384,12 +390,14 @@ export const ConsolidatedReportingView: React.FC = () => {
                             <div style={{ fontWeight: 800, color: 'var(--text-primary)', fontSize: 'var(--font-size-sm)' }}>
                               {cName}
                             </div>
-                            <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{cCode}</div>
+                          </td>
+                          <td style={{ padding: '12px', textAlign: 'right', color: 'var(--text-secondary)' }}>
+                            {formatPKR(cTarget)}
                           </td>
                           <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: 'var(--color-primary)' }}>
                             {formatPKR(cSales)}
                           </td>
-                          <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600, color: '#16A34A' }}>
+                          <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#16A34A' }}>
                             {formatPKR(cCollections)}
                           </td>
                           <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#EA580C' }}>
@@ -397,6 +405,9 @@ export const ConsolidatedReportingView: React.FC = () => {
                           </td>
                           <td style={{ padding: '12px', textAlign: 'right' }}>{formatPKR(cLimit)}</td>
                           <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600 }}>{formatPKR(cAvailable)}</td>
+                          <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#059669' }}>
+                            {formatCollectionPercent(Number(cCollections), Number(cSales))}
+                          </td>
                           <td style={{ padding: '12px', textAlign: 'center' }}>
                             <Button
                               size="sm"
@@ -415,25 +426,31 @@ export const ConsolidatedReportingView: React.FC = () => {
                     (reportData.regions || []).map((reg: any) => (
                       <tr key={reg.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                         <td style={{ padding: '12px' }}>
-                          <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{reg.name}</div>
+                          <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{stripEntityCode(reg.name)}</div>
                           <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>BM: {reg.businessManager}</div>
+                        </td>
+                        <td style={{ padding: '12px', textAlign: 'right', color: 'var(--text-secondary)' }}>
+                          {formatPKR(reg.salesTarget ?? reg.target ?? 0)}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: 'var(--color-primary)' }}>
                           {formatPKR(reg.sales)}
                         </td>
-                        <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600, color: '#16A34A' }}>
-                          {formatPKR(reg.collections)}
+                        <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#16A34A' }}>
+                          {formatPKR(reg.collections ?? 0)}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#EA580C' }}>
                           {formatPKR(reg.outstanding)}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right' }}>{formatPKR(reg.creditLimit)}</td>
                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600 }}>{formatPKR(reg.availableCredit)}</td>
+                        <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#059669' }}>
+                          {formatCollectionPercent(Number(reg.collections || 0), Number(reg.sales || 0))}
+                        </td>
                         <td style={{ padding: '12px', textAlign: 'center' }}>
                           <Button
                             size="sm"
                             variant="secondary"
-                            onClick={() => handleDrillDown('REGION', reg.id, reg.name)}
+                            onClick={() => handleDrillDown('REGION', reg.id, stripEntityCode(reg.name))}
                           >
                             Drill Down →
                           </Button>
@@ -446,25 +463,31 @@ export const ConsolidatedReportingView: React.FC = () => {
                     (reportData.zones || []).map((z: any) => (
                       <tr key={z.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                         <td style={{ padding: '12px' }}>
-                          <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{z.name}</div>
+                          <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{stripEntityCode(z.name)}</div>
                           <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>AM: {z.areaManager}</div>
+                        </td>
+                        <td style={{ padding: '12px', textAlign: 'right', color: 'var(--text-secondary)' }}>
+                          {formatPKR(z.salesTarget ?? z.target ?? 0)}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: 'var(--color-primary)' }}>
                           {formatPKR(z.sales)}
                         </td>
-                        <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600, color: '#16A34A' }}>
-                          {formatPKR(z.collections)}
+                        <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#16A34A' }}>
+                          {formatPKR(z.collections ?? 0)}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#EA580C' }}>
                           {formatPKR(z.outstanding)}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right' }}>{formatPKR(z.creditLimit)}</td>
                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600 }}>{formatPKR(z.availableCredit)}</td>
+                        <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#059669' }}>
+                          {formatCollectionPercent(Number(z.collections || 0), Number(z.sales || 0))}
+                        </td>
                         <td style={{ padding: '12px', textAlign: 'center' }}>
                           <Button
                             size="sm"
                             variant="secondary"
-                            onClick={() => handleDrillDown('ZONE', z.id, z.name)}
+                            onClick={() => handleDrillDown('ZONE', z.id, stripEntityCode(z.name))}
                           >
                             Drill Down →
                           </Button>
@@ -477,25 +500,31 @@ export const ConsolidatedReportingView: React.FC = () => {
                     (reportData.territories || []).map((t: any) => (
                       <tr key={t.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                         <td style={{ padding: '12px' }}>
-                          <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{t.name}</div>
+                          <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{stripEntityCode(t.name)}</div>
                           <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>SO: {t.salesOfficer}</div>
+                        </td>
+                        <td style={{ padding: '12px', textAlign: 'right', color: 'var(--text-secondary)' }}>
+                          {formatPKR(t.salesTarget ?? t.target ?? 0)}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: 'var(--color-primary)' }}>
                           {formatPKR(t.sales)}
                         </td>
-                        <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600, color: '#16A34A' }}>
-                          {formatPKR(t.collections)}
+                        <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#16A34A' }}>
+                          {formatPKR(t.collections ?? 0)}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#EA580C' }}>
                           {formatPKR(t.outstanding)}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right' }}>{formatPKR(t.creditLimit)}</td>
                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600 }}>{formatPKR(t.availableCredit)}</td>
+                        <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#059669' }}>
+                          {formatCollectionPercent(Number(t.collections || 0), Number(t.sales || 0))}
+                        </td>
                         <td style={{ padding: '12px', textAlign: 'center' }}>
                           <Button
                             size="sm"
                             variant="secondary"
-                            onClick={() => handleDrillDown('TERRITORY', t.id, t.name)}
+                            onClick={() => handleDrillDown('TERRITORY', t.id, stripEntityCode(t.name))}
                           >
                             Drill Down →
                           </Button>
@@ -508,13 +537,16 @@ export const ConsolidatedReportingView: React.FC = () => {
                     (reportData.dealers || []).map((d: any) => (
                       <tr key={d.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                         <td style={{ padding: '12px' }}>
-                          <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{d.name}</div>
-                          <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{d.code} • SO: {d.salesOfficer}</div>
+                          <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{stripEntityCode(d.name)}</div>
+                          <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>SO: {d.salesOfficer}</div>
+                        </td>
+                        <td style={{ padding: '12px', textAlign: 'right', color: 'var(--text-secondary)' }}>
+                          {formatPKR(d.salesTarget ?? d.target ?? 0)}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: 'var(--color-primary)' }}>
                           {formatPKR(d.sales)}
                         </td>
-                        <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600, color: '#16A34A' }}>
+                        <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#16A34A' }}>
                           {formatPKR(d.collections || 0)}
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#EA580C' }}>
@@ -522,6 +554,9 @@ export const ConsolidatedReportingView: React.FC = () => {
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right' }}>{formatPKR(d.creditLimit)}</td>
                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 600 }}>{formatPKR(d.availableCredit)}</td>
+                        <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, color: '#059669' }}>
+                          {formatCollectionPercent(Number(d.collections || 0), Number(d.sales || 0))}
+                        </td>
                         <td style={{ padding: '12px', textAlign: 'center' }}>
                           <Badge variant={d.availableCredit > 0 ? 'success' : 'danger'}>
                             {d.availableCredit > 0 ? 'Active' : 'Credit Hold'}

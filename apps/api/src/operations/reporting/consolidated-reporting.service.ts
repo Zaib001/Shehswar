@@ -4,21 +4,22 @@
  * Implements Complete 7-Tier Drill-Down Reporting:
  *   GROUP → COMPANY → REGION → ZONE → TERRITORY → SALES OFFICER → DEALER
  *
- * Connects:
- * - Sales (Posted Invoices)
- * - Collections (Posted Payments)
- * - Outstanding (Accounts Receivable)
- * - Credit (Limit vs Exposure vs Available)
- * - Targets (Sales Target vs Achievement %)
- * - P&L (Gross Profit & Net Profit)
- *
- * Core Guarantees:
- * 1. Zero Double-Counting: Authoritative rollups where each transaction belongs to one company.
- * 2. Historical Market Attribution: Invoices retain historical snapshot (SO, Territory, Zone, Region).
- * 3. 100% Real PostgreSQL Data: Derived dynamically without hardcoded totals.
+ * Authoritative Data Rules:
+ * - Sales = Posted Sales Invoices (non-delivery challan) minus Posted Sales Returns in period
+ * - Collections = Authoritative CollectionMetricsService (Dealer Ledger Cash/Bank + eligible PR cash minus PR expenses; zero double-counting)
+ * - Outstanding = Actual dealer receivable exposure
+ * - Available Credit = max(0, Approved Credit Limit - Outstanding Exposure)
+ * - Collection % = (Collections / Net Sales) * 100 (0 when Net Sales <= 0; NOT artificially capped at 100%)
  */
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
+import {
+  CollectionMetricsService,
+  computeAvailableCredit,
+  computeCollectionPercent,
+  roundMoney,
+  stripInternalEntityCode,
+} from '../ledger/collection-metrics.service';
 
 export interface ReportFilter {
   year?: number;
@@ -35,7 +36,10 @@ export interface ReportFilter {
 
 @Injectable()
 export class ConsolidatedReportingService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly collectionMetrics: CollectionMetricsService,
+  ) {}
 
   private resolveDateRange(filter?: ReportFilter): { start: Date; end: Date; year: number; month: number } {
     const now = new Date();
@@ -59,12 +63,11 @@ export class ConsolidatedReportingService {
 
   /**
    * 1. WHOLE GROUP CONSOLIDATED REPORTING
-   * Consolidates all companies without mixing their accounting identities.
+   * Consolidates all active companies without mixing their accounting identities.
    */
   async getGroupConsolidatedReport(filter?: ReportFilter) {
     const { start, end, year, month } = this.resolveDateRange(filter);
 
-    // Fetch all active companies
     const companies = await this.prisma.company.findMany({
       where: { isActive: true },
       select: {
@@ -78,12 +81,9 @@ export class ConsolidatedReportingService {
     });
 
     const companyReports = await Promise.all(
-      companies.map(async (comp) => {
-        return this.getCompanyConsolidatedReport(comp.id, filter);
-      }),
+      companies.map((comp) => this.getCompanyConsolidatedReport(comp.id, filter)),
     );
 
-    // Roll up group totals
     let groupSales = 0;
     let groupCollections = 0;
     let groupOutstanding = 0;
@@ -114,26 +114,29 @@ export class ConsolidatedReportingService {
       groupDealersCount += r.summary.dealersCount;
     }
 
-    const groupAvailableCredit = Math.max(0, groupCreditLimit - groupCreditUsed);
-    const groupCollectionRate = groupSales > 0 ? Math.round((groupCollections / groupSales) * 10000) / 100 : 0;
+    const groupAvailableCredit = computeAvailableCredit(groupCreditLimit, groupCreditUsed);
+    const groupCollectionRate = computeCollectionPercent(groupCollections, groupSales);
     const groupTargetAchievement = groupTarget > 0 ? Math.round((groupSales / groupTarget) * 10000) / 100 : 0;
     const groupCreditUtilization = groupCreditLimit > 0 ? Math.round((groupCreditUsed / groupCreditLimit) * 10000) / 100 : 0;
 
     const groupSummary = {
-      totalSales: Math.round(groupSales * 100) / 100,
-      totalCollections: Math.round(groupCollections * 100) / 100,
-      totalOutstanding: Math.round(groupOutstanding * 100) / 100,
+      totalSales: roundMoney(groupSales),
+      totalCollections: roundMoney(groupCollections),
+      totalCollection: roundMoney(groupCollections),
+      totalOutstanding: roundMoney(groupOutstanding),
+      outstandingBalance: roundMoney(groupOutstanding),
       collectionRatePercent: groupCollectionRate,
-      totalCreditLimit: Math.round(groupCreditLimit * 100) / 100,
-      totalCreditUsed: Math.round(groupCreditUsed * 100) / 100,
-      availableCredit: Math.round(groupAvailableCredit * 100) / 100,
+      collectionPercent: groupCollectionRate,
+      totalCreditLimit: roundMoney(groupCreditLimit),
+      totalCreditUsed: roundMoney(groupCreditUsed),
+      availableCredit: groupAvailableCredit,
       creditUtilizationPercent: groupCreditUtilization,
-      salesTarget: Math.round(groupTarget * 100) / 100,
+      salesTarget: roundMoney(groupTarget),
       targetAchievementPercent: groupTargetAchievement,
-      totalPurchases: Math.round(groupPurchases * 100) / 100,
-      totalExpenses: Math.round(groupExpenses * 100) / 100,
-      grossProfit: Math.round(groupGrossProfit * 100) / 100,
-      netProfit: Math.round(groupNetProfit * 100) / 100,
+      totalPurchases: roundMoney(groupPurchases),
+      totalExpenses: roundMoney(groupExpenses),
+      grossProfit: roundMoney(groupGrossProfit),
+      netProfit: roundMoney(groupNetProfit),
       ordersCount: groupOrdersCount,
       invoicesCount: groupInvoicesCount,
       dealersCount: groupDealersCount,
@@ -147,12 +150,17 @@ export class ConsolidatedReportingService {
       code: c.company.code,
       type: (c.company as any).companyType,
       isParent: (c.company as any).isParent,
+      target: c.summary.salesTarget,
+      salesTarget: c.summary.salesTarget,
       sales: c.summary.totalSales,
       collections: c.summary.totalCollections,
+      totalCollection: c.summary.totalCollections,
       outstanding: c.summary.totalOutstanding,
       creditLimit: c.summary.totalCreditLimit,
       creditUsed: c.summary.totalCreditUsed,
       availableCredit: c.summary.availableCredit,
+      collectionPercent: c.summary.collectionRatePercent,
+      collectionRatePercent: c.summary.collectionRatePercent,
       netProfit: c.summary.netProfit,
       ordersCount: c.summary.ordersCount,
       invoicesCount: c.summary.invoicesCount,
@@ -178,85 +186,56 @@ export class ConsolidatedReportingService {
   async getCompanyConsolidatedReport(companyId: string, filter?: ReportFilter) {
     const { start, end, year, month } = this.resolveDateRange(filter);
 
-    const company = await this.prisma.company.findUnique({
-      where: { id: companyId },
-      select: { id: true, name: true, code: true, currencyCode: true },
-    });
-
-    // 1. Posted Invoices in scope
-    const invoices = await this.prisma.salesInvoice.findMany({
-      where: {
+    const [
+      company,
+      invoices,
+      returns,
+      collectionData,
+      dealers,
+      configuredLimits,
+      targets,
+      purchases,
+      expenses,
+      ordersCount,
+      regions,
+    ] = await Promise.all([
+      this.prisma.company.findUnique({
+        where: { id: companyId },
+        select: { id: true, name: true, code: true, currencyCode: true, companyType: true, isParent: true },
+      }),
+      this.prisma.salesInvoice.findMany({
+        where: {
+          companyId,
+          postingStatus: 'POSTED',
+          isDeliveryChallan: { not: true },
+          invoiceDate: { gte: start, lte: end },
+        },
+        select: { id: true, netAmount: true, regionId: true, zoneId: true, territoryId: true, salesOfficerId: true, dealerId: true },
+      }),
+      this.prisma.salesReturn.findMany({
+        where: {
+          companyId,
+          postingStatus: 'POSTED',
+          returnDate: { gte: start, lte: end },
+        },
+        select: { netAmount: true, dealerId: true },
+      }),
+      this.collectionMetrics.getDealerCollections({
         companyId,
-        postingStatus: 'POSTED',
-        isDeliveryChallan: false,
-        invoiceDate: { gte: start, lte: end },
-      },
-      select: {
-        id: true,
-        netAmount: true,
-        regionId: true,
-        zoneId: true,
-        territoryId: true,
-        salesOfficerId: true,
-        dealerId: true,
-      },
-    });
-
-    const totalSales = invoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
-
-    // 2. Collections in scope
-    const collections = await this.prisma.dealerPaymentReceipt.findMany({
-      where: {
-        companyId,
-        status: 'CONFIRMED',
-        paymentDate: { gte: start, lte: end },
-      },
-      select: { amount: true, dealerId: true },
-    });
-
-    const totalCollections = collections.reduce((sum, col) => sum + Number(col.amount || 0), 0);
-
-    // 3. Dealers, Outstanding & Credit Limits
-    const dealers = await this.prisma.dealer.findMany({
-      where: { companyId, status: 'ACTIVE' },
-      select: {
-        id: true,
-        currentBalance: true,
-        creditLimit: true,
-        territoryId: true,
-        assignedFieldOfficerId: true,
-      },
-    });
-
-    const totalOutstanding = dealers.reduce((sum, d) => sum + Math.max(0, Number(d.currentBalance || 0)), 0);
-
-    // Credit limits from CreditLimit table or dealer column
-    const configuredLimits = await this.prisma.creditLimit.findMany({
-      where: { companyId, status: 'ACTIVE' },
-    });
-    const dealerLimitMap = new Map<string, number>();
-    for (const cl of configuredLimits) {
-      if (cl.level === 'DEALER') dealerLimitMap.set(cl.entityId, Number(cl.creditLimit));
-    }
-
-    const totalCreditLimit = dealers.reduce((sum, d) => sum + (dealerLimitMap.get(d.id) ?? Number(d.creditLimit || 0)), 0);
-    const totalCreditUsed = totalOutstanding;
-    const availableCredit = Math.max(0, totalCreditLimit - totalCreditUsed);
-
-    // 4. Sales Target in scope
-    const targets = await this.prisma.salesTarget.findMany({
-      where: { companyId, periodYear: year, periodMonth: month, status: 'ACTIVE' },
-      select: { targetAmount: true, level: true },
-    });
-    // Target for company = sum of region targets, or company target if set
-    const companyTargetRow = targets.find((t) => t.level === 'COMPANY');
-    const regionTargets = targets.filter((t) => t.level === 'REGION');
-    const salesTarget = companyTargetRow
-      ? Number(companyTargetRow.targetAmount)
-      : regionTargets.reduce((sum, t) => sum + Number(t.targetAmount || 0), 0);
-
-    // 5. Purchases & Expenses in scope
-    const [purchases, expenses, ordersCount] = await Promise.all([
+        startDate: start,
+        endDate: end,
+      }),
+      this.prisma.dealer.findMany({
+        where: { companyId, deletedAt: null },
+        select: { id: true, currentBalance: true, creditLimit: true, territoryId: true, assignedFieldOfficerId: true },
+      }),
+      this.prisma.creditLimit.findMany({
+        where: { companyId, status: 'ACTIVE' },
+      }),
+      this.prisma.salesTarget.findMany({
+        where: { companyId, periodYear: year, periodMonth: month, status: 'ACTIVE' },
+        select: { targetAmount: true, level: true },
+      }),
       this.prisma.purchaseInvoice.findMany({
         where: { companyId, postingStatus: 'POSTED', date: { gte: start, lte: end } },
         select: { netAmount: true },
@@ -268,43 +247,74 @@ export class ConsolidatedReportingService {
       this.prisma.salesOrder.count({
         where: { companyId, orderDate: { gte: start, lte: end } },
       }),
+      this.prisma.region.findMany({
+        where: { companyId, isActive: true },
+        include: { businessManager: { select: { id: true, firstName: true, lastName: true } } },
+        orderBy: { name: 'asc' },
+      }),
     ]);
 
-    const totalPurchases = purchases.reduce((sum, p) => sum + Number(p.netAmount || 0), 0);
-    const totalExpenses = expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
-    const grossProfit = totalSales - totalPurchases;
-    const netProfit = grossProfit - totalExpenses;
-
-    // 6. Regional Breakdown
-    const regions = await this.prisma.region.findMany({
-      where: { companyId, isActive: true },
-      include: {
-        businessManager: { select: { id: true, firstName: true, lastName: true } },
-      },
-      orderBy: { name: 'asc' },
-    });
-
-    const regionalReports = await Promise.all(
-      regions.map(async (reg) => {
-        return this.getRegionReport(reg.id, companyId, filter);
-      }),
+    const grossSales = invoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
+    const totalReturns = returns.reduce((sum, r) => sum + Number(r.netAmount || 0), 0);
+    const totalSales = roundMoney(grossSales - totalReturns);
+    const totalCollections = roundMoney(collectionData.totalCollection);
+    const totalOutstanding = roundMoney(
+      dealers.reduce((sum, d) => sum + Math.max(0, Number(d.currentBalance || 0)), 0),
     );
 
+    const dealerLimitMap = new Map<string, number>();
+    for (const cl of configuredLimits) {
+      if (cl.level === 'DEALER') dealerLimitMap.set(cl.entityId, Number(cl.creditLimit));
+    }
+
+    const totalCreditLimit = roundMoney(
+      dealers.reduce((sum, d) => sum + (dealerLimitMap.get(d.id) ?? Number(d.creditLimit || 0)), 0),
+    );
+    const totalCreditUsed = totalOutstanding;
+    const availableCredit = computeAvailableCredit(totalCreditLimit, totalCreditUsed);
+
+    const companyTargetRow = targets.find((t) => t.level === 'COMPANY');
+    const regionTargets = targets.filter((t) => t.level === 'REGION');
+    const officerTargets = targets.filter((t) => t.level === 'SALES_OFFICER');
+    const salesTarget = roundMoney(
+      companyTargetRow
+        ? Number(companyTargetRow.targetAmount)
+        : regionTargets.length > 0
+        ? regionTargets.reduce((sum, t) => sum + Number(t.targetAmount || 0), 0)
+        : officerTargets.reduce((sum, t) => sum + Number(t.targetAmount || 0), 0),
+    );
+
+    const totalPurchases = roundMoney(purchases.reduce((sum, p) => sum + Number(p.netAmount || 0), 0));
+    const totalExpenses = roundMoney(expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0));
+    const grossProfit = roundMoney(totalSales - totalPurchases);
+    const netProfit = roundMoney(grossProfit - totalExpenses);
+
+    const regionalReports = await Promise.all(
+      regions.map((reg) => this.getRegionReport(reg.id, companyId, filter)),
+    );
+
+    const collectionRatePercent = computeCollectionPercent(totalCollections, totalSales);
+
     const companySummary = {
-      totalSales: Math.round(totalSales * 100) / 100,
-      totalCollections: Math.round(totalCollections * 100) / 100,
-      totalOutstanding: Math.round(totalOutstanding * 100) / 100,
-      collectionRatePercent: totalSales > 0 ? Math.round((totalCollections / totalSales) * 10000) / 100 : 0,
-      totalCreditLimit: Math.round(totalCreditLimit * 100) / 100,
-      totalCreditUsed: Math.round(totalCreditUsed * 100) / 100,
-      availableCredit: Math.round(availableCredit * 100) / 100,
+      totalSales,
+      grossSales: roundMoney(grossSales),
+      salesReturns: roundMoney(totalReturns),
+      totalCollections,
+      totalCollection: totalCollections,
+      totalOutstanding,
+      outstandingBalance: totalOutstanding,
+      collectionRatePercent,
+      collectionPercent: collectionRatePercent,
+      totalCreditLimit,
+      totalCreditUsed,
+      availableCredit,
       creditUtilizationPercent: totalCreditLimit > 0 ? Math.round((totalCreditUsed / totalCreditLimit) * 10000) / 100 : 0,
-      salesTarget: Math.round(salesTarget * 100) / 100,
+      salesTarget,
       targetAchievementPercent: salesTarget > 0 ? Math.round((totalSales / salesTarget) * 10000) / 100 : 0,
-      totalPurchases: Math.round(totalPurchases * 100) / 100,
-      totalExpenses: Math.round(totalExpenses * 100) / 100,
-      grossProfit: Math.round(grossProfit * 100) / 100,
-      netProfit: Math.round(netProfit * 100) / 100,
+      totalPurchases,
+      totalExpenses,
+      grossProfit,
+      netProfit,
       ordersCount,
       invoicesCount: invoices.length,
       dealersCount: dealers.length,
@@ -315,6 +325,8 @@ export class ConsolidatedReportingService {
         id: company?.id || companyId,
         name: company?.name || 'Company',
         code: company?.code || 'CO',
+        companyType: company?.companyType,
+        isParent: company?.isParent,
       },
       ...companySummary,
       summary: companySummary,
@@ -328,90 +340,94 @@ export class ConsolidatedReportingService {
   async getRegionReport(regionId: string, companyId: string, filter?: ReportFilter) {
     const { start, end, year, month } = this.resolveDateRange(filter);
 
-    const region = await this.prisma.region.findUnique({
-      where: { id: regionId },
-      include: {
-        businessManager: { select: { id: true, firstName: true, lastName: true } },
-      },
-    });
+    const [region, dealers, zones, regionLimitRecord, targetRecord] = await Promise.all([
+      this.prisma.region.findFirst({
+        where: { id: regionId, companyId },
+        include: { businessManager: { select: { id: true, firstName: true, lastName: true } } },
+      }),
+      this.prisma.dealer.findMany({
+        where: { companyId, deletedAt: null, territory: { zone: { regionId } } },
+        select: { id: true, currentBalance: true, creditLimit: true },
+      }),
+      this.prisma.zone.findMany({
+        where: { regionId, isActive: true },
+        include: { areaManager: { select: { id: true, firstName: true, lastName: true } } },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.creditLimit.findFirst({
+        where: { companyId, level: 'REGION', entityId: regionId, status: 'ACTIVE' },
+      }),
+      this.prisma.salesTarget.findFirst({
+        where: { companyId, level: 'REGION', entityId: regionId, periodYear: year, periodMonth: month, status: 'ACTIVE' },
+      }),
+    ]);
 
-    const invoices = await this.prisma.salesInvoice.findMany({
-      where: {
-        companyId,
-        regionId,
-        postingStatus: 'POSTED',
-        isDeliveryChallan: false,
-        invoiceDate: { gte: start, lte: end },
-      },
-      select: { netAmount: true, dealerId: true, zoneId: true },
-    });
-
-    const sales = invoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
-
-    // Dealers in this region
-    const dealers = await this.prisma.dealer.findMany({
-      where: {
-        companyId,
-        territory: { zone: { regionId } },
-      },
-      select: { id: true, currentBalance: true, creditLimit: true },
-    });
-
-    const outstanding = dealers.reduce((sum, d) => sum + Math.max(0, Number(d.currentBalance || 0)), 0);
-
-    // Credit limit for Region
-    const regionLimitRecord = await this.prisma.creditLimit.findFirst({
-      where: { companyId, level: 'REGION', entityId: regionId, status: 'ACTIVE' },
-    });
-    const creditLimit = regionLimitRecord ? Number(regionLimitRecord.creditLimit) : dealers.reduce((sum, d) => sum + Number(d.creditLimit || 0), 0);
-    const availableCredit = Math.max(0, creditLimit - outstanding);
-
-    // Target for Region
-    const targetRecord = await this.prisma.salesTarget.findFirst({
-      where: { companyId, level: 'REGION', entityId: regionId, periodYear: year, periodMonth: month },
-    });
-    const salesTarget = targetRecord ? Number(targetRecord.targetAmount) : 0;
-
-    // Collections in this region
     const dealerIds = dealers.map((d) => d.id);
-    const collections = await this.prisma.dealerPaymentReceipt.findMany({
-      where: {
-        companyId,
-        dealerId: { in: dealerIds },
-        status: 'CONFIRMED',
-        paymentDate: { gte: start, lte: end },
-      },
-      select: { amount: true },
-    });
-    const totalCollections = collections.reduce((sum, c) => sum + Number(c.amount || 0), 0);
 
-    // Zones in this region
-    const zones = await this.prisma.zone.findMany({
-      where: { regionId, isActive: true },
-      include: {
-        areaManager: { select: { id: true, firstName: true, lastName: true } },
-      },
-      orderBy: { name: 'asc' },
-    });
+    const [invoices, returns, collectionData] = await Promise.all([
+      this.prisma.salesInvoice.findMany({
+        where: {
+          companyId,
+          postingStatus: 'POSTED',
+          isDeliveryChallan: { not: true },
+          invoiceDate: { gte: start, lte: end },
+          OR: [{ regionId }, ...(dealerIds.length > 0 ? [{ dealerId: { in: dealerIds } }] : [])],
+        },
+        select: { netAmount: true, dealerId: true, zoneId: true },
+      }),
+      dealerIds.length > 0
+        ? this.prisma.salesReturn.findMany({
+            where: {
+              companyId,
+              postingStatus: 'POSTED',
+              dealerId: { in: dealerIds },
+              returnDate: { gte: start, lte: end },
+            },
+            select: { netAmount: true },
+          })
+        : Promise.resolve([]),
+      this.collectionMetrics.getDealerCollections({
+        companyId,
+        dealerIds,
+        startDate: start,
+        endDate: end,
+      }),
+    ]);
+
+    const grossSales = invoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
+    const totalReturns = returns.reduce((sum, r) => sum + Number(r.netAmount || 0), 0);
+    const sales = roundMoney(grossSales - totalReturns);
+    const totalCollections = roundMoney(collectionData.totalCollection);
+    const outstanding = roundMoney(dealers.reduce((sum, d) => sum + Math.max(0, Number(d.currentBalance || 0)), 0));
+    const creditLimit = roundMoney(
+      regionLimitRecord
+        ? Number(regionLimitRecord.creditLimit)
+        : dealers.reduce((sum, d) => sum + Number(d.creditLimit || 0), 0),
+    );
+    const availableCredit = computeAvailableCredit(creditLimit, outstanding);
+    const salesTarget = roundMoney(targetRecord ? Number(targetRecord.targetAmount) : 0);
+    const collectionPercent = computeCollectionPercent(totalCollections, sales);
 
     const zoneReports = await Promise.all(
-      zones.map(async (z) => {
-        return this.getZoneReport(z.id, companyId, filter);
-      }),
+      zones.map((z) => this.getZoneReport(z.id, companyId, filter)),
     );
 
     return {
       id: region?.id || regionId,
-      name: region?.name || 'Region',
+      name: stripInternalEntityCode(region?.name || 'Region') || region?.name || 'Region',
       code: region?.code || 'REG',
       businessManager: region?.businessManager ? `${region.businessManager.firstName} ${region.businessManager.lastName}` : 'Unassigned',
-      sales: Math.round(sales * 100) / 100,
-      collections: Math.round(totalCollections * 100) / 100,
-      outstanding: Math.round(outstanding * 100) / 100,
-      creditLimit: Math.round(creditLimit * 100) / 100,
-      creditUsed: Math.round(outstanding * 100) / 100,
-      availableCredit: Math.round(availableCredit * 100) / 100,
-      salesTarget: Math.round(salesTarget * 100) / 100,
+      sales,
+      collections: totalCollections,
+      totalCollection: totalCollections,
+      outstanding,
+      creditLimit,
+      creditUsed: outstanding,
+      availableCredit,
+      collectionPercent,
+      collectionRatePercent: collectionPercent,
+      salesTarget,
+      target: salesTarget,
       targetAchievementPercent: salesTarget > 0 ? Math.round((sales / salesTarget) * 10000) / 100 : 0,
       invoicesCount: invoices.length,
       dealersCount: dealers.length,
@@ -423,65 +439,95 @@ export class ConsolidatedReportingService {
    * 4. ZONE REPORT WITH DRILL-DOWN INTO TERRITORIES
    */
   async getZoneReport(zoneId: string, companyId: string, filter?: ReportFilter) {
-    const { start, end } = this.resolveDateRange(filter);
+    const { start, end, year, month } = this.resolveDateRange(filter);
 
-    const zone = await this.prisma.zone.findUnique({
-      where: { id: zoneId },
-      include: {
-        areaManager: { select: { id: true, firstName: true, lastName: true } },
-      },
-    });
+    const [zone, dealers, territories, zoneLimitRecord, targetRecord] = await Promise.all([
+      this.prisma.zone.findFirst({
+        where: { id: zoneId, region: { companyId } },
+        include: { areaManager: { select: { id: true, firstName: true, lastName: true } } },
+      }),
+      this.prisma.dealer.findMany({
+        where: { companyId, deletedAt: null, territory: { zoneId } },
+        select: { id: true, currentBalance: true, creditLimit: true },
+      }),
+      this.prisma.territory.findMany({
+        where: { zoneId, isActive: true },
+        include: { salesOfficer: { select: { id: true, firstName: true, lastName: true } } },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.creditLimit.findFirst({
+        where: { companyId, level: 'ZONE', entityId: zoneId, status: 'ACTIVE' },
+      }),
+      this.prisma.salesTarget.findFirst({
+        where: { companyId, level: 'ZONE', entityId: zoneId, periodYear: year, periodMonth: month, status: 'ACTIVE' },
+      }),
+    ]);
 
-    const invoices = await this.prisma.salesInvoice.findMany({
-      where: {
+    const dealerIds = dealers.map((d) => d.id);
+
+    const [invoices, returns, collectionData] = await Promise.all([
+      this.prisma.salesInvoice.findMany({
+        where: {
+          companyId,
+          postingStatus: 'POSTED',
+          isDeliveryChallan: { not: true },
+          invoiceDate: { gte: start, lte: end },
+          OR: [{ zoneId }, ...(dealerIds.length > 0 ? [{ dealerId: { in: dealerIds } }] : [])],
+        },
+        select: { netAmount: true },
+      }),
+      dealerIds.length > 0
+        ? this.prisma.salesReturn.findMany({
+            where: {
+              companyId,
+              postingStatus: 'POSTED',
+              dealerId: { in: dealerIds },
+              returnDate: { gte: start, lte: end },
+            },
+            select: { netAmount: true },
+          })
+        : Promise.resolve([]),
+      this.collectionMetrics.getDealerCollections({
         companyId,
-        zoneId,
-        postingStatus: 'POSTED',
-        isDeliveryChallan: false,
-        invoiceDate: { gte: start, lte: end },
-      },
-      select: { netAmount: true },
-    });
-    const sales = invoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
+        dealerIds,
+        startDate: start,
+        endDate: end,
+      }),
+    ]);
 
-    const dealers = await this.prisma.dealer.findMany({
-      where: {
-        companyId,
-        territory: { zoneId },
-      },
-      select: { id: true, currentBalance: true, creditLimit: true },
-    });
-    const outstanding = dealers.reduce((sum, d) => sum + Math.max(0, Number(d.currentBalance || 0)), 0);
-
-    const zoneLimitRecord = await this.prisma.creditLimit.findFirst({
-      where: { companyId, level: 'ZONE', entityId: zoneId, status: 'ACTIVE' },
-    });
-    const creditLimit = zoneLimitRecord ? Number(zoneLimitRecord.creditLimit) : dealers.reduce((sum, d) => sum + Number(d.creditLimit || 0), 0);
-    const availableCredit = Math.max(0, creditLimit - outstanding);
-
-    const territories = await this.prisma.territory.findMany({
-      where: { zoneId, isActive: true },
-      include: {
-        salesOfficer: { select: { id: true, firstName: true, lastName: true } },
-      },
-      orderBy: { name: 'asc' },
-    });
+    const grossSales = invoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
+    const totalReturns = returns.reduce((sum, r) => sum + Number(r.netAmount || 0), 0);
+    const sales = roundMoney(grossSales - totalReturns);
+    const totalCollections = roundMoney(collectionData.totalCollection);
+    const outstanding = roundMoney(dealers.reduce((sum, d) => sum + Math.max(0, Number(d.currentBalance || 0)), 0));
+    const creditLimit = roundMoney(
+      zoneLimitRecord
+        ? Number(zoneLimitRecord.creditLimit)
+        : dealers.reduce((sum, d) => sum + Number(d.creditLimit || 0), 0),
+    );
+    const availableCredit = computeAvailableCredit(creditLimit, outstanding);
+    const salesTarget = roundMoney(targetRecord ? Number(targetRecord.targetAmount) : 0);
+    const collectionPercent = computeCollectionPercent(totalCollections, sales);
 
     const territoryReports = await Promise.all(
-      territories.map(async (t) => {
-        return this.getTerritoryReport(t.id, companyId, filter);
-      }),
+      territories.map((t) => this.getTerritoryReport(t.id, companyId, filter)),
     );
 
     return {
       id: zone?.id || zoneId,
-      name: zone?.name || 'Zone',
+      name: stripInternalEntityCode(zone?.name || 'Zone') || zone?.name || 'Zone',
       code: zone?.code || 'ZN',
       areaManager: zone?.areaManager ? `${zone.areaManager.firstName} ${zone.areaManager.lastName}` : 'Unassigned',
-      sales: Math.round(sales * 100) / 100,
-      outstanding: Math.round(outstanding * 100) / 100,
-      creditLimit: Math.round(creditLimit * 100) / 100,
-      availableCredit: Math.round(availableCredit * 100) / 100,
+      sales,
+      collections: totalCollections,
+      totalCollection: totalCollections,
+      outstanding,
+      creditLimit,
+      availableCredit,
+      collectionPercent,
+      collectionRatePercent: collectionPercent,
+      salesTarget,
+      target: salesTarget,
       dealersCount: dealers.length,
       territories: territoryReports,
     };
@@ -491,69 +537,114 @@ export class ConsolidatedReportingService {
    * 5. TERRITORY REPORT WITH DRILL-DOWN INTO DEALERS
    */
   async getTerritoryReport(territoryId: string, companyId: string, filter?: ReportFilter) {
-    const { start, end } = this.resolveDateRange(filter);
+    const { start, end, year, month } = this.resolveDateRange(filter);
 
-    const territory = await this.prisma.territory.findUnique({
-      where: { id: territoryId },
-      include: {
-        salesOfficer: { select: { id: true, firstName: true, lastName: true } },
-      },
-    });
+    const [territory, dealers, terrLimitRecord, targetRecord] = await Promise.all([
+      this.prisma.territory.findFirst({
+        where: { id: territoryId, zone: { region: { companyId } } },
+        include: { salesOfficer: { select: { id: true, firstName: true, lastName: true } } },
+      }),
+      this.prisma.dealer.findMany({
+        where: { companyId, territoryId, deletedAt: null },
+        include: { assignedOfficer: { select: { id: true, firstName: true, lastName: true } } },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.creditLimit.findFirst({
+        where: { companyId, level: 'TERRITORY', entityId: territoryId, status: 'ACTIVE' },
+      }),
+      this.prisma.salesTarget.findFirst({
+        where: { companyId, level: 'TERRITORY', entityId: territoryId, periodYear: year, periodMonth: month, status: 'ACTIVE' },
+      }),
+    ]);
 
-    const invoices = await this.prisma.salesInvoice.findMany({
-      where: {
+    const dealerIds = dealers.map((d) => d.id);
+
+    const [invoices, returns, collectionData] = await Promise.all([
+      this.prisma.salesInvoice.findMany({
+        where: {
+          companyId,
+          postingStatus: 'POSTED',
+          isDeliveryChallan: { not: true },
+          invoiceDate: { gte: start, lte: end },
+          OR: [{ territoryId }, ...(dealerIds.length > 0 ? [{ dealerId: { in: dealerIds } }] : [])],
+        },
+        select: { netAmount: true, dealerId: true },
+      }),
+      dealerIds.length > 0
+        ? this.prisma.salesReturn.findMany({
+            where: {
+              companyId,
+              postingStatus: 'POSTED',
+              dealerId: { in: dealerIds },
+              returnDate: { gte: start, lte: end },
+            },
+            select: { netAmount: true, dealerId: true },
+          })
+        : Promise.resolve([]),
+      this.collectionMetrics.getDealerCollections({
         companyId,
-        territoryId,
-        postingStatus: 'POSTED',
-        isDeliveryChallan: false,
-        invoiceDate: { gte: start, lte: end },
-      },
-      select: { netAmount: true, dealerId: true },
-    });
-    const sales = invoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
+        dealerIds,
+        startDate: start,
+        endDate: end,
+      }),
+    ]);
 
-    const dealers = await this.prisma.dealer.findMany({
-      where: { companyId, territoryId },
-      include: {
-        assignedOfficer: { select: { id: true, firstName: true, lastName: true } },
-      },
-      orderBy: { name: 'asc' },
-    });
-
-    const outstanding = dealers.reduce((sum, d) => sum + Math.max(0, Number(d.currentBalance || 0)), 0);
-    const terrLimitRecord = await this.prisma.creditLimit.findFirst({
-      where: { companyId, level: 'TERRITORY', entityId: territoryId, status: 'ACTIVE' },
-    });
-    const creditLimit = terrLimitRecord ? Number(terrLimitRecord.creditLimit) : dealers.reduce((sum, d) => sum + Number(d.creditLimit || 0), 0);
-    const availableCredit = Math.max(0, creditLimit - outstanding);
+    const grossSales = invoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
+    const totalReturns = returns.reduce((sum, r) => sum + Number(r.netAmount || 0), 0);
+    const sales = roundMoney(grossSales - totalReturns);
+    const totalCollections = roundMoney(collectionData.totalCollection);
+    const outstanding = roundMoney(dealers.reduce((sum, d) => sum + Math.max(0, Number(d.currentBalance || 0)), 0));
+    const creditLimit = roundMoney(
+      terrLimitRecord
+        ? Number(terrLimitRecord.creditLimit)
+        : dealers.reduce((sum, d) => sum + Number(d.creditLimit || 0), 0),
+    );
+    const availableCredit = computeAvailableCredit(creditLimit, outstanding);
+    const salesTarget = roundMoney(targetRecord ? Number(targetRecord.targetAmount) : 0);
+    const collectionPercent = computeCollectionPercent(totalCollections, sales);
 
     const dealerSummaries = dealers.map((d) => {
-      const dInvoices = invoices.filter((inv) => inv.dealerId === d.id);
-      const dSales = dInvoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
-      const dOutstanding = Math.max(0, Number(d.currentBalance || 0));
-      const dLimit = Number(d.creditLimit || 0);
+      const dGross = invoices.filter((inv) => inv.dealerId === d.id).reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
+      const dRet = returns.filter((r) => r.dealerId === d.id).reduce((sum, r) => sum + Number(r.netAmount || 0), 0);
+      const dSales = roundMoney(dGross - dRet);
+      const dCol = roundMoney(collectionData.byDealerId.get(d.id) || 0);
+      const dOutstanding = roundMoney(Math.max(0, Number(d.currentBalance || 0)));
+      const dLimit = roundMoney(Number(d.creditLimit || 0));
+      const dTarget = Number(d.monthlySalesTarget || 0) || Math.round(Number(d.annualAgreementTarget || 0) / 12);
 
       return {
         id: d.id,
-        name: d.name,
+        name: stripInternalEntityCode(d.name) || d.name,
         code: d.code,
         salesOfficer: d.assignedOfficer ? `${d.assignedOfficer.firstName} ${d.assignedOfficer.lastName}` : 'Direct',
-        sales: Math.round(dSales * 100) / 100,
-        outstanding: Math.round(dOutstanding * 100) / 100,
+        target: dTarget,
+        salesTarget: dTarget,
+        sales: dSales,
+        collections: dCol,
+        totalCollection: dCol,
+        outstanding: dOutstanding,
         creditLimit: dLimit,
-        availableCredit: Math.max(0, dLimit - dOutstanding),
+        availableCredit: computeAvailableCredit(dLimit, dOutstanding),
+        collectionPercent: computeCollectionPercent(dCol, dSales),
+        collectionRatePercent: computeCollectionPercent(dCol, dSales),
       };
     });
 
     return {
       id: territory?.id || territoryId,
-      name: territory?.name || 'Territory',
+      name: stripInternalEntityCode(territory?.name || 'Territory') || territory?.name || 'Territory',
       code: territory?.code || 'TER',
       salesOfficer: territory?.salesOfficer ? `${territory.salesOfficer.firstName} ${territory.salesOfficer.lastName}` : 'Unassigned',
-      sales: Math.round(sales * 100) / 100,
-      outstanding: Math.round(outstanding * 100) / 100,
-      creditLimit: Math.round(creditLimit * 100) / 100,
-      availableCredit: Math.round(availableCredit * 100) / 100,
+      sales,
+      collections: totalCollections,
+      totalCollection: totalCollections,
+      outstanding,
+      creditLimit,
+      availableCredit,
+      collectionPercent,
+      collectionRatePercent: collectionPercent,
+      salesTarget,
+      target: salesTarget,
       dealersCount: dealers.length,
       dealers: dealerSummaries,
     };

@@ -1652,9 +1652,6 @@ export const FinancialTransactionsView: React.FC = () => {
                           <div style={{ fontWeight: 600 }}>
                             {sp.employee ? `${sp.employee.firstName} ${sp.employee.lastName}` : 'Employee'}
                           </div>
-                          <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                            Code: {sp.employee?.employeeCode}
-                          </div>
                         </td>
                         <td style={{ padding: '12px 16px', fontWeight: 600 }}>{sp.salaryMonth}</td>
                         <td style={{ padding: '12px 16px', textAlign: 'right' }}>

@@ -2,23 +2,27 @@
  * SHEHSWAR ONE360 - Hierarchical Market Performance & Reporting Engine
  *
  * Implements authoritative mathematical rollups across all market tiers:
- * Group (Punjab Total) -> Region (BM) -> Zone (AM) -> Territory (SO) -> Sales Officer -> Dealer -> Product
+ * Group (Company/Group Total) -> Region (BM) -> Zone (AM) -> Territory -> Dealer
+ * plus Sales Officer Performance / Ledger (responsible employee, NOT a geographical tier).
  *
  * Strict Financial Filters:
- *   WHERE postingStatus = 'POSTED'
- *     AND isDeliveryChallan != true
- *     AND invoiceDate BETWEEN startDate AND endDate (or All Time)
- *
- * 6 Core Metrics:
- *   1. Revenue (Sum of net invoiced amount)
- *   2. Quantity (Sum of line item quantities)
- *   3. Number of Orders (Count of posted invoices)
- *   4. Active Dealers (Count of distinct dealers with posted sales)
- *   5. Average Dealer Sales (Revenue / Active Dealers)
- *   6. Target Achievement % ((Actual Sales / Target) * 100)
+ *   - Sales: Posted Sales Invoices (non-delivery challan) minus Posted Sales Returns in period
+ *   - Collections: Authoritative posted Dealer Ledger cash/bank payments + eligible PR collections
+ *     (via CollectionMetricsService — excluding drafts, reversals, OTHER PR adjustments, and PR expense lines)
+ *   - Outstanding: Actual dealer receivable exposure (from authoritative dealer balances)
+ *   - Available Credit: max(0, Credit Limit - Outstanding Exposure)
+ *   - Collection %: (Total Collection / Total Net Sales) * 100 (0 when Net Sales <= 0; NOT capped at 100%)
+ *   - Company Isolation: Strictly scoped to selected companyId unless authorized Group ('ALL') scope.
  */
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
+import {
+  CollectionMetricsService,
+  computeAvailableCredit,
+  computeCollectionPercent,
+  roundMoney,
+  stripInternalEntityCode,
+} from '../ledger/collection-metrics.service';
 
 export interface PerformanceFilter {
   companyId?: string;
@@ -35,9 +39,47 @@ export interface PerformanceFilter {
   dealerId?: string;
 }
 
+interface DealerFinancialMetrics {
+  dealerId: string;
+  companyId: string;
+  dealerCode: string;
+  dealerName: string;
+  phone: string;
+  city: string;
+  territoryId: string | null;
+  zoneId: string | null;
+  regionId: string | null;
+  assignedOfficerId: string | null;
+  assignedOfficerName: string;
+  officerIds: Set<string>;
+  grossSales: number;
+  salesReturns: number;
+  actualSales: number; // Net Sales = Gross Sales - Returns
+  totalCollection: number;
+  outstandingBalance: number;
+  rawBalance: number;
+  creditLimit: number;
+  availableCredit: number;
+  collectionPercent: number;
+  target: number;
+  totalQuantity: number;
+  ordersCount: number;
+}
+
 @Injectable()
 export class MarketPerformanceService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly collectionMetrics: CollectionMetricsService,
+  ) {}
+
+  private isScopedCompany(companyId?: string): boolean {
+    return Boolean(companyId && companyId.trim() !== '' && companyId.toLowerCase() !== 'all');
+  }
+
+  private companyWhere(companyId?: string): Record<string, any> {
+    return this.isScopedCompany(companyId) ? { companyId } : {};
+  }
 
   /**
    * Resolve date filter boundary with rich period presets
@@ -101,7 +143,6 @@ export class MarketPerformanceService {
       end = new Date(year, 12, 0, 23, 59, 59, 999);
       periodLabel = `Q4 ${year}`;
     } else {
-      // Default: specific month and year
       start = new Date(year, month - 1, 1, 0, 0, 0, 0);
       end = new Date(year, month, 0, 23, 59, 59, 999);
       periodLabel = `${monthNames[month - 1]} ${year}`;
@@ -111,21 +152,27 @@ export class MarketPerformanceService {
   }
 
   /**
-   * Helper: Base query condition for posted sales only
+   * Base query condition for posted sales invoices only
    */
   private baseWhere(companyId: string, start: Date, end: Date, isAllTime: boolean = false) {
     const where: any = {
       postingStatus: 'POSTED',
       isDeliveryChallan: { not: true },
+      ...this.companyWhere(companyId),
     };
-    if (companyId && companyId.toLowerCase() !== 'all') {
-      where.companyId = companyId;
-    }
     if (!isAllTime) {
-      where.invoiceDate = {
-        gte: start,
-        lte: end,
-      };
+      where.invoiceDate = { gte: start, lte: end };
+    }
+    return where;
+  }
+
+  private baseReturnWhere(companyId: string, start: Date, end: Date, isAllTime: boolean = false) {
+    const where: any = {
+      postingStatus: 'POSTED',
+      ...this.companyWhere(companyId),
+    };
+    if (!isAllTime) {
+      where.returnDate = { gte: start, lte: end };
     }
     return where;
   }
@@ -149,8 +196,8 @@ export class MarketPerformanceService {
   private aggregateTopProducts(invoices: any[], totalRevenue: number) {
     const map = new Map<string, { productName: string; packing: string; quantitySold: number; salesAmount: number }>();
     for (const inv of invoices) {
-      for (const item of (inv.items || [])) {
-        const name = item.productName || 'Agricultural Formulation';
+      for (const item of inv.items || []) {
+        const name = stripInternalEntityCode(item.productName || 'Agricultural Formulation') || 'Agricultural Formulation';
         const pack = item.packing || 'Commercial Pack';
         const key = `${name}_${pack}`;
         if (!map.has(key)) {
@@ -159,7 +206,7 @@ export class MarketPerformanceService {
         const p = map.get(key)!;
         const q = Number(item.quantity || 0);
         p.quantitySold += q;
-        p.salesAmount += Number(item.netAmount || (q * Number(item.rate || 0)) || 0);
+        p.salesAmount += Number(item.netAmount || q * Number(item.rate || 0) || 0);
       }
     }
     return Array.from(map.values())
@@ -167,25 +214,161 @@ export class MarketPerformanceService {
       .slice(0, 15)
       .map((p) => ({
         ...p,
+        salesAmount: roundMoney(p.salesAmount),
         shareOfTotalPercent: totalRevenue > 0 ? Number(((p.salesAmount / totalRevenue) * 100).toFixed(1)) : 0,
       }));
   }
 
   /**
-   * Enterprise 4-Tier Market Hierarchy Target & Credit Aggregator
-   * Single Source of Truth: Sales Officer / User Creation records.
-   * Rollup: User (Actual Target & Credit) -> Territory (Sum) -> Zone (Sum) -> Region (Sum) -> Group (Sum).
-   * Strict single-source attribution: zero hardcoded values, zero fake fallbacks, zero double counting.
+   * Load authoritative dealer financials (sales returns, collections, outstanding, credit limits)
+   * strictly isolated by companyId. Deduplicates dealers to prevent any double counting.
    */
-  private async calculateMarketAggregates(companyId?: string) {
-    const whereRegion: any = { isActive: true };
-    if (companyId && companyId.toLowerCase() !== 'all') {
-      whereRegion.companyId = companyId;
+  private async loadDealerFinancialContext(
+    companyId: string,
+    start: Date,
+    end: Date,
+    isAllTime: boolean,
+    dealerFilterWhere?: Record<string, any>,
+  ) {
+    const compFilter = this.companyWhere(companyId);
+
+    const [dealers, returns, collections] = await Promise.all([
+      this.prisma.dealer.findMany({
+        where: {
+          ...compFilter,
+          deletedAt: null,
+          ...(dealerFilterWhere || {}),
+        },
+        select: {
+          id: true,
+          companyId: true,
+          code: true,
+          name: true,
+          phone: true,
+          city: true,
+          creditLimit: true,
+          currentBalance: true,
+          monthlySalesTarget: true,
+          annualAgreementTarget: true,
+          territoryId: true,
+          assignedFieldOfficerId: true,
+          territory: {
+            select: {
+              id: true,
+              zoneId: true,
+              managerId: true,
+              salesOfficer: { select: { id: true, firstName: true, lastName: true } },
+              zone: {
+                select: {
+                  id: true,
+                  regionId: true,
+                },
+              },
+            },
+          },
+          assignedOfficer: {
+            select: { id: true, firstName: true, lastName: true },
+          },
+          officerAssignments: {
+            select: { userId: true },
+          },
+        },
+      }),
+      this.prisma.salesReturn.findMany({
+        where: this.baseReturnWhere(companyId, start, end, isAllTime),
+        select: {
+          id: true,
+          dealerId: true,
+          netAmount: true,
+          salesInvoice: {
+            select: {
+              regionId: true,
+              zoneId: true,
+              territoryId: true,
+              salesOfficerId: true,
+            },
+          },
+        },
+      }),
+      this.collectionMetrics.getDealerCollections({
+        companyId,
+        startDate: isAllTime ? undefined : start,
+        endDate: isAllTime ? undefined : end,
+      }),
+    ]);
+
+    const returnsByDealer = new Map<string, number>();
+    for (const r of returns) {
+      if (!r.dealerId) continue;
+      returnsByDealer.set(r.dealerId, roundMoney((returnsByDealer.get(r.dealerId) || 0) + Number(r.netAmount || 0)));
     }
 
-    const [regions, unassignedTerritories, allCreditLimits, allSalesTargets] = await Promise.all([
+    const dealerMap = new Map<string, DealerFinancialMetrics>();
+    for (const d of dealers) {
+      const mTarget = Number(d.monthlySalesTarget || 0);
+      const aTarget = Number(d.annualAgreementTarget || 0);
+      const effTarget = mTarget > 0 ? mTarget : aTarget > 0 ? Math.round(aTarget / 12) : 0;
+      const rawBal = roundMoney(Number(d.currentBalance || 0));
+      const outstanding = roundMoney(Math.max(0, rawBal));
+      const cLimit = roundMoney(Number(d.creditLimit || 0));
+      const totalCol = roundMoney(collections.byDealerId.get(d.id) || 0);
+      const salesRet = roundMoney(returnsByDealer.get(d.id) || 0);
+
+      const officerIds = new Set<string>();
+      if (d.assignedFieldOfficerId) officerIds.add(d.assignedFieldOfficerId);
+      for (const oa of d.officerAssignments || []) {
+        if (oa.userId) officerIds.add(oa.userId);
+      }
+      if (officerIds.size === 0 && d.territory?.managerId) {
+        officerIds.add(d.territory.managerId);
+      }
+
+      const assignedOfficerName = d.assignedOfficer
+        ? `${d.assignedOfficer.firstName || ''} ${d.assignedOfficer.lastName || ''}`.trim()
+        : d.territory?.salesOfficer
+        ? `${d.territory.salesOfficer.firstName || ''} ${d.territory.salesOfficer.lastName || ''}`.trim()
+        : 'Unassigned';
+
+      dealerMap.set(d.id, {
+        dealerId: d.id,
+        companyId: d.companyId,
+        dealerCode: d.code || '',
+        dealerName: stripInternalEntityCode(d.name || 'Unnamed Dealer') || d.name || 'Unnamed Dealer',
+        phone: d.phone || '',
+        city: d.city || '',
+        territoryId: d.territoryId || null,
+        zoneId: d.territory?.zoneId || null,
+        regionId: d.territory?.zone?.regionId || null,
+        assignedOfficerId: d.assignedFieldOfficerId || d.territory?.managerId || null,
+        assignedOfficerName,
+        officerIds,
+        grossSales: 0,
+        salesReturns: salesRet,
+        actualSales: roundMoney(-salesRet),
+        totalCollection: totalCol,
+        outstandingBalance: outstanding,
+        rawBalance: rawBal,
+        creditLimit: cLimit,
+        availableCredit: computeAvailableCredit(cLimit, outstanding),
+        collectionPercent: 0,
+        target: effTarget,
+        totalQuantity: 0,
+        ordersCount: 0,
+      });
+    }
+
+    return { dealers, dealerMap, returns, returnsByDealer, collections };
+  }
+
+  /**
+   * Enterprise 4-Tier Market Hierarchy Target & Credit Aggregator (Company-Isolated)
+   */
+  private async calculateMarketAggregates(companyId?: string) {
+    const compFilter = this.companyWhere(companyId);
+
+    const [regions, allTerritories, allCreditLimits, allSalesTargets] = await Promise.all([
       this.prisma.region.findMany({
-        where: whereRegion,
+        where: { ...compFilter, isActive: true },
         include: {
           zones: {
             where: { isActive: true },
@@ -209,7 +392,10 @@ export class MarketPerformanceService {
         },
       }),
       this.prisma.territory.findMany({
-        where: { isActive: true },
+        where: {
+          isActive: true,
+          ...(this.isScopedCompany(companyId) ? { zone: { region: { companyId } } } : {}),
+        },
         include: {
           salesOfficer: {
             select: { id: true, firstName: true, lastName: true, email: true, phone: true },
@@ -223,11 +409,11 @@ export class MarketPerformanceService {
         },
       }),
       this.prisma.creditLimit.findMany({
-        where: { level: 'SALES_OFFICER', status: 'ACTIVE' },
+        where: { ...compFilter, level: 'SALES_OFFICER', status: 'ACTIVE' },
         orderBy: { createdAt: 'asc' },
       }),
       this.prisma.salesTarget.findMany({
-        where: { level: 'SALES_OFFICER', status: 'ACTIVE' },
+        where: { ...compFilter, level: 'SALES_OFFICER', status: 'ACTIVE' },
         orderBy: { createdAt: 'asc' },
       }),
     ]);
@@ -252,7 +438,7 @@ export class MarketPerformanceService {
       }
     >();
 
-    for (const t of unassignedTerritories) {
+    for (const t of allTerritories) {
       const distinctOfficers = new Map<string, { id: string; name: string; email?: string; phone?: string }>();
       if (t.salesOfficer?.id) {
         distinctOfficers.set(t.salesOfficer.id, {
@@ -300,39 +486,46 @@ export class MarketPerformanceService {
       });
     }
 
-    const zoneMap = new Map<
-      string,
-      {
-        targetAmount: number;
-        creditLimit: number;
-        territoriesCount: number;
-      }
-    >();
-
-    const regionMap = new Map<
-      string,
-      {
-        targetAmount: number;
-        creditLimit: number;
-        zonesCount: number;
-      }
-    >();
+    const zoneMap = new Map<string, { targetAmount: number; creditLimit: number; territoriesCount: number }>();
+    const regionMap = new Map<string, { targetAmount: number; creditLimit: number; zonesCount: number }>();
 
     let totalGroupTarget = 0;
     let totalGroupCredit = 0;
 
+    // Deduplicate officer targets/credits at Zone/Region/Group level when one officer covers multiple territories
+    const countedGroupOfficers = new Set<string>();
+
     for (const r of regions) {
       let regTarget = 0;
       let regCredit = 0;
+      const countedRegOfficers = new Set<string>();
 
       for (const z of r.zones) {
         let zoneTarget = 0;
         let zoneCredit = 0;
+        const countedZoneOfficers = new Set<string>();
 
         for (const t of z.territories) {
-          const tAgg = territoryMap.get(t.id) || { targetAmount: 0, creditLimit: 0 };
-          zoneTarget += tAgg.targetAmount;
-          zoneCredit += tAgg.creditLimit;
+          const tAgg = territoryMap.get(t.id);
+          if (tAgg) {
+            for (const off of tAgg.salesOfficers) {
+              if (!countedZoneOfficers.has(off.id)) {
+                countedZoneOfficers.add(off.id);
+                zoneTarget += off.targetAmount;
+                zoneCredit += off.creditLimit;
+              }
+              if (!countedRegOfficers.has(off.id)) {
+                countedRegOfficers.add(off.id);
+                regTarget += off.targetAmount;
+                regCredit += off.creditLimit;
+              }
+              if (!countedGroupOfficers.has(off.id)) {
+                countedGroupOfficers.add(off.id);
+                totalGroupTarget += off.targetAmount;
+                totalGroupCredit += off.creditLimit;
+              }
+            }
+          }
         }
 
         zoneMap.set(z.id, {
@@ -340,9 +533,6 @@ export class MarketPerformanceService {
           creditLimit: zoneCredit,
           territoriesCount: z.territories.length,
         });
-
-        regTarget += zoneTarget;
-        regCredit += zoneCredit;
       }
 
       regionMap.set(r.id, {
@@ -350,9 +540,6 @@ export class MarketPerformanceService {
         creditLimit: regCredit,
         zonesCount: r.zones.length,
       });
-
-      totalGroupTarget += regTarget;
-      totalGroupCredit += regCredit;
     }
 
     return {
@@ -367,15 +554,14 @@ export class MarketPerformanceService {
   }
 
   /**
-   * 1. GROUP LEVEL PERFORMANCE (Punjab Total + Regional Breakdown)
+   * 1. GROUP / COMPANY LEVEL PERFORMANCE (With Regional Breakdown)
    */
   async getGroupPerformance(companyId: string, filter?: PerformanceFilter) {
     const { start, end, year, month, periodLabel, isAllTime } = this.resolveDateRange(filter);
     const where = this.baseWhere(companyId, start, end, isAllTime);
+    const compFilter = this.companyWhere(companyId);
 
-    const compFilter = companyId && companyId.toLowerCase() !== 'all' ? { companyId } : {};
-
-    const [invoices, regions, aggregates] = await Promise.all([
+    const [invoices, regions, aggregates, finCtx] = await Promise.all([
       this.prisma.salesInvoice.findMany({
         where,
         select: {
@@ -396,13 +582,7 @@ export class MarketPerformanceService {
                   id: true,
                   zoneId: true,
                   managerId: true,
-                  zone: {
-                    select: {
-                      id: true,
-                      regionId: true,
-                      managerId: true,
-                    },
-                  },
+                  zone: { select: { id: true, regionId: true, managerId: true } },
                 },
               },
             },
@@ -413,30 +593,47 @@ export class MarketPerformanceService {
       this.prisma.region.findMany({
         where: { ...compFilter, isActive: true },
         include: {
-          businessManager: {
-            select: { id: true, firstName: true, lastName: true, phone: true },
-          },
-          zones: {
-            where: { isActive: true },
-          },
+          businessManager: { select: { id: true, firstName: true, lastName: true, phone: true } },
+          zones: { where: { isActive: true } },
         },
       }),
       this.calculateMarketAggregates(companyId),
+      this.loadDealerFinancialContext(companyId, start, end, isAllTime),
     ]);
 
-    let totalRevenue = 0;
+    let grossSales = 0;
     let totalQty = 0;
     const activeDealersSet = new Set<string>();
 
-    // Map regional aggregations
-    const regionMap = new Map<string, { revenue: number; qty: number; orderCount: number; dealers: Set<string> }>();
+    const regionMap = new Map<
+      string,
+      {
+        grossSales: number;
+        returns: number;
+        collection: number;
+        outstanding: number;
+        dealerCreditLimit: number;
+        qty: number;
+        orderCount: number;
+        dealers: Set<string>;
+      }
+    >();
     for (const r of regions) {
-      regionMap.set(r.id, { revenue: 0, qty: 0, orderCount: 0, dealers: new Set() });
+      regionMap.set(r.id, {
+        grossSales: 0,
+        returns: 0,
+        collection: 0,
+        outstanding: 0,
+        dealerCreditLimit: 0,
+        qty: 0,
+        orderCount: 0,
+        dealers: new Set(),
+      });
     }
 
     for (const inv of invoices) {
       const net = Number(inv.netAmount || 0);
-      totalRevenue += net;
+      grossSales += net;
       if (inv.dealerId) activeDealersSet.add(inv.dealerId);
 
       const invQty = inv.items.reduce((s, it) => s + Number(it.quantity || 0), 0);
@@ -445,34 +642,72 @@ export class MarketPerformanceService {
       const { regionId } = this.getEffectiveAttribution(inv);
       if (regionId && regionMap.has(regionId)) {
         const rData = regionMap.get(regionId)!;
-        rData.revenue += net;
+        rData.grossSales += net;
         rData.qty += invQty;
         rData.orderCount += 1;
         if (inv.dealerId) rData.dealers.add(inv.dealerId);
       }
     }
 
-    const regionalBreakdown = regions.map((r) => {
-      const data = regionMap.get(r.id) || { revenue: 0, qty: 0, orderCount: 0, dealers: new Set() };
-      const rAgg = aggregates.regionMap.get(r.id) || { targetAmount: 0, creditLimit: 0, zonesCount: r.zones.length };
-      const regionTarget = rAgg.targetAmount;
-      const regionCredit = rAgg.creditLimit;
+    // Roll up Sales Returns, Collections, Outstanding, and Dealer Credit Limits strictly once per unique dealer
+    let totalReturns = 0;
+    let totalCollection = 0;
+    let totalOutstanding = 0;
+    let totalDealerCreditLimits = 0;
 
-      const achievement = regionTarget > 0 ? (data.revenue / regionTarget) * 100 : 0;
+    for (const dm of finCtx.dealerMap.values()) {
+      totalReturns += dm.salesReturns;
+      totalCollection += dm.totalCollection;
+      totalOutstanding += dm.outstandingBalance;
+      totalDealerCreditLimits += dm.creditLimit;
+
+      if (dm.regionId && regionMap.has(dm.regionId)) {
+        const rData = regionMap.get(dm.regionId)!;
+        rData.returns += dm.salesReturns;
+        rData.collection += dm.totalCollection;
+        rData.outstanding += dm.outstandingBalance;
+        rData.dealerCreditLimit += dm.creditLimit;
+      }
+    }
+
+    const totalRevenue = roundMoney(grossSales - totalReturns);
+    totalCollection = roundMoney(totalCollection);
+    totalOutstanding = roundMoney(totalOutstanding);
+
+    const regionalBreakdown = regions.map((r) => {
+      const data = regionMap.get(r.id)!;
+      const rAgg = aggregates.regionMap.get(r.id) || { targetAmount: 0, creditLimit: 0, zonesCount: r.zones.length };
+      const regionTarget = roundMoney(rAgg.targetAmount);
+      const regionCredit = roundMoney(rAgg.creditLimit > 0 ? rAgg.creditLimit : data.dealerCreditLimit);
+      const regionSales = roundMoney(data.grossSales - data.returns);
+      const regionCollection = roundMoney(data.collection);
+      const regionOutstanding = roundMoney(data.outstanding);
+      const regionAvailableCredit = computeAvailableCredit(regionCredit, regionOutstanding);
+      const regionCollectionPct = computeCollectionPercent(regionCollection, regionSales);
+
+      const achievement = regionTarget > 0 ? (regionSales / regionTarget) * 100 : 0;
       const activeDealers = data.dealers.size;
-      const avgDealerSales = activeDealers > 0 ? data.revenue / activeDealers : 0;
+      const avgDealerSales = activeDealers > 0 ? regionSales / activeDealers : 0;
 
       return {
         regionId: r.id,
         regionCode: r.code,
-        regionName: r.name,
+        regionName: stripInternalEntityCode(r.name) || r.name,
         businessManager: r.businessManager
           ? `${r.businessManager.firstName} ${r.businessManager.lastName}`.trim()
           : 'Unassigned',
         zonesCount: r.zones.length,
-        actualSales: data.revenue,
+        actualSales: regionSales,
+        grossSales: roundMoney(data.grossSales),
+        salesReturns: roundMoney(data.returns),
+        totalCollection: regionCollection,
+        collection: regionCollection,
+        outstandingBalance: regionOutstanding,
+        outstanding: regionOutstanding,
         target: regionTarget,
         creditLimit: regionCredit,
+        availableCredit: regionAvailableCredit,
+        collectionPercent: regionCollectionPct,
         achievementPercent: Number(achievement.toFixed(2)),
         totalQuantity: data.qty,
         ordersCount: data.orderCount,
@@ -481,9 +716,13 @@ export class MarketPerformanceService {
       };
     });
 
-    const finalGroupTarget = aggregates.totalGroupTarget;
-    const finalGroupCredit = aggregates.totalGroupCredit;
+    const finalGroupTarget = roundMoney(aggregates.totalGroupTarget);
+    const finalGroupCredit = roundMoney(
+      aggregates.totalGroupCredit > 0 ? aggregates.totalGroupCredit : totalDealerCreditLimits,
+    );
+    const finalGroupAvailableCredit = computeAvailableCredit(finalGroupCredit, totalOutstanding);
     const groupAchievement = finalGroupTarget > 0 ? (totalRevenue / finalGroupTarget) * 100 : 0;
+    const groupCollectionPercent = computeCollectionPercent(totalCollection, totalRevenue);
     const activeDealersCount = activeDealersSet.size;
 
     return {
@@ -492,6 +731,12 @@ export class MarketPerformanceService {
       period: { year, month, start, end, periodLabel },
       metrics: {
         totalRevenue,
+        grossSales: roundMoney(grossSales),
+        salesReturns: roundMoney(totalReturns),
+        totalCollection,
+        outstandingBalance: totalOutstanding,
+        availableCredit: finalGroupAvailableCredit,
+        collectionPercent: groupCollectionPercent,
         totalQuantity: totalQty,
         totalOrders: invoices.length,
         activeDealers: activeDealersCount,
@@ -511,24 +756,18 @@ export class MarketPerformanceService {
   async getRegionPerformance(companyId: string, regionId: string, filter?: PerformanceFilter) {
     const { start, end, year, month, periodLabel, isAllTime } = this.resolveDateRange(filter);
     const baseCondition = this.baseWhere(companyId, start, end, isAllTime);
+    const compFilter = this.companyWhere(companyId);
 
     const where: any = {
       ...baseCondition,
-      OR: [
-        { regionId },
-        { dealer: { territory: { zone: { regionId } } } },
-      ],
+      OR: [{ regionId }, { dealer: { territory: { zone: { regionId } } } }],
     };
 
-    const compFilter = companyId && companyId.toLowerCase() !== 'all' ? { companyId } : {};
-
-    const [region, invoices, zones, aggregates] = await Promise.all([
+    const [region, invoices, zones, aggregates, finCtx] = await Promise.all([
       this.prisma.region.findFirst({
         where: { id: regionId, ...compFilter },
         include: {
-          businessManager: {
-            select: { id: true, firstName: true, lastName: true, phone: true },
-          },
+          businessManager: { select: { id: true, firstName: true, lastName: true, phone: true } },
         },
       }),
       this.prisma.salesInvoice.findMany({
@@ -546,13 +785,7 @@ export class MarketPerformanceService {
               id: true,
               territoryId: true,
               assignedFieldOfficerId: true,
-              territory: {
-                select: {
-                  id: true,
-                  zoneId: true,
-                  managerId: true,
-                },
-              },
+              territory: { select: { id: true, zoneId: true, managerId: true } },
             },
           },
           items: { select: { quantity: true, productName: true, packing: true, netAmount: true, rate: true } },
@@ -561,31 +794,51 @@ export class MarketPerformanceService {
       this.prisma.zone.findMany({
         where: { regionId, isActive: true },
         include: {
-          areaManager: {
-            select: { id: true, firstName: true, lastName: true, phone: true },
-          },
-          territories: {
-            where: { isActive: true },
-          },
+          areaManager: { select: { id: true, firstName: true, lastName: true, phone: true } },
+          territories: { where: { isActive: true } },
         },
       }),
       this.calculateMarketAggregates(companyId),
+      this.loadDealerFinancialContext(companyId, start, end, isAllTime, {
+        territory: { zone: { regionId } },
+      }),
     ]);
 
-    if (!region) throw new Error('Region not found');
+    if (!region) throw new NotFoundException('Region not found');
 
-    let totalRevenue = 0;
+    let grossSales = 0;
     let totalQty = 0;
     const activeDealersSet = new Set<string>();
 
-    const zoneMap = new Map<string, { revenue: number; qty: number; orderCount: number; dealers: Set<string> }>();
+    const zoneMap = new Map<
+      string,
+      {
+        grossSales: number;
+        returns: number;
+        collection: number;
+        outstanding: number;
+        dealerCreditLimit: number;
+        qty: number;
+        orderCount: number;
+        dealers: Set<string>;
+      }
+    >();
     for (const z of zones) {
-      zoneMap.set(z.id, { revenue: 0, qty: 0, orderCount: 0, dealers: new Set() });
+      zoneMap.set(z.id, {
+        grossSales: 0,
+        returns: 0,
+        collection: 0,
+        outstanding: 0,
+        dealerCreditLimit: 0,
+        qty: 0,
+        orderCount: 0,
+        dealers: new Set(),
+      });
     }
 
     for (const inv of invoices) {
       const net = Number(inv.netAmount || 0);
-      totalRevenue += net;
+      grossSales += net;
       if (inv.dealerId) activeDealersSet.add(inv.dealerId);
 
       const invQty = inv.items.reduce((s, it) => s + Number(it.quantity || 0), 0);
@@ -594,32 +847,69 @@ export class MarketPerformanceService {
       const { zoneId } = this.getEffectiveAttribution(inv);
       if (zoneId && zoneMap.has(zoneId)) {
         const zData = zoneMap.get(zoneId)!;
-        zData.revenue += net;
+        zData.grossSales += net;
         zData.qty += invQty;
         zData.orderCount += 1;
         if (inv.dealerId) zData.dealers.add(inv.dealerId);
       }
     }
 
-    const zonesBreakdown = zones.map((z) => {
-      const data = zoneMap.get(z.id) || { revenue: 0, qty: 0, orderCount: 0, dealers: new Set() };
-      const zAgg = aggregates.zoneMap.get(z.id) || { targetAmount: 0, creditLimit: 0, territoriesCount: z.territories.length };
-      const zoneTarget = zAgg.targetAmount;
-      const zoneCredit = zAgg.creditLimit;
+    let totalReturns = 0;
+    let totalCollection = 0;
+    let totalOutstanding = 0;
+    let totalDealerCreditLimits = 0;
 
-      const achievement = zoneTarget > 0 ? (data.revenue / zoneTarget) * 100 : 0;
+    for (const dm of finCtx.dealerMap.values()) {
+      totalReturns += dm.salesReturns;
+      totalCollection += dm.totalCollection;
+      totalOutstanding += dm.outstandingBalance;
+      totalDealerCreditLimits += dm.creditLimit;
+
+      if (dm.zoneId && zoneMap.has(dm.zoneId)) {
+        const zData = zoneMap.get(dm.zoneId)!;
+        zData.returns += dm.salesReturns;
+        zData.collection += dm.totalCollection;
+        zData.outstanding += dm.outstandingBalance;
+        zData.dealerCreditLimit += dm.creditLimit;
+      }
+    }
+
+    const totalRevenue = roundMoney(grossSales - totalReturns);
+    totalCollection = roundMoney(totalCollection);
+    totalOutstanding = roundMoney(totalOutstanding);
+
+    const zonesBreakdown = zones.map((z) => {
+      const data = zoneMap.get(z.id)!;
+      const zAgg = aggregates.zoneMap.get(z.id) || { targetAmount: 0, creditLimit: 0, territoriesCount: z.territories.length };
+      const zoneTarget = roundMoney(zAgg.targetAmount);
+      const zoneCredit = roundMoney(zAgg.creditLimit > 0 ? zAgg.creditLimit : data.dealerCreditLimit);
+      const zoneSales = roundMoney(data.grossSales - data.returns);
+      const zoneCollection = roundMoney(data.collection);
+      const zoneOutstanding = roundMoney(data.outstanding);
+      const zoneAvailableCredit = computeAvailableCredit(zoneCredit, zoneOutstanding);
+      const zoneCollectionPct = computeCollectionPercent(zoneCollection, zoneSales);
+
+      const achievement = zoneTarget > 0 ? (zoneSales / zoneTarget) * 100 : 0;
       const activeDealers = data.dealers.size;
-      const avgDealerSales = activeDealers > 0 ? data.revenue / activeDealers : 0;
+      const avgDealerSales = activeDealers > 0 ? zoneSales / activeDealers : 0;
 
       return {
         zoneId: z.id,
         zoneCode: z.code,
-        zoneName: z.name,
+        zoneName: stripInternalEntityCode(z.name) || z.name,
         areaManager: z.areaManager ? `${z.areaManager.firstName} ${z.areaManager.lastName}`.trim() : 'Unassigned',
         territoriesCount: z.territories.length,
-        actualSales: data.revenue,
+        actualSales: zoneSales,
+        grossSales: roundMoney(data.grossSales),
+        salesReturns: roundMoney(data.returns),
+        totalCollection: zoneCollection,
+        collection: zoneCollection,
+        outstandingBalance: zoneOutstanding,
+        outstanding: zoneOutstanding,
         target: zoneTarget,
         creditLimit: zoneCredit,
+        availableCredit: zoneAvailableCredit,
+        collectionPercent: zoneCollectionPct,
         achievementPercent: Number(achievement.toFixed(2)),
         totalQuantity: data.qty,
         ordersCount: data.orderCount,
@@ -629,9 +919,13 @@ export class MarketPerformanceService {
     });
 
     const rAgg = aggregates.regionMap.get(region.id) || { targetAmount: 0, creditLimit: 0, zonesCount: zones.length };
-    const finalRegionTarget = rAgg.targetAmount;
-    const finalRegionCredit = rAgg.creditLimit;
+    const finalRegionTarget = roundMoney(rAgg.targetAmount);
+    const finalRegionCredit = roundMoney(
+      rAgg.creditLimit > 0 ? rAgg.creditLimit : totalDealerCreditLimits,
+    );
+    const finalRegionAvailableCredit = computeAvailableCredit(finalRegionCredit, totalOutstanding);
     const achievementPercent = finalRegionTarget > 0 ? (totalRevenue / finalRegionTarget) * 100 : 0;
+    const regionCollectionPercent = computeCollectionPercent(totalCollection, totalRevenue);
     const activeDealersCount = activeDealersSet.size;
 
     return {
@@ -639,7 +933,7 @@ export class MarketPerformanceService {
       region: {
         id: region.id,
         code: region.code,
-        name: region.name,
+        name: stripInternalEntityCode(region.name) || region.name,
         businessManager: region.businessManager
           ? `${region.businessManager.firstName} ${region.businessManager.lastName}`.trim()
           : 'Unassigned',
@@ -647,6 +941,12 @@ export class MarketPerformanceService {
       period: { year, month, start, end, periodLabel },
       metrics: {
         totalRevenue,
+        grossSales: roundMoney(grossSales),
+        salesReturns: roundMoney(totalReturns),
+        totalCollection,
+        outstandingBalance: totalOutstanding,
+        availableCredit: finalRegionAvailableCredit,
+        collectionPercent: regionCollectionPercent,
         totalQuantity: totalQty,
         totalOrders: invoices.length,
         activeDealers: activeDealersCount,
@@ -669,20 +969,20 @@ export class MarketPerformanceService {
 
     const where: any = {
       ...baseCondition,
-      OR: [
-        { zoneId },
-        { dealer: { territory: { zoneId } } },
-      ],
+      OR: [{ zoneId }, { dealer: { territory: { zoneId } } }],
     };
 
-    const [zone, invoices, territories, aggregates] = await Promise.all([
+    const zoneWhere: any = {
+      id: zoneId,
+      ...(this.isScopedCompany(companyId) ? { region: { companyId } } : {}),
+    };
+
+    const [zone, invoices, territories, aggregates, finCtx] = await Promise.all([
       this.prisma.zone.findFirst({
-        where: { id: zoneId },
+        where: zoneWhere,
         include: {
           region: true,
-          areaManager: {
-            select: { id: true, firstName: true, lastName: true, phone: true },
-          },
+          areaManager: { select: { id: true, firstName: true, lastName: true, phone: true } },
         },
       }),
       this.prisma.salesInvoice.findMany({
@@ -694,49 +994,62 @@ export class MarketPerformanceService {
           territoryId: true,
           zoneId: true,
           salesOfficerId: true,
-          dealer: {
-            select: {
-              id: true,
-              territoryId: true,
-              assignedFieldOfficerId: true,
-            },
-          },
+          dealer: { select: { id: true, territoryId: true, assignedFieldOfficerId: true } },
           items: { select: { quantity: true, productName: true, packing: true, netAmount: true, rate: true } },
         },
       }),
       this.prisma.territory.findMany({
         where: { zoneId, isActive: true },
         include: {
-          salesOfficer: {
-            select: { id: true, firstName: true, lastName: true, phone: true },
-          },
+          salesOfficer: { select: { id: true, firstName: true, lastName: true, phone: true } },
           dealers: {
-            where: { deletedAt: null },
+            where: { deletedAt: null, ...this.companyWhere(companyId) },
             select: { id: true, name: true, code: true, monthlySalesTarget: true, annualAgreementTarget: true, assignedFieldOfficerId: true },
           },
-          userMarketAssignments: {
-            where: { status: 'ACTIVE' },
-            select: { userId: true },
-          },
+          userMarketAssignments: { where: { status: 'ACTIVE' }, select: { userId: true } },
         },
       }),
       this.calculateMarketAggregates(companyId),
+      this.loadDealerFinancialContext(companyId, start, end, isAllTime, {
+        territory: { zoneId },
+      }),
     ]);
 
-    if (!zone) throw new Error('Zone not found');
+    if (!zone) throw new NotFoundException('Zone not found');
 
-    let totalRevenue = 0;
+    let grossSales = 0;
     let totalQty = 0;
     const activeDealersSet = new Set<string>();
 
-    const terrMap = new Map<string, { revenue: number; qty: number; orderCount: number; dealers: Set<string> }>();
+    const terrMap = new Map<
+      string,
+      {
+        grossSales: number;
+        returns: number;
+        collection: number;
+        outstanding: number;
+        dealerCreditLimit: number;
+        qty: number;
+        orderCount: number;
+        dealers: Set<string>;
+      }
+    >();
     for (const t of territories) {
-      terrMap.set(t.id, { revenue: 0, qty: 0, orderCount: 0, dealers: new Set() });
+      terrMap.set(t.id, {
+        grossSales: 0,
+        returns: 0,
+        collection: 0,
+        outstanding: 0,
+        dealerCreditLimit: 0,
+        qty: 0,
+        orderCount: 0,
+        dealers: new Set(),
+      });
     }
 
     for (const inv of invoices) {
       const net = Number(inv.netAmount || 0);
-      totalRevenue += net;
+      grossSales += net;
       if (inv.dealerId) activeDealersSet.add(inv.dealerId);
 
       const invQty = inv.items.reduce((s, it) => s + Number(it.quantity || 0), 0);
@@ -745,34 +1058,71 @@ export class MarketPerformanceService {
       const { territoryId } = this.getEffectiveAttribution(inv);
       if (territoryId && terrMap.has(territoryId)) {
         const tData = terrMap.get(territoryId)!;
-        tData.revenue += net;
+        tData.grossSales += net;
         tData.qty += invQty;
         tData.orderCount += 1;
         if (inv.dealerId) tData.dealers.add(inv.dealerId);
       }
     }
 
-    const territoryBreakdown = territories.map((t) => {
-      const data = terrMap.get(t.id) || { revenue: 0, qty: 0, orderCount: 0, dealers: new Set() };
-      const tAgg = aggregates.territoryMap.get(t.id) || { targetAmount: 0, creditLimit: 0, salesOfficersCount: 0, salesOfficers: [] };
-      const territoryTarget = tAgg.targetAmount;
-      const territoryCredit = tAgg.creditLimit;
+    let totalReturns = 0;
+    let totalCollection = 0;
+    let totalOutstanding = 0;
+    let totalDealerCreditLimits = 0;
 
-      const achievement = territoryTarget > 0 ? (data.revenue / territoryTarget) * 100 : 0;
+    for (const dm of finCtx.dealerMap.values()) {
+      totalReturns += dm.salesReturns;
+      totalCollection += dm.totalCollection;
+      totalOutstanding += dm.outstandingBalance;
+      totalDealerCreditLimits += dm.creditLimit;
+
+      if (dm.territoryId && terrMap.has(dm.territoryId)) {
+        const tData = terrMap.get(dm.territoryId)!;
+        tData.returns += dm.salesReturns;
+        tData.collection += dm.totalCollection;
+        tData.outstanding += dm.outstandingBalance;
+        tData.dealerCreditLimit += dm.creditLimit;
+      }
+    }
+
+    const totalRevenue = roundMoney(grossSales - totalReturns);
+    totalCollection = roundMoney(totalCollection);
+    totalOutstanding = roundMoney(totalOutstanding);
+
+    const territoryBreakdown = territories.map((t) => {
+      const data = terrMap.get(t.id)!;
+      const tAgg = aggregates.territoryMap.get(t.id) || { targetAmount: 0, creditLimit: 0, salesOfficersCount: 0, salesOfficers: [] };
+      const territoryTarget = roundMoney(tAgg.targetAmount);
+      const territoryCredit = roundMoney(tAgg.creditLimit > 0 ? tAgg.creditLimit : data.dealerCreditLimit);
+      const territorySales = roundMoney(data.grossSales - data.returns);
+      const territoryCollection = roundMoney(data.collection);
+      const territoryOutstanding = roundMoney(data.outstanding);
+      const territoryAvailableCredit = computeAvailableCredit(territoryCredit, territoryOutstanding);
+      const territoryCollectionPct = computeCollectionPercent(territoryCollection, territorySales);
+
+      const achievement = territoryTarget > 0 ? (territorySales / territoryTarget) * 100 : 0;
       const assignedCount = t.dealers?.length || 0;
-      const activeDealers = data.dealers.size > 0 ? data.dealers.size : 0;
-      const avgDealerSales = activeDealers > 0 ? data.revenue / activeDealers : 0;
+      const activeDealers = data.dealers.size;
+      const avgDealerSales = activeDealers > 0 ? territorySales / activeDealers : 0;
 
       return {
         territoryId: t.id,
         territoryCode: t.code,
-        territoryName: t.name,
+        territoryName: stripInternalEntityCode(t.name) || t.name,
         primaryOfficer: t.salesOfficer ? `${t.salesOfficer.firstName} ${t.salesOfficer.lastName}`.trim() : 'Unassigned',
         salesOfficersCount: tAgg.salesOfficersCount,
         salesOfficers: tAgg.salesOfficers,
-        actualSales: data.revenue,
+        actualSales: territorySales,
+        grossSales: roundMoney(data.grossSales),
+        salesReturns: roundMoney(data.returns),
+        totalCollection: territoryCollection,
+        collection: territoryCollection,
+        outstandingBalance: territoryOutstanding,
+        outstanding: territoryOutstanding,
         target: territoryTarget,
         creditLimit: territoryCredit,
+        availableCredit: territoryAvailableCredit,
+        collectionPercent: territoryCollectionPct,
         achievementPercent: Number(achievement.toFixed(2)),
         totalQuantity: data.qty,
         ordersCount: data.orderCount,
@@ -783,9 +1133,11 @@ export class MarketPerformanceService {
     });
 
     const zAgg = aggregates.zoneMap.get(zone.id) || { targetAmount: 0, creditLimit: 0, territoriesCount: territories.length };
-    const finalZoneTarget = zAgg.targetAmount;
-    const finalZoneCredit = zAgg.creditLimit;
+    const finalZoneTarget = roundMoney(zAgg.targetAmount);
+    const finalZoneCredit = roundMoney(zAgg.creditLimit > 0 ? zAgg.creditLimit : totalDealerCreditLimits);
+    const finalZoneAvailableCredit = computeAvailableCredit(finalZoneCredit, totalOutstanding);
     const achievementPercent = finalZoneTarget > 0 ? (totalRevenue / finalZoneTarget) * 100 : 0;
+    const zoneCollectionPercent = computeCollectionPercent(totalCollection, totalRevenue);
     const activeDealersCount = activeDealersSet.size;
 
     return {
@@ -793,13 +1145,19 @@ export class MarketPerformanceService {
       zone: {
         id: zone.id,
         code: zone.code,
-        name: zone.name,
-        regionName: zone.region?.name,
+        name: stripInternalEntityCode(zone.name) || zone.name,
+        regionName: stripInternalEntityCode(zone.region?.name || '') || zone.region?.name,
         areaManager: zone.areaManager ? `${zone.areaManager.firstName} ${zone.areaManager.lastName}`.trim() : 'Unassigned',
       },
       period: { year, month, start, end, periodLabel },
       metrics: {
         totalRevenue,
+        grossSales: roundMoney(grossSales),
+        salesReturns: roundMoney(totalReturns),
+        totalCollection,
+        outstandingBalance: totalOutstanding,
+        availableCredit: finalZoneAvailableCredit,
+        collectionPercent: zoneCollectionPercent,
         totalQuantity: totalQty,
         totalOrders: invoices.length,
         activeDealers: activeDealersCount,
@@ -814,28 +1172,31 @@ export class MarketPerformanceService {
   }
 
   /**
-   * 4. TERRITORY LEVEL PERFORMANCE (With Sales Officers Breakdown)
+   * 4. TERRITORY LEVEL PERFORMANCE (With Sales Officers & Dealers Breakdown)
    */
   async getTerritoryPerformance(companyId: string, territoryId: string, filter?: PerformanceFilter) {
     const { start, end, year, month, periodLabel, isAllTime } = this.resolveDateRange(filter);
     const baseCondition = this.baseWhere(companyId, start, end, isAllTime);
+    const compFilter = this.companyWhere(companyId);
 
     const where: any = {
       ...baseCondition,
-      OR: [
-        { territoryId },
-        { dealer: { territoryId } },
-      ],
+      OR: [{ territoryId }, { dealer: { territoryId } }],
+    };
+
+    const territoryWhere: any = {
+      id: territoryId,
+      ...(this.isScopedCompany(companyId) ? { zone: { region: { companyId } } } : {}),
     };
 
     const [territory, invoices, aggregates] = await Promise.all([
       this.prisma.territory.findFirst({
-        where: { id: territoryId },
+        where: territoryWhere,
         include: {
           zone: { include: { region: true } },
           salesOfficer: true,
           dealers: {
-            where: { deletedAt: null },
+            where: { deletedAt: null, ...compFilter },
             select: {
               id: true,
               code: true,
@@ -843,6 +1204,7 @@ export class MarketPerformanceService {
               phone: true,
               city: true,
               creditLimit: true,
+              currentBalance: true,
               assignedFieldOfficerId: true,
               monthlySalesTarget: true,
               annualAgreementTarget: true,
@@ -864,61 +1226,170 @@ export class MarketPerformanceService {
           dealerId: true,
           salesOfficerId: true,
           territoryId: true,
-          dealer: {
-            select: {
-              id: true,
-              assignedFieldOfficerId: true,
-            },
-          },
-          salesOfficer: {
-            select: { id: true, firstName: true, lastName: true },
-          },
+          dealer: { select: { id: true, code: true, name: true, assignedFieldOfficerId: true } },
+          salesOfficer: { select: { id: true, firstName: true, lastName: true } },
           items: { select: { quantity: true, productName: true, packing: true, netAmount: true, rate: true } },
         },
       }),
       this.calculateMarketAggregates(companyId),
     ]);
 
-    if (!territory) throw new Error('Territory not found');
+    if (!territory) throw new NotFoundException('Territory not found');
 
-    let totalRevenue = 0;
+    const tAgg = aggregates.territoryMap.get(territory.id) || {
+      targetAmount: 0,
+      creditLimit: 0,
+      salesOfficersCount: 0,
+      salesOfficers: [],
+    };
+
+    const territoryOfficerIds = [
+      territory.salesOfficer?.id,
+      territory.managerId,
+      ...((territory as any).userMarketAssignments || []).map((uma: any) => uma.userId || uma.user?.id),
+      ...tAgg.salesOfficers.map((o: any) => o.id),
+    ].filter(Boolean) as string[];
+
+    // Load territory dealers (company-isolated!) + their collections & returns.
+    // Dealers with an explicit territoryId belong ONLY to that territory (prevents multi-territory officer double-counting).
+    const finCtx = await this.loadDealerFinancialContext(companyId, start, end, isAllTime, {
+      OR: [
+        { territoryId: territory.id },
+        ...(territoryOfficerIds.length > 0
+          ? [
+              { territoryId: null, assignedFieldOfficerId: { in: territoryOfficerIds } },
+              { territoryId: null, officerAssignments: { some: { userId: { in: territoryOfficerIds } } } },
+            ]
+          : []),
+      ],
+    });
+
+    // Build per-dealer metrics map
+    const dealerMetricsMap = new Map<string, any>();
+    for (const dm of finCtx.dealerMap.values()) {
+      dealerMetricsMap.set(dm.dealerId, {
+        dealerId: dm.dealerId,
+        dealerCode: dm.dealerCode,
+        dealerName: dm.dealerName,
+        phone: dm.phone,
+        city: dm.city,
+        assignedOfficerId: dm.assignedOfficerId,
+        assignedOfficer: dm.assignedOfficerName,
+        grossSales: 0,
+        salesReturns: dm.salesReturns,
+        actualSales: 0,
+        totalCollection: dm.totalCollection,
+        collection: dm.totalCollection,
+        outstandingBalance: dm.outstandingBalance,
+        outstanding: dm.outstandingBalance,
+        currentBalance: dm.rawBalance,
+        usedCredit: dm.outstandingBalance,
+        pendingCredit: dm.availableCredit,
+        availableCredit: dm.availableCredit,
+        creditLimit: dm.creditLimit,
+        target: dm.target,
+        totalQuantity: 0,
+        ordersCount: 0,
+      });
+    }
+
+    // Build officer map
+    const officerMap = new Map<
+      string,
+      {
+        officerName: string;
+        grossSales: number;
+        returns: number;
+        collection: number;
+        outstanding: number;
+        dealerCreditLimit: number;
+        qty: number;
+        orderCount: number;
+        dealers: Set<string>;
+        countedDealers: Set<string>;
+      }
+    >();
+
+    const ensureOfficer = (id: string, name: string) => {
+      if (!officerMap.has(id)) {
+        officerMap.set(id, {
+          officerName: name,
+          grossSales: 0,
+          returns: 0,
+          collection: 0,
+          outstanding: 0,
+          dealerCreditLimit: 0,
+          qty: 0,
+          orderCount: 0,
+          dealers: new Set(),
+          countedDealers: new Set(),
+        });
+      }
+      return officerMap.get(id)!;
+    };
+
+    if (territory.salesOfficer) {
+      ensureOfficer(
+        territory.salesOfficer.id,
+        `${territory.salesOfficer.firstName || ''} ${territory.salesOfficer.lastName || ''}`.trim() || 'Sales Officer',
+      );
+    }
+    for (const uma of (territory as any).userMarketAssignments || []) {
+      if (uma.user) {
+        ensureOfficer(
+          uma.user.id,
+          `${uma.user.firstName || ''} ${uma.user.lastName || ''}`.trim() || 'Sales Officer',
+        );
+      }
+    }
+    for (const off of tAgg.salesOfficers) {
+      ensureOfficer(off.id, off.name);
+    }
+
+    let grossSales = 0;
     let totalQty = 0;
     const activeDealersSet = new Set<string>();
 
-    // Aggregate by Sales Officer
-    const officerMap = new Map<string, { officerName: string; revenue: number; qty: number; orderCount: number; dealers: Set<string> }>();
-
-    // Pre-populate assigned primary sales officer
-    if (territory.salesOfficer) {
-      const soId = territory.salesOfficer.id;
-      const soName = `${territory.salesOfficer.firstName || ''} ${territory.salesOfficer.lastName || ''}`.trim() || 'Sales Officer';
-      officerMap.set(soId, { officerName: soName, revenue: 0, qty: 0, orderCount: 0, dealers: new Set() });
-    }
-
-    // Pre-populate market assignments
-    for (const uma of (territory as any).userMarketAssignments || []) {
-      if (uma.user && !officerMap.has(uma.user.id)) {
-        const uName = `${uma.user.firstName || ''} ${uma.user.lastName || ''}`.trim() || 'Sales Officer';
-        officerMap.set(uma.user.id, { officerName: uName, revenue: 0, qty: 0, orderCount: 0, dealers: new Set() });
-      }
-    }
-
-    const tAgg = aggregates.territoryMap.get(territory.id) || { targetAmount: 0, creditLimit: 0, salesOfficersCount: 0, salesOfficers: [] };
-
-    // Ensure all officers from tAgg appear in officerMap
-    for (const off of tAgg.salesOfficers) {
-      if (!officerMap.has(off.id)) {
-        officerMap.set(off.id, { officerName: off.name, revenue: 0, qty: 0, orderCount: 0, dealers: new Set() });
-      }
-    }
-
     for (const inv of invoices) {
       const net = Number(inv.netAmount || 0);
-      totalRevenue += net;
+      grossSales += net;
       if (inv.dealerId) activeDealersSet.add(inv.dealerId);
 
       const invQty = inv.items.reduce((s, it) => s + Number(it.quantity || 0), 0);
       totalQty += invQty;
+
+      if (inv.dealerId) {
+        if (!dealerMetricsMap.has(inv.dealerId)) {
+          dealerMetricsMap.set(inv.dealerId, {
+            dealerId: inv.dealerId,
+            dealerCode: (inv.dealer as any)?.code || '',
+            dealerName: stripInternalEntityCode((inv.dealer as any)?.name || 'Direct Dealer') || 'Direct Dealer',
+            phone: '',
+            city: '',
+            assignedOfficerId: inv.salesOfficerId || null,
+            assignedOfficer: inv.salesOfficer ? `${inv.salesOfficer.firstName} ${inv.salesOfficer.lastName}`.trim() : 'Unassigned',
+            grossSales: 0,
+            salesReturns: 0,
+            actualSales: 0,
+            totalCollection: 0,
+            collection: 0,
+            outstandingBalance: 0,
+            outstanding: 0,
+            currentBalance: 0,
+            usedCredit: 0,
+            pendingCredit: 0,
+            availableCredit: 0,
+            creditLimit: 0,
+            target: 0,
+            totalQuantity: 0,
+            ordersCount: 0,
+          });
+        }
+        const dEntry = dealerMetricsMap.get(inv.dealerId)!;
+        dEntry.grossSales += net;
+        dEntry.totalQuantity += invQty;
+        dEntry.ordersCount += 1;
+      }
 
       const { salesOfficerId } = this.getEffectiveAttribution(inv);
       const soId = salesOfficerId || 'UNASSIGNED';
@@ -928,173 +1399,98 @@ export class MarketPerformanceService {
         ? `${territory.salesOfficer?.firstName || ''} ${territory.salesOfficer?.lastName || ''}`.trim()
         : 'Direct / Unassigned';
 
-      if (!officerMap.has(soId)) {
-        officerMap.set(soId, { officerName: soName, revenue: 0, qty: 0, orderCount: 0, dealers: new Set() });
-      }
-      const oData = officerMap.get(soId)!;
-      oData.revenue += net;
+      const oData = ensureOfficer(soId, soName);
+      oData.grossSales += net;
       oData.qty += invQty;
       oData.orderCount += 1;
       if (inv.dealerId) oData.dealers.add(inv.dealerId);
     }
 
-    // Direct Dealer Breakdown under Territory (Province -> Region -> Zone -> Territory -> Dealer)
-    const dealerMetricsMap = new Map<string, {
-      dealerId: string;
-      dealerCode: string;
-      dealerName: string;
-      phone?: string;
-      city?: string;
-      assignedOfficer?: string;
-      actualSales: number;
-      totalQuantity: number;
-      ordersCount: number;
-      target: number;
-      creditLimit: number;
-      currentBalance?: number;
-      usedCredit?: number;
-      pendingCredit?: number;
-    }>();
+    // Aggregate dealer returns, collections, outstanding, credit limits into territory & officers without double counting
+    let totalReturns = 0;
+    let totalCollection = 0;
+    let totalOutstanding = 0;
+    let totalDealerCreditLimits = 0;
 
-    // 1. Gather all officer IDs associated with this territory
-    const territoryOfficerIds = [
-      territory.salesOfficer?.id,
-      territory.managerId,
-      ...((territory as any).userMarketAssignments || []).map((uma: any) => uma.userId || uma.user?.id),
-      ...tAgg.salesOfficers.map((o: any) => o.id),
-    ].filter(Boolean);
+    for (const d of dealerMetricsMap.values()) {
+      d.actualSales = roundMoney(d.grossSales - d.salesReturns);
+      d.collectionPercent = computeCollectionPercent(d.totalCollection, d.actualSales);
+      totalReturns += d.salesReturns;
+      totalCollection += d.totalCollection;
+      totalOutstanding += d.outstandingBalance;
+      totalDealerCreditLimits += d.creditLimit;
 
-    // 2. Fetch all dealers: either directly linked to this territory, or assigned to this territory's sales officer(s)
-    const territoryDealers = await this.prisma.dealer.findMany({
-      where: {
-        OR: [
-          { territoryId: territory.id },
-          ...(territoryOfficerIds.length > 0 ? [{ assignedFieldOfficerId: { in: territoryOfficerIds } }] : []),
-          ...(territoryOfficerIds.length > 0 ? [{ officerAssignments: { some: { userId: { in: territoryOfficerIds } } } }] : []),
-        ],
-        deletedAt: null,
-      },
-      select: {
-        id: true,
-        code: true,
-        name: true,
-        phone: true,
-        city: true,
-        address: true,
-        creditLimit: true,
-        currentBalance: true,
-        assignedFieldOfficerId: true,
-        territoryId: true,
-        monthlySalesTarget: true,
-        annualAgreementTarget: true,
-        status: true,
-        assignedOfficer: {
-          select: { id: true, firstName: true, lastName: true },
-        },
-      },
-    });
-
-    // 3. Auto-fix any dealer assigned to this territory's officer that has territoryId: null
-    const unlinked = territoryDealers.filter((d) => !d.territoryId);
-    if (unlinked.length > 0) {
-      await this.prisma.dealer.updateMany({
-        where: { id: { in: unlinked.map((d) => d.id) } },
-        data: { territoryId: territory.id },
-      }).catch(() => null);
-    }
-
-    // Pre-populate all active dealers belonging to this Territory or its Officers
-    for (const d of territoryDealers) {
-      const mTarget = Number(d.monthlySalesTarget || 0);
-      const aTarget = Number(d.annualAgreementTarget || 0);
-      const effTarget = mTarget > 0 ? mTarget : aTarget > 0 ? Math.round(aTarget / 12) : 0;
-      const offName = d.assignedOfficer
-        ? `${d.assignedOfficer.firstName || ''} ${d.assignedOfficer.lastName || ''}`.trim()
-        : territory.salesOfficer
-        ? `${territory.salesOfficer.firstName || ''} ${territory.salesOfficer.lastName || ''}`.trim()
-        : 'Assigned';
-
-      const cLimit = Number(d.creditLimit || 0);
-      const cBal = Number(d.currentBalance || 0);
-      const usedCredit = Math.max(0, cBal);
-      const pendingCredit = Math.max(0, cLimit - cBal);
-
-      dealerMetricsMap.set(d.id, {
-        dealerId: d.id,
-        dealerCode: d.code || '',
-        dealerName: d.name || 'Unnamed Dealer',
-        phone: d.phone || '',
-        city: d.city || '',
-        assignedOfficer: offName,
-        actualSales: 0,
-        totalQuantity: 0,
-        ordersCount: 0,
-        target: effTarget,
-        creditLimit: cLimit,
-        currentBalance: cBal,
-        usedCredit,
-        pendingCredit,
-      });
-    }
-
-    // Accumulate invoice sales directly into the dealer records
-    for (const inv of invoices) {
-      if (inv.dealerId) {
-        if (!dealerMetricsMap.has(inv.dealerId)) {
-          dealerMetricsMap.set(inv.dealerId, {
-            dealerId: inv.dealerId,
-            dealerCode: (inv.dealer as any)?.code || '',
-            dealerName: (inv.dealer as any)?.name || 'Direct Dealer',
-            phone: '',
-            city: '',
-            actualSales: 0,
-            totalQuantity: 0,
-            ordersCount: 0,
-            target: 0,
-            creditLimit: 0,
-          });
-        }
-        const dEntry = dealerMetricsMap.get(inv.dealerId)!;
-        dEntry.actualSales += Number(inv.netAmount || 0);
-        dEntry.totalQuantity += inv.items.reduce((s, it) => s + Number(it.quantity || 0), 0);
-        dEntry.ordersCount += 1;
+      const soId = d.assignedOfficerId || territory.salesOfficer?.id || 'UNASSIGNED';
+      const oData = ensureOfficer(soId, d.assignedOfficer || 'Direct / Unassigned');
+      if (!oData.countedDealers.has(d.dealerId)) {
+        oData.countedDealers.add(d.dealerId);
+        oData.returns += d.salesReturns;
+        oData.collection += d.totalCollection;
+        oData.outstanding += d.outstandingBalance;
+        oData.dealerCreditLimit += d.creditLimit;
       }
     }
 
-    const dealers = Array.from(dealerMetricsMap.values()).map((d) => {
-      const ach = d.target > 0 ? (d.actualSales / d.target) * 100 : (d.actualSales > 0 ? 100 : 0);
-      return {
-        ...d,
-        achievementPercent: Number(ach.toFixed(2)),
-      };
-    }).sort((a, b) => b.actualSales - a.actualSales);
+    const totalRevenue = roundMoney(grossSales - totalReturns);
+    totalCollection = roundMoney(totalCollection);
+    totalOutstanding = roundMoney(totalOutstanding);
+
+    const dealers = Array.from(dealerMetricsMap.values())
+      .map((d) => {
+        const ach = d.target > 0 ? (d.actualSales / d.target) * 100 : d.actualSales > 0 ? 100 : 0;
+        return {
+          ...d,
+          grossSales: roundMoney(d.grossSales),
+          salesReturns: roundMoney(d.salesReturns),
+          achievementPercent: Number(ach.toFixed(2)),
+        };
+      })
+      .sort((a, b) => b.actualSales - a.actualSales);
 
     const officers = Array.from(officerMap.entries()).map(([officerId, data]) => {
-      const officerTarget = aggregates.userTargetMap.get(officerId) || 0;
-      const officerCredit = aggregates.userCreditMap.get(officerId) || 0;
-
-      const achievement = officerTarget > 0 ? (data.revenue / officerTarget) * 100 : 0;
-      const assignedCount = territory.dealers.filter((d) => d.assignedFieldOfficerId === officerId).length || territory.dealers.length;
+      const officerTarget = roundMoney(aggregates.userTargetMap.get(officerId) || 0);
+      const officerCredit = roundMoney(
+        (aggregates.userCreditMap.get(officerId) || 0) > 0
+          ? aggregates.userCreditMap.get(officerId)!
+          : data.dealerCreditLimit,
+      );
+      const officerSales = roundMoney(data.grossSales - data.returns);
+      const officerCollection = roundMoney(data.collection);
+      const officerOutstanding = roundMoney(data.outstanding);
+      const officerAvailableCredit = computeAvailableCredit(officerCredit, officerOutstanding);
+      const officerCollectionPct = computeCollectionPercent(officerCollection, officerSales);
+      const achievement = officerTarget > 0 ? (officerSales / officerTarget) * 100 : 0;
+      const assignedCount = data.countedDealers.size;
       const activeDealers = data.dealers.size;
 
       return {
         officerId,
         officerName: data.officerName,
-        actualSales: data.revenue,
+        actualSales: officerSales,
+        totalCollection: officerCollection,
+        collection: officerCollection,
+        outstandingBalance: officerOutstanding,
+        outstanding: officerOutstanding,
         target: officerTarget,
         creditLimit: officerCredit,
+        availableCredit: officerAvailableCredit,
+        collectionPercent: officerCollectionPct,
         achievementPercent: Number(achievement.toFixed(2)),
         totalQuantity: data.qty,
         ordersCount: data.orderCount,
         activeDealers,
         assignedDealers: assignedCount,
-        averageDealerSales: activeDealers > 0 ? Math.round(data.revenue / activeDealers) : 0,
+        averageDealerSales: activeDealers > 0 ? Math.round(officerSales / activeDealers) : 0,
       };
     });
 
-    const finalTerritoryTarget = tAgg.targetAmount;
-    const finalTerritoryCredit = tAgg.creditLimit;
+    const finalTerritoryTarget = roundMoney(tAgg.targetAmount);
+    const finalTerritoryCredit = roundMoney(
+      tAgg.creditLimit > 0 ? tAgg.creditLimit : totalDealerCreditLimits,
+    );
+    const finalTerritoryAvailableCredit = computeAvailableCredit(finalTerritoryCredit, totalOutstanding);
     const achievementPercent = finalTerritoryTarget > 0 ? (totalRevenue / finalTerritoryTarget) * 100 : 0;
+    const territoryCollectionPercent = computeCollectionPercent(totalCollection, totalRevenue);
     const activeDealersCount = activeDealersSet.size;
 
     return {
@@ -1102,13 +1498,22 @@ export class MarketPerformanceService {
       territory: {
         id: territory.id,
         code: territory.code,
-        name: territory.name,
-        zoneName: territory.zone?.name,
-        regionName: territory.zone?.region?.name,
+        name: stripInternalEntityCode(territory.name) || territory.name,
+        zoneName: stripInternalEntityCode(territory.zone?.name || '') || territory.zone?.name,
+        regionName: stripInternalEntityCode(territory.zone?.region?.name || '') || territory.zone?.region?.name,
+        assignedOfficer: territory.salesOfficer
+          ? `${territory.salesOfficer.firstName} ${territory.salesOfficer.lastName}`.trim()
+          : tAgg.salesOfficers[0]?.name || 'Unassigned',
       },
       period: { year, month, start, end, periodLabel },
       metrics: {
         totalRevenue,
+        grossSales: roundMoney(grossSales),
+        salesReturns: roundMoney(totalReturns),
+        totalCollection,
+        outstandingBalance: totalOutstanding,
+        availableCredit: finalTerritoryAvailableCredit,
+        collectionPercent: territoryCollectionPercent,
         totalQuantity: totalQty,
         totalOrders: invoices.length,
         activeDealers: activeDealersCount,
@@ -1124,11 +1529,12 @@ export class MarketPerformanceService {
   }
 
   /**
-   * 5. SALES OFFICER PERFORMANCE (With Assigned Dealers Breakdown)
+   * 5. SALES OFFICER PERFORMANCE / LEDGER (With Real Salary, Expenses, Collection & Dealer Breakdown)
    */
   async getOfficerPerformance(companyId: string, officerId: string, filter?: PerformanceFilter) {
     const { start, end, year, month, periodLabel, isAllTime } = this.resolveDateRange(filter);
     const baseCondition = this.baseWhere(companyId, start, end, isAllTime);
+    const compFilter = this.companyWhere(companyId);
 
     const where: any = {
       ...baseCondition,
@@ -1142,12 +1548,10 @@ export class MarketPerformanceService {
       where.territoryId = filter.territoryId;
     }
 
-    const compFilter = companyId && companyId.toLowerCase() !== 'all' ? { companyId } : {};
-
     const [officer, invoices, assignedDealers, assignments, aggregates] = await Promise.all([
       this.prisma.user.findFirst({
         where: { id: officerId },
-        select: { id: true, firstName: true, lastName: true, phone: true },
+        select: { id: true, firstName: true, lastName: true, phone: true, employeeId: true },
       }),
       this.prisma.salesInvoice.findMany({
         where,
@@ -1157,7 +1561,16 @@ export class MarketPerformanceService {
           dealerId: true,
           territoryId: true,
           dealer: {
-            select: { id: true, code: true, name: true, city: true, annualAgreementTarget: true, monthlySalesTarget: true },
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              city: true,
+              creditLimit: true,
+              currentBalance: true,
+              annualAgreementTarget: true,
+              monthlySalesTarget: true,
+            },
           },
           items: { select: { quantity: true, productName: true, packing: true, netAmount: true, rate: true } },
         },
@@ -1165,124 +1578,259 @@ export class MarketPerformanceService {
       this.prisma.dealer.findMany({
         where: {
           ...compFilter,
+          deletedAt: null,
           OR: [
             { assignedFieldOfficerId: officerId },
             { officerAssignments: { some: { userId: officerId } } },
             ...(filter?.territoryId ? [{ territoryId: filter.territoryId }] : []),
           ],
         },
-        select: { id: true, code: true, name: true, city: true, annualAgreementTarget: true, monthlySalesTarget: true, territoryId: true },
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          city: true,
+          creditLimit: true,
+          currentBalance: true,
+          annualAgreementTarget: true,
+          monthlySalesTarget: true,
+          territoryId: true,
+        },
       }),
       this.prisma.userMarketAssignment.findMany({
         where: { userId: officerId, status: 'ACTIVE' },
-        include: {
-          territory: true,
-          zone: true,
-          region: true,
-        },
+        include: { territory: true, zone: true, region: true },
       }),
       this.calculateMarketAggregates(companyId),
     ]);
 
-    let totalRevenue = 0;
+    // Deduplicated dealer set for this officer (prevents double counting across multi-territory assignments)
+    const dealerIdSet = new Set<string>();
+    for (const d of assignedDealers) dealerIdSet.add(d.id);
+    for (const inv of invoices) if (inv.dealerId) dealerIdSet.add(inv.dealerId);
+    const dealerIds = Array.from(dealerIdSet);
+
+    const dateFilter = isAllTime ? undefined : { gte: start, lte: end };
+
+    // Fetch real Collections, Sales Returns, Salary Payments, and Employee Expenses in parallel
+    const [collections, returns, salaryPayments, vehicleExpenses, generalExpenses] = await Promise.all([
+      this.collectionMetrics.getDealerCollections({
+        companyId,
+        dealerIds,
+        startDate: isAllTime ? undefined : start,
+        endDate: isAllTime ? undefined : end,
+      }),
+      dealerIds.length > 0
+        ? this.prisma.salesReturn.findMany({
+            where: {
+              ...this.baseReturnWhere(companyId, start, end, isAllTime),
+              dealerId: { in: dealerIds },
+            },
+            select: { dealerId: true, netAmount: true },
+          })
+        : Promise.resolve([]),
+      officer?.employeeId
+        ? this.prisma.employeeSalaryPayment.findMany({
+            where: {
+              ...compFilter,
+              employeeId: officer.employeeId,
+              status: 'POSTED',
+              ...(dateFilter ? { paymentDate: dateFilter } : {}),
+            },
+            select: { netPaid: true },
+          })
+        : Promise.resolve([]),
+      officer?.employeeId
+        ? this.prisma.vehicleExpense.findMany({
+            where: {
+              ...compFilter,
+              employeeId: officer.employeeId,
+              status: 'POSTED',
+              approvalStatus: { in: ['APPROVED', 'POSTED'] },
+              OR: [{ expenseType: 'FUEL' }, { isEmployeeCost: true }],
+              ...(dateFilter ? { expenseDate: dateFilter } : {}),
+            },
+            select: { totalAmount: true },
+          })
+        : Promise.resolve([]),
+      officer?.employeeId
+        ? this.prisma.expenseEntry.findMany({
+            where: {
+              ...compFilter,
+              employeeId: officer.employeeId,
+              isEmployeeCost: true,
+              status: 'POSTED',
+              approvalStatus: { in: ['APPROVED', 'POSTED'] },
+              ...(dateFilter ? { expenseDate: dateFilter } : {}),
+            },
+            select: { amount: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const returnsByDealer = new Map<string, number>();
+    for (const r of returns) {
+      returnsByDealer.set(r.dealerId, roundMoney((returnsByDealer.get(r.dealerId) || 0) + Number(r.netAmount || 0)));
+    }
+
+    let grossSales = 0;
     let totalQty = 0;
-    const dealerMap = new Map<string, { dealer: any; revenue: number; qty: number; orderCount: number }>();
+    const seenInvoiceIds = new Set<string>();
+    const dealerMap = new Map<string, { dealer: any; grossSales: number; qty: number; orderCount: number }>();
+
+    for (const ad of assignedDealers) {
+      dealerMap.set(ad.id, { dealer: ad, grossSales: 0, qty: 0, orderCount: 0 });
+    }
 
     for (const inv of invoices) {
+      if (seenInvoiceIds.has(inv.id)) continue;
+      seenInvoiceIds.add(inv.id);
+
       const net = Number(inv.netAmount || 0);
-      totalRevenue += net;
+      grossSales += net;
 
       const invQty = inv.items.reduce((s, it) => s + Number(it.quantity || 0), 0);
       totalQty += invQty;
 
       if (!dealerMap.has(inv.dealerId)) {
-        dealerMap.set(inv.dealerId, { dealer: inv.dealer, revenue: 0, qty: 0, orderCount: 0 });
+        dealerMap.set(inv.dealerId, { dealer: inv.dealer, grossSales: 0, qty: 0, orderCount: 0 });
       }
       const dData = dealerMap.get(inv.dealerId)!;
-      dData.revenue += net;
+      dData.grossSales += net;
       dData.qty += invQty;
       dData.orderCount += 1;
     }
 
-    // Include assigned dealers who didn't buy in this period
-    for (const ad of assignedDealers) {
-      if (!dealerMap.has(ad.id)) {
-        dealerMap.set(ad.id, { dealer: ad, revenue: 0, qty: 0, orderCount: 0 });
-      }
-    }
+    let totalReturns = 0;
+    let totalCollection = 0;
+    let totalOutstanding = 0;
+    let totalDealerCreditLimits = 0;
 
     const dealers = Array.from(dealerMap.values()).map((d) => {
+      const dealerId = d.dealer?.id;
+      const dReturns = roundMoney(returnsByDealer.get(dealerId) || 0);
+      const dSales = roundMoney(d.grossSales - dReturns);
+      const dCollection = roundMoney(collections.byDealerId.get(dealerId) || 0);
+      const dOutstanding = roundMoney(Math.max(0, Number(d.dealer?.currentBalance || 0)));
+      const dCreditLimit = roundMoney(Number(d.dealer?.creditLimit || 0));
+      const dAvailableCredit = computeAvailableCredit(dCreditLimit, dOutstanding);
+      const dCollectionPct = computeCollectionPercent(dCollection, dSales);
+
+      totalReturns += dReturns;
+      totalCollection += dCollection;
+      totalOutstanding += dOutstanding;
+      totalDealerCreditLimits += dCreditLimit;
+
       const mTarget = Number(d.dealer?.monthlySalesTarget || 0);
       const aTarget = Number(d.dealer?.annualAgreementTarget || 0);
       const monthlyTarget = mTarget > 0 ? mTarget : aTarget > 0 ? Math.round(aTarget / 12) : 0;
-
-      const achievement = monthlyTarget > 0 ? (d.revenue / monthlyTarget) * 100 : 0;
+      const achievement = monthlyTarget > 0 ? (dSales / monthlyTarget) * 100 : 0;
 
       return {
-        dealerId: d.dealer?.id,
+        dealerId,
         dealerCode: d.dealer?.code,
-        dealerName: d.dealer?.name,
+        dealerName: stripInternalEntityCode(d.dealer?.name) || d.dealer?.name,
         city: d.dealer?.city || '—',
-        actualSales: d.revenue,
+        target: monthlyTarget,
         monthlyTarget,
+        actualSales: dSales,
+        grossSales: roundMoney(d.grossSales),
+        salesReturns: dReturns,
+        totalCollection: dCollection,
+        collection: dCollection,
+        outstandingBalance: dOutstanding,
+        outstanding: dOutstanding,
+        creditLimit: dCreditLimit,
+        availableCredit: dAvailableCredit,
+        collectionPercent: dCollectionPct,
         achievementPercent: Number(achievement.toFixed(2)),
         totalQuantity: d.qty,
         ordersCount: d.orderCount,
       };
     });
 
-    const officerTarget = aggregates.userTargetMap.get(officerId) || 0;
-    const officerCredit = aggregates.userCreditMap.get(officerId) || 0;
+    const totalRevenue = roundMoney(grossSales - totalReturns);
+    totalCollection = roundMoney(totalCollection);
+    totalOutstanding = roundMoney(totalOutstanding);
+
+    const officerTarget = roundMoney(aggregates.userTargetMap.get(officerId) || 0);
+    const officerCredit = roundMoney(
+      (aggregates.userCreditMap.get(officerId) || 0) > 0
+        ? aggregates.userCreditMap.get(officerId)!
+        : totalDealerCreditLimits,
+    );
+    const availableCredit = computeAvailableCredit(officerCredit, totalOutstanding);
     const achievementPercent = officerTarget > 0 ? (totalRevenue / officerTarget) * 100 : 0;
+    const collectionPercent = computeCollectionPercent(totalCollection, totalRevenue);
+
+    const totalSalary = roundMoney(salaryPayments.reduce((s, p) => s + Number(p.netPaid || 0), 0));
+    const totalExpenses = roundMoney(
+      vehicleExpenses.reduce((s, e) => s + Number(e.totalAmount || 0), 0) +
+        generalExpenses.reduce((s, e) => s + Number(e.amount || 0), 0),
+    );
+    const totalCost = roundMoney(totalSalary + totalExpenses);
+    const salaryAndExpensePercent =
+      totalRevenue > 0 ? Math.round((totalCost / totalRevenue) * 10000) / 100 : 0;
+    const creditExposurePercent =
+      officerCredit > 0
+        ? Math.round((totalOutstanding / officerCredit) * 10000) / 100
+        : totalRevenue > 0
+        ? Math.round((totalOutstanding / totalRevenue) * 10000) / 100
+        : 0;
 
     const activeDealersCount = dealers.filter((d) => d.actualSales > 0).length;
-
-    // FO Salary Justification Ratio (e.g. 50k monthly FO cost)
-    const assumedFoSalaryCost = 50000;
-    const salaryRatio = assumedFoSalaryCost > 0 ? (totalRevenue / assumedFoSalaryCost).toFixed(1) : '0';
 
     return {
       scope: 'OFFICER',
       officer: {
         id: officer?.id || officerId,
+        employeeId: officer?.employeeId || null,
         name: officer ? `${officer.firstName} ${officer.lastName}`.trim() : 'Sales Officer',
         phone: officer?.phone,
       },
       period: { year, month, start, end, periodLabel },
       metrics: {
         totalRevenue,
+        grossSales: roundMoney(grossSales),
+        salesReturns: roundMoney(totalReturns),
+        totalCollection,
+        collectionPercent,
+        outstandingBalance: totalOutstanding,
+        creditLimit: officerCredit,
+        availableCredit,
+        creditExposurePercent,
+        totalSalary,
+        totalExpenses,
+        totalSalaryAndExpenses: totalCost,
+        salaryAndExpensePercent,
         totalQuantity: totalQty,
-        totalOrders: invoices.length,
+        totalOrders: seenInvoiceIds.size,
         activeDealers: activeDealersCount,
         averageDealerSales: activeDealersCount > 0 ? Math.round(totalRevenue / activeDealersCount) : 0,
         target: officerTarget,
-        creditLimit: officerCredit,
         achievementPercent: Number(achievementPercent.toFixed(2)),
-        salaryJustificationRatio: `${salaryRatio}x`,
+        salaryJustificationRatio: totalCost > 0 ? `${(totalRevenue / totalCost).toFixed(1)}x` : '—',
       },
       dealers,
       assignments: assignments.map((a) => ({
         id: a.id,
         roleScope: a.roleScope,
         isPrimary: a.isPrimary,
-        region: a.region ? { id: a.region.id, name: a.region.name, code: a.region.code } : null,
-        zone: a.zone ? { id: a.zone.id, name: a.zone.name, code: a.zone.code } : null,
-        territory: a.territory ? { id: a.territory.id, name: a.territory.name, code: a.territory.code } : null,
+        region: a.region ? { id: a.region.id, name: stripInternalEntityCode(a.region.name) || a.region.name, code: a.region.code } : null,
+        zone: a.zone ? { id: a.zone.id, name: stripInternalEntityCode(a.zone.name) || a.zone.name, code: a.zone.code } : null,
+        territory: a.territory ? { id: a.territory.id, name: stripInternalEntityCode(a.territory.name) || a.territory.name, code: a.territory.code } : null,
       })),
       products: this.aggregateTopProducts(invoices, totalRevenue),
     };
   }
 
   /**
-   * 6. DEALER CARD PERFORMANCE (Targets, YTD, Product Breakdown, Credit Status)
+   * 6. DEALER CARD PERFORMANCE (Targets, YTD, Collections, Product Breakdown, Credit Status)
    */
   async getDealerCard(companyId: string, dealerId: string, filter?: PerformanceFilter) {
     const { start, end, year, month, periodLabel, isAllTime } = this.resolveDateRange(filter);
-
-    // YTD boundary: January 1 of the selected year
     const ytdStart = new Date(year, 0, 1, 0, 0, 0, 0);
-
-    const compFilter = companyId && companyId.toLowerCase() !== 'all' ? { companyId } : {};
+    const compFilter = this.companyWhere(companyId);
 
     const dealerInclude = {
       territory: {
@@ -1306,54 +1854,71 @@ export class MarketPerformanceService {
           },
         },
       },
-      assignedOfficer: {
-        select: { id: true, firstName: true, lastName: true, phone: true },
-      },
+      assignedOfficer: { select: { id: true, firstName: true, lastName: true, phone: true } },
       officerAssignments: {
-        include: {
-          user: { select: { id: true, firstName: true, lastName: true, phone: true } },
-        },
+        include: { user: { select: { id: true, firstName: true, lastName: true, phone: true } } },
       },
     };
 
-    let dealer = await this.prisma.dealer.findFirst({
+    // Strict company isolation: never fall back to another company's dealer
+    const dealer = await this.prisma.dealer.findFirst({
       where: { id: dealerId, ...compFilter },
       include: dealerInclude,
     });
 
-    if (!dealer && compFilter.companyId) {
-      dealer = await this.prisma.dealer.findFirst({
-        where: { id: dealerId },
-        include: dealerInclude,
-      });
-    }
-
     if (!dealer) throw new NotFoundException('Dealer not found');
 
-    const effectiveCompany = dealer.companyId || companyId || 'ALL';
+    const effectiveCompany = dealer.companyId;
     const invoiceWhere = this.baseWhere(effectiveCompany, start, end, isAllTime);
     const ytdWhere = this.baseWhere(effectiveCompany, ytdStart, end, false);
 
-    const [periodInvoices, ytdInvoices] = await Promise.all([
+    const [periodInvoices, ytdInvoices, periodReturns, ytdReturns, periodCollections, ytdCollections] = await Promise.all([
       this.prisma.salesInvoice.findMany({
         where: { ...invoiceWhere, dealerId },
-        include: {
-          items: true,
-        },
+        include: { items: true },
         orderBy: { invoiceDate: 'desc' },
       }),
       this.prisma.salesInvoice.findMany({
         where: { ...ytdWhere, dealerId },
         select: { netAmount: true },
       }),
+      this.prisma.salesReturn.findMany({
+        where: { ...this.baseReturnWhere(effectiveCompany, start, end, isAllTime), dealerId },
+        select: { netAmount: true },
+      }),
+      this.prisma.salesReturn.findMany({
+        where: { ...this.baseReturnWhere(effectiveCompany, ytdStart, end, false), dealerId },
+        select: { netAmount: true },
+      }),
+      this.collectionMetrics.getDealerCollections({
+        companyId: effectiveCompany,
+        dealerIds: [dealerId],
+        startDate: isAllTime ? undefined : start,
+        endDate: isAllTime ? undefined : end,
+      }),
+      this.collectionMetrics.getDealerCollections({
+        companyId: effectiveCompany,
+        dealerIds: [dealerId],
+        startDate: ytdStart,
+        endDate: end,
+      }),
     ]);
 
-    const periodActual = periodInvoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
-    const ytdActual = ytdInvoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
+    const periodGross = periodInvoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
+    const periodRet = periodReturns.reduce((sum, r) => sum + Number(r.netAmount || 0), 0);
+    const periodActual = roundMoney(periodGross - periodRet);
 
-    // Check for explicit dealer-level target in SalesTarget table
+    const ytdGross = ytdInvoices.reduce((sum, inv) => sum + Number(inv.netAmount || 0), 0);
+    const ytdRet = ytdReturns.reduce((sum, r) => sum + Number(r.netAmount || 0), 0);
+    const ytdActual = roundMoney(ytdGross - ytdRet);
+
+    const periodCollection = roundMoney(periodCollections.byDealerId.get(dealerId) || 0);
+    const ytdCollection = roundMoney(ytdCollections.byDealerId.get(dealerId) || 0);
+    const collectionPercent = computeCollectionPercent(periodCollection, periodActual);
+
     const dealerTargetRecord = await this.prisma.salesTarget.findFirst({
       where: {
+        companyId: effectiveCompany,
         level: 'DEALER',
         entityId: dealer.id,
         periodYear: year,
@@ -1364,38 +1929,29 @@ export class MarketPerformanceService {
 
     let annualTarget = Number(dealer.annualAgreementTarget || 0);
     let monthlyTarget = Number(dealer.monthlySalesTarget || (dealerTargetRecord ? Number(dealerTargetRecord.targetAmount) : 0));
-    if (!monthlyTarget && annualTarget > 0) {
-      monthlyTarget = Math.round(annualTarget / 12);
-    }
-    if (!annualTarget && monthlyTarget > 0) {
-      annualTarget = monthlyTarget * 12;
-    }
+    if (!monthlyTarget && annualTarget > 0) monthlyTarget = Math.round(annualTarget / 12);
+    if (!annualTarget && monthlyTarget > 0) annualTarget = monthlyTarget * 12;
 
     const remainingAnnualTarget = Math.max(0, annualTarget - ytdActual);
-    const monthlyAchievement = monthlyTarget > 0
-      ? (periodActual / monthlyTarget) * 100
-      : (periodActual > 0 ? 100 : 0);
-    const ytdAchievement = annualTarget > 0
-      ? (ytdActual / annualTarget) * 100
-      : (ytdActual > 0 ? 100 : 0);
-    const targetVariance = periodActual - monthlyTarget;
+    const monthlyAchievement = monthlyTarget > 0 ? (periodActual / monthlyTarget) * 100 : periodActual > 0 ? 100 : 0;
+    const ytdAchievement = annualTarget > 0 ? (ytdActual / annualTarget) * 100 : ytdActual > 0 ? 100 : 0;
+    const targetVariance = roundMoney(periodActual - monthlyTarget);
 
-    // Credit controls
-    const creditLimit = Number(dealer.creditLimit || 0);
-    const currentBalance = Number(dealer.currentBalance || 0);
-    const availableCredit = Math.max(0, creditLimit - currentBalance);
-    const creditUtilizationPercent = creditLimit > 0 ? Number(((currentBalance / creditLimit) * 100).toFixed(1)) : 0;
-    const isCreditLocked = creditLimit > 0 && currentBalance >= creditLimit;
+    const creditLimit = roundMoney(Number(dealer.creditLimit || 0));
+    const currentBalance = roundMoney(Number(dealer.currentBalance || 0));
+    const outstandingBalance = roundMoney(Math.max(0, currentBalance));
+    const availableCredit = computeAvailableCredit(creditLimit, outstandingBalance);
+    const creditUtilizationPercent = creditLimit > 0 ? Number(((outstandingBalance / creditLimit) * 100).toFixed(1)) : 0;
+    const isCreditLocked = creditLimit > 0 && outstandingBalance >= creditLimit;
 
-    // Product-level breakdown for selected period
     const productMap = new Map<string, { productName: string; packing: string; quantity: number; sales: number }>();
-
     for (const inv of periodInvoices) {
       for (const item of inv.items) {
-        const pKey = item.finishedProductId || item.productName;
+        const cleanProdName = stripInternalEntityCode(item.productName) || item.productName;
+        const pKey = item.finishedProductId || cleanProdName;
         if (!productMap.has(pKey)) {
           productMap.set(pKey, {
-            productName: item.productName,
+            productName: cleanProdName,
             packing: item.packing || 'Standard Pack',
             quantity: 0,
             sales: 0,
@@ -1411,36 +1967,41 @@ export class MarketPerformanceService {
       productName: p.productName,
       packing: p.packing,
       quantitySold: p.quantity,
-      salesAmount: p.sales,
+      salesAmount: roundMoney(p.sales),
       averageUnitPrice: p.quantity > 0 ? Math.round(p.sales / p.quantity) : 0,
       shareOfTotalPercent: periodActual > 0 ? Number(((p.sales / periodActual) * 100).toFixed(1)) : 0,
     }));
+
+    const cleanDealerName = stripInternalEntityCode(dealer.name) || dealer.name;
+    const cleanTerritoryName = stripInternalEntityCode(dealer.territory?.name || '') || dealer.territory?.name || 'Unassigned';
+    const cleanZoneName = stripInternalEntityCode(dealer.territory?.zone?.name || '') || dealer.territory?.zone?.name || 'Unassigned';
+    const cleanRegionName = stripInternalEntityCode(dealer.territory?.zone?.region?.name || '') || dealer.territory?.zone?.region?.name || 'Unassigned';
 
     return {
       scope: 'DEALER',
       dealer: {
         id: dealer.id,
         code: dealer.code,
-        name: dealer.name,
+        name: cleanDealerName,
         city: dealer.city || '—',
         address: dealer.address || '',
         status: dealer.status,
         province: 'Punjab',
-        territory: dealer.territory?.name || 'Unassigned',
+        territory: cleanTerritoryName,
         territoryCode: dealer.territory?.code || '',
-        zone: dealer.territory?.zone?.name || 'Unassigned',
+        zone: cleanZoneName,
         zoneCode: dealer.territory?.zone?.code || '',
-        region: dealer.territory?.zone?.region?.name || 'Unassigned',
+        region: cleanRegionName,
         regionCode: dealer.territory?.zone?.region?.code || '',
         hierarchy: {
           province: 'Punjab',
-          region: dealer.territory?.zone?.region?.name || '—',
+          region: cleanRegionName,
           regionCode: dealer.territory?.zone?.region?.code || '',
-          zone: dealer.territory?.zone?.name || '—',
+          zone: cleanZoneName,
           zoneCode: dealer.territory?.zone?.code || '',
-          territory: dealer.territory?.name || '—',
+          territory: cleanTerritoryName,
           territoryCode: dealer.territory?.code || '',
-          dealer: dealer.name,
+          dealer: cleanDealerName,
           dealerCode: dealer.code,
         },
         assignedOfficer: dealer.assignedOfficer
@@ -1454,13 +2015,20 @@ export class MarketPerformanceService {
       period: { year, month, start, end, periodLabel },
       metrics: {
         totalRevenue: periodActual,
+        grossSales: roundMoney(periodGross),
+        salesReturns: roundMoney(periodRet),
+        totalCollection: periodCollection,
+        ytdCollection,
+        collectionPercent,
+        outstandingBalance,
+        availableCredit,
         totalQuantity: productBreakdown.reduce((sum, p) => sum + p.quantitySold, 0),
         totalOrders: periodInvoices.length,
         activeDealers: periodActual > 0 ? 1 : 0,
         averageDealerSales: periodActual,
         target: monthlyTarget || annualTarget,
         creditLimit,
-        achievementPercent: monthlyTarget > 0 ? Number(monthlyAchievement.toFixed(2)) : (periodActual > 0 ? 100 : 0),
+        achievementPercent: monthlyTarget > 0 ? Number(monthlyAchievement.toFixed(2)) : periodActual > 0 ? 100 : 0,
       },
       targets: {
         annualAgreementTarget: annualTarget,
@@ -1477,16 +2045,11 @@ export class MarketPerformanceService {
       creditControl: {
         creditLimit,
         currentBalance,
-        usedCredit: Math.max(0, currentBalance),
+        usedCredit: outstandingBalance,
         pendingCredit: availableCredit,
         availableCredit,
         creditUtilizationPercent,
         isCreditLocked,
-      },
-      salaryJustification: {
-        monthlyPostedSales: periodActual,
-        assumedOfficerSalaryCost: 50000,
-        returnMultiple: periodActual > 0 ? `${(periodActual / 50000).toFixed(1)}x` : '0x',
       },
       products: productBreakdown,
       invoices: periodInvoices.map((inv) => ({
@@ -1511,15 +2074,12 @@ export class MarketPerformanceService {
 
     const where: any = {
       ...baseCondition,
-      OR: [
-        { areaManagerId: managerId },
-        { zone: { managerId } },
-      ],
+      OR: [{ areaManagerId: managerId }, { zone: { managerId } }],
     };
     if (filter?.zoneId) where.zoneId = filter.zoneId;
     if (filter?.territoryId) where.territoryId = filter.territoryId;
 
-    const [manager, invoices, zones, aggregates] = await Promise.all([
+    const [manager, invoices, zones, aggregates, finCtx] = await Promise.all([
       this.prisma.user.findFirst({
         where: { id: managerId },
         select: { id: true, firstName: true, lastName: true, phone: true },
@@ -1538,23 +2098,57 @@ export class MarketPerformanceService {
         },
       }),
       this.prisma.zone.findMany({
-        where: { managerId, isActive: true },
-        include: {
-          territories: true,
+        where: {
+          managerId,
+          isActive: true,
+          ...(this.isScopedCompany(companyId) ? { region: { companyId } } : {}),
         },
+        include: { territories: true },
       }),
       this.calculateMarketAggregates(companyId),
+      this.loadDealerFinancialContext(companyId, start, end, isAllTime, {
+        territory: { zone: { managerId } },
+      }),
     ]);
 
-    let totalRevenue = 0;
+    let grossSales = 0;
     let totalQty = 0;
     const activeDealersSet = new Set<string>();
 
-    const terrMap = new Map<string, { territory: any; revenue: number; qty: number; orderCount: number; dealers: Set<string> }>();
+    const terrMap = new Map<
+      string,
+      {
+        territory: any;
+        grossSales: number;
+        returns: number;
+        collection: number;
+        outstanding: number;
+        dealerCreditLimit: number;
+        qty: number;
+        orderCount: number;
+        dealers: Set<string>;
+      }
+    >();
+
+    for (const z of zones) {
+      for (const t of z.territories) {
+        terrMap.set(t.id, {
+          territory: t,
+          grossSales: 0,
+          returns: 0,
+          collection: 0,
+          outstanding: 0,
+          dealerCreditLimit: 0,
+          qty: 0,
+          orderCount: 0,
+          dealers: new Set(),
+        });
+      }
+    }
 
     for (const inv of invoices) {
       const net = Number(inv.netAmount || 0);
-      totalRevenue += net;
+      grossSales += net;
       if (inv.dealerId) activeDealersSet.add(inv.dealerId);
 
       const invQty = inv.items.reduce((s: number, it: any) => s + Number(it.quantity || 0), 0);
@@ -1562,27 +2156,70 @@ export class MarketPerformanceService {
 
       const tId = inv.territoryId || 'OTHER';
       if (!terrMap.has(tId)) {
-        terrMap.set(tId, { territory: inv.territory || { id: tId, name: 'Unassigned Territory' }, revenue: 0, qty: 0, orderCount: 0, dealers: new Set() });
+        terrMap.set(tId, {
+          territory: inv.territory || { id: tId, name: 'Unassigned Territory' },
+          grossSales: 0,
+          returns: 0,
+          collection: 0,
+          outstanding: 0,
+          dealerCreditLimit: 0,
+          qty: 0,
+          orderCount: 0,
+          dealers: new Set(),
+        });
       }
       const tData = terrMap.get(tId)!;
-      tData.revenue += net;
+      tData.grossSales += net;
       tData.qty += invQty;
       tData.orderCount += 1;
       if (inv.dealerId) tData.dealers.add(inv.dealerId);
     }
 
+    let totalReturns = 0;
+    let totalCollection = 0;
+    let totalOutstanding = 0;
+    let totalDealerCreditLimits = 0;
+
+    for (const dm of finCtx.dealerMap.values()) {
+      totalReturns += dm.salesReturns;
+      totalCollection += dm.totalCollection;
+      totalOutstanding += dm.outstandingBalance;
+      totalDealerCreditLimits += dm.creditLimit;
+
+      if (dm.territoryId && terrMap.has(dm.territoryId)) {
+        const tData = terrMap.get(dm.territoryId)!;
+        tData.returns += dm.salesReturns;
+        tData.collection += dm.totalCollection;
+        tData.outstanding += dm.outstandingBalance;
+        tData.dealerCreditLimit += dm.creditLimit;
+      }
+    }
+
+    const totalRevenue = roundMoney(grossSales - totalReturns);
+    totalCollection = roundMoney(totalCollection);
+    totalOutstanding = roundMoney(totalOutstanding);
+
     const territoryBreakdown = Array.from(terrMap.values()).map((t) => {
       const tAgg = aggregates.territoryMap.get(t.territory.id) || { targetAmount: 0, creditLimit: 0 };
-      const target = tAgg.targetAmount;
-      const creditLimit = tAgg.creditLimit;
+      const target = roundMoney(tAgg.targetAmount);
+      const creditLimit = roundMoney(tAgg.creditLimit > 0 ? tAgg.creditLimit : t.dealerCreditLimit);
+      const actualSales = roundMoney(t.grossSales - t.returns);
+      const collection = roundMoney(t.collection);
+      const outstanding = roundMoney(t.outstanding);
       return {
         territoryId: t.territory.id,
-        territoryName: t.territory.name,
+        territoryName: stripInternalEntityCode(t.territory.name) || t.territory.name,
         territoryCode: t.territory.code,
-        actualSales: t.revenue,
+        actualSales,
+        totalCollection: collection,
+        collection,
+        outstandingBalance: outstanding,
+        outstanding,
         target,
         creditLimit,
-        achievementPercent: target > 0 ? Number(((t.revenue / target) * 100).toFixed(2)) : 0,
+        availableCredit: computeAvailableCredit(creditLimit, outstanding),
+        collectionPercent: computeCollectionPercent(collection, actualSales),
+        achievementPercent: target > 0 ? Number(((actualSales / target) * 100).toFixed(2)) : 0,
         totalQuantity: t.qty,
         ordersCount: t.orderCount,
         activeDealers: t.dealers.size,
@@ -1596,6 +2233,7 @@ export class MarketPerformanceService {
       managerTarget += zAgg.targetAmount;
       managerCredit += zAgg.creditLimit;
     }
+    managerCredit = roundMoney(managerCredit > 0 ? managerCredit : totalDealerCreditLimits);
 
     return {
       scope: 'AREA_MANAGER',
@@ -1607,15 +2245,19 @@ export class MarketPerformanceService {
       period: { year, month, start, end, periodLabel },
       metrics: {
         totalRevenue,
+        totalCollection,
+        outstandingBalance: totalOutstanding,
+        availableCredit: computeAvailableCredit(managerCredit, totalOutstanding),
+        collectionPercent: computeCollectionPercent(totalCollection, totalRevenue),
         totalQuantity: totalQty,
         totalOrders: invoices.length,
         activeDealers: activeDealersSet.size,
         averageDealerSales: activeDealersSet.size > 0 ? Math.round(totalRevenue / activeDealersSet.size) : 0,
-        target: managerTarget,
+        target: roundMoney(managerTarget),
         creditLimit: managerCredit,
         achievementPercent: managerTarget > 0 ? Number(((totalRevenue / managerTarget) * 100).toFixed(2)) : 0,
       },
-      zones: zones.map((z: any) => ({ id: z.id, name: z.name, code: z.code, territoryCount: z.territories.length })),
+      zones: zones.map((z: any) => ({ id: z.id, name: stripInternalEntityCode(z.name) || z.name, code: z.code, territoryCount: z.territories.length })),
       territories: territoryBreakdown,
       products: this.aggregateTopProducts(invoices, totalRevenue),
     };
@@ -1630,15 +2272,12 @@ export class MarketPerformanceService {
 
     const where: any = {
       ...baseCondition,
-      OR: [
-        { businessManagerId: managerId },
-        { region: { managerId } },
-      ],
+      OR: [{ businessManagerId: managerId }, { region: { managerId } }],
     };
     if (filter?.regionId) where.regionId = filter.regionId;
     if (filter?.zoneId) where.zoneId = filter.zoneId;
 
-    const [manager, invoices, regions, aggregates] = await Promise.all([
+    const [manager, invoices, regions, aggregates, finCtx] = await Promise.all([
       this.prisma.user.findFirst({
         where: { id: managerId },
         select: { id: true, firstName: true, lastName: true, phone: true },
@@ -1657,23 +2296,53 @@ export class MarketPerformanceService {
         },
       }),
       this.prisma.region.findMany({
-        where: { managerId, isActive: true },
-        include: {
-          zones: true,
-        },
+        where: { managerId, isActive: true, ...this.companyWhere(companyId) },
+        include: { zones: true },
       }),
       this.calculateMarketAggregates(companyId),
+      this.loadDealerFinancialContext(companyId, start, end, isAllTime, {
+        territory: { zone: { region: { managerId } } },
+      }),
     ]);
 
-    let totalRevenue = 0;
+    let grossSales = 0;
     let totalQty = 0;
     const activeDealersSet = new Set<string>();
 
-    const zoneMap = new Map<string, { zone: any; revenue: number; qty: number; orderCount: number; dealers: Set<string> }>();
+    const zoneMap = new Map<
+      string,
+      {
+        zone: any;
+        grossSales: number;
+        returns: number;
+        collection: number;
+        outstanding: number;
+        dealerCreditLimit: number;
+        qty: number;
+        orderCount: number;
+        dealers: Set<string>;
+      }
+    >();
+
+    for (const r of regions) {
+      for (const z of r.zones) {
+        zoneMap.set(z.id, {
+          zone: z,
+          grossSales: 0,
+          returns: 0,
+          collection: 0,
+          outstanding: 0,
+          dealerCreditLimit: 0,
+          qty: 0,
+          orderCount: 0,
+          dealers: new Set(),
+        });
+      }
+    }
 
     for (const inv of invoices) {
       const net = Number(inv.netAmount || 0);
-      totalRevenue += net;
+      grossSales += net;
       if (inv.dealerId) activeDealersSet.add(inv.dealerId);
 
       const invQty = inv.items.reduce((s: number, it: any) => s + Number(it.quantity || 0), 0);
@@ -1681,27 +2350,70 @@ export class MarketPerformanceService {
 
       const zId = inv.zoneId || 'OTHER';
       if (!zoneMap.has(zId)) {
-        zoneMap.set(zId, { zone: inv.zone || { id: zId, name: 'Unassigned Zone' }, revenue: 0, qty: 0, orderCount: 0, dealers: new Set() });
+        zoneMap.set(zId, {
+          zone: inv.zone || { id: zId, name: 'Unassigned Zone' },
+          grossSales: 0,
+          returns: 0,
+          collection: 0,
+          outstanding: 0,
+          dealerCreditLimit: 0,
+          qty: 0,
+          orderCount: 0,
+          dealers: new Set(),
+        });
       }
       const zData = zoneMap.get(zId)!;
-      zData.revenue += net;
+      zData.grossSales += net;
       zData.qty += invQty;
       zData.orderCount += 1;
       if (inv.dealerId) zData.dealers.add(inv.dealerId);
     }
 
+    let totalReturns = 0;
+    let totalCollection = 0;
+    let totalOutstanding = 0;
+    let totalDealerCreditLimits = 0;
+
+    for (const dm of finCtx.dealerMap.values()) {
+      totalReturns += dm.salesReturns;
+      totalCollection += dm.totalCollection;
+      totalOutstanding += dm.outstandingBalance;
+      totalDealerCreditLimits += dm.creditLimit;
+
+      if (dm.zoneId && zoneMap.has(dm.zoneId)) {
+        const zData = zoneMap.get(dm.zoneId)!;
+        zData.returns += dm.salesReturns;
+        zData.collection += dm.totalCollection;
+        zData.outstanding += dm.outstandingBalance;
+        zData.dealerCreditLimit += dm.creditLimit;
+      }
+    }
+
+    const totalRevenue = roundMoney(grossSales - totalReturns);
+    totalCollection = roundMoney(totalCollection);
+    totalOutstanding = roundMoney(totalOutstanding);
+
     const zoneBreakdown = Array.from(zoneMap.values()).map((z) => {
       const zAgg = aggregates.zoneMap.get(z.zone.id) || { targetAmount: 0, creditLimit: 0 };
-      const target = zAgg.targetAmount;
-      const creditLimit = zAgg.creditLimit;
+      const target = roundMoney(zAgg.targetAmount);
+      const creditLimit = roundMoney(zAgg.creditLimit > 0 ? zAgg.creditLimit : z.dealerCreditLimit);
+      const actualSales = roundMoney(z.grossSales - z.returns);
+      const collection = roundMoney(z.collection);
+      const outstanding = roundMoney(z.outstanding);
       return {
         zoneId: z.zone.id,
-        zoneName: z.zone.name,
+        zoneName: stripInternalEntityCode(z.zone.name) || z.zone.name,
         zoneCode: z.zone.code,
-        actualSales: z.revenue,
+        actualSales,
+        totalCollection: collection,
+        collection,
+        outstandingBalance: outstanding,
+        outstanding,
         target,
         creditLimit,
-        achievementPercent: target > 0 ? Number(((z.revenue / target) * 100).toFixed(2)) : 0,
+        availableCredit: computeAvailableCredit(creditLimit, outstanding),
+        collectionPercent: computeCollectionPercent(collection, actualSales),
+        achievementPercent: target > 0 ? Number(((actualSales / target) * 100).toFixed(2)) : 0,
         totalQuantity: z.qty,
         ordersCount: z.orderCount,
         activeDealers: z.dealers.size,
@@ -1715,6 +2427,7 @@ export class MarketPerformanceService {
       bmTarget += rAgg.targetAmount;
       bmCredit += rAgg.creditLimit;
     }
+    bmCredit = roundMoney(bmCredit > 0 ? bmCredit : totalDealerCreditLimits);
 
     return {
       scope: 'BUSINESS_MANAGER',
@@ -1726,15 +2439,19 @@ export class MarketPerformanceService {
       period: { year, month, start, end, periodLabel },
       metrics: {
         totalRevenue,
+        totalCollection,
+        outstandingBalance: totalOutstanding,
+        availableCredit: computeAvailableCredit(bmCredit, totalOutstanding),
+        collectionPercent: computeCollectionPercent(totalCollection, totalRevenue),
         totalQuantity: totalQty,
         totalOrders: invoices.length,
         activeDealers: activeDealersSet.size,
         averageDealerSales: activeDealersSet.size > 0 ? Math.round(totalRevenue / activeDealersSet.size) : 0,
-        target: bmTarget,
+        target: roundMoney(bmTarget),
         creditLimit: bmCredit,
         achievementPercent: bmTarget > 0 ? Number(((totalRevenue / bmTarget) * 100).toFixed(2)) : 0,
       },
-      regions: regions.map((r: any) => ({ id: r.id, name: r.name, code: r.code, zoneCount: r.zones?.length || 0 })),
+      regions: regions.map((r: any) => ({ id: r.id, name: stripInternalEntityCode(r.name) || r.name, code: r.code, zoneCount: r.zones?.length || 0 })),
       zones: zoneBreakdown,
       products: this.aggregateTopProducts(invoices, totalRevenue),
     };

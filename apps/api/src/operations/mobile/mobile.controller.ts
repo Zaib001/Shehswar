@@ -34,7 +34,15 @@ import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { AuthService } from '../../platform/auth/auth.service';
 import { LoginDto } from '../../platform/auth/dto/login.dto';
 import { SalesService } from '../sales/sales.service';
+import { MarketPerformanceService } from '../sales/market-performance.service';
 import { DealerLedgerService } from '../ledger/dealer-ledger.service';
+import {
+  CollectionMetricsService,
+  computeAvailableCredit,
+  computeCollectionPercent,
+  roundMoney,
+  stripInternalEntityCode,
+} from '../ledger/collection-metrics.service';
 import { PricingService } from '../pricing/pricing.service';
 import { ProvisionalReceiptsService } from '../provisional-receipts/provisional-receipts.service';
 import { PrismaService } from '../../core/database/prisma.service';
@@ -45,7 +53,9 @@ export class MobileController {
   constructor(
     private readonly authService: AuthService,
     private readonly salesService: SalesService,
+    private readonly marketPerformanceService: MarketPerformanceService,
     private readonly dealerLedgerService: DealerLedgerService,
+    private readonly collectionMetricsService: CollectionMetricsService,
     private readonly pricingService: PricingService,
     private readonly provisionalReceiptsService: ProvisionalReceiptsService,
     private readonly prisma: PrismaService,
@@ -118,36 +128,144 @@ export class MobileController {
 
   @UseGuards(JwtAuthGuard)
   @Get('sales-officer/dealers')
-  async getOfficerDealers(@CurrentUser() user: AuthUser) {
+  async getOfficerDealers(
+    @CurrentUser() user: AuthUser,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+  ) {
     const result = await this.salesService.findAllDealers(
       user.companyId,
       { salesOfficerId: user.id },
       user,
     );
 
-    return (result.data || []).map((dealer: any) => {
-      const creditLimit = Number(dealer.creditLimit || 0);
-      const currentOutstanding = Number(dealer.currentBalance || 0);
-      const availableCredit = Math.max(0, creditLimit - currentOutstanding);
+    const dealers = result.data || [];
+    const dealerIds = dealers.map((d: any) => d.id);
+    const start = startDate ? new Date(startDate) : undefined;
+    const end = endDate ? new Date(endDate) : undefined;
+    if (end) end.setHours(23, 59, 59, 999);
+    const dateFilter: any = {};
+    if (start) dateFilter.gte = start;
+    if (end) dateFilter.lte = end;
+
+    const [collectionData, invoices, returns] = await Promise.all([
+      this.collectionMetricsService.getDealerCollections({
+        companyId: user.companyId,
+        dealerIds,
+        startDate: start,
+        endDate: end,
+      }),
+      dealerIds.length > 0
+        ? this.prisma.salesInvoice.findMany({
+            where: {
+              companyId: user.companyId,
+              dealerId: { in: dealerIds },
+              postingStatus: 'POSTED',
+              isDeliveryChallan: { not: true },
+              ...(start || end ? { invoiceDate: dateFilter } : {}),
+            },
+            select: { dealerId: true, netAmount: true },
+          })
+        : Promise.resolve([]),
+      dealerIds.length > 0
+        ? this.prisma.salesReturn.findMany({
+            where: {
+              companyId: user.companyId,
+              dealerId: { in: dealerIds },
+              postingStatus: 'POSTED',
+              ...(start || end ? { returnDate: dateFilter } : {}),
+            },
+            select: { dealerId: true, netAmount: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const salesByDealer = new Map<string, number>();
+    for (const inv of invoices) {
+      salesByDealer.set(inv.dealerId, roundMoney((salesByDealer.get(inv.dealerId) || 0) + Number(inv.netAmount || 0)));
+    }
+    for (const ret of returns) {
+      salesByDealer.set(ret.dealerId, roundMoney((salesByDealer.get(ret.dealerId) || 0) - Number(ret.netAmount || 0)));
+    }
+
+    return dealers.map((dealer: any) => {
+      const creditLimit = roundMoney(Number(dealer.creditLimit || 0));
+      const currentOutstanding = roundMoney(Number(dealer.currentBalance || 0));
+      const availableCredit = computeAvailableCredit(creditLimit, currentOutstanding);
+      const totalSales = roundMoney(salesByDealer.get(dealer.id) || 0);
+      const totalCollection = roundMoney(collectionData.byDealerId.get(dealer.id) || 0);
+      const collectionPercent = computeCollectionPercent(totalCollection, totalSales);
 
       return {
         id: dealer.id,
         code: dealer.code,
-        name: dealer.name,
-        businessName: dealer.businessName,
+        name: stripInternalEntityCode(dealer.name) || dealer.name,
+        businessName: stripInternalEntityCode(dealer.businessName) || dealer.businessName,
         phone: dealer.phone,
         city: dealer.city,
         creditLimit,
         currentOutstanding,
+        outstandingBalance: Math.max(0, currentOutstanding),
         availableCredit,
-        region: dealer.territory?.zone?.region?.name || null,
-        zone: dealer.territory?.zone?.name || null,
-        territory: dealer.territory?.name || null,
+        totalSales,
+        totalCollection,
+        collectionPercent,
+        region: stripInternalEntityCode(dealer.territory?.zone?.region?.name) || dealer.territory?.zone?.region?.name || null,
+        zone: stripInternalEntityCode(dealer.territory?.zone?.name) || dealer.territory?.zone?.name || null,
+        territory: stripInternalEntityCode(dealer.territory?.name) || dealer.territory?.name || null,
         responsibleSalesOfficer: dealer.assignedOfficer
           ? `${dealer.assignedOfficer.firstName} ${dealer.assignedOfficer.lastName}`
           : null,
       };
     });
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('sales-officer/performance')
+  async getOfficerPerformanceMobile(
+    @CurrentUser() user: AuthUser,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('month') month?: string,
+    @Query('year') year?: string,
+    @Query('period') period?: string,
+  ) {
+    const perf = await this.marketPerformanceService.getOfficerPerformance(user.companyId, user.id, {
+      companyId: user.companyId,
+      startDate,
+      endDate,
+      month: month ? Number(month) : undefined,
+      year: year ? Number(year) : undefined,
+      period,
+    });
+
+    return {
+      totalSales: perf.metrics.totalRevenue,
+      totalCollection: perf.metrics.totalCollection,
+      outstandingBalance: perf.metrics.outstandingBalance,
+      creditLimit: perf.metrics.creditLimit,
+      availableCredit: perf.metrics.availableCredit,
+      collectionPercent: perf.metrics.collectionPercent,
+      target: perf.metrics.target,
+      achievementPercent: perf.metrics.achievementPercent,
+      totalSalary: perf.metrics.totalSalary,
+      totalExpenses: perf.metrics.totalExpenses,
+      salaryAndExpensePercent: perf.metrics.salaryAndExpensePercent,
+      creditExposurePercent: perf.metrics.creditExposurePercent,
+      dealerWiseCollection: perf.dealers.map((d: any) => ({
+        dealerId: d.dealerId,
+        dealerName: stripInternalEntityCode(d.dealerName) || d.dealerName,
+        city: d.city,
+        target: d.target,
+        totalSales: d.actualSales,
+        totalCollection: d.totalCollection,
+        outstandingBalance: d.outstandingBalance,
+        creditLimit: d.creditLimit,
+        availableCredit: d.availableCredit,
+        collectionPercent: d.collectionPercent,
+      })),
+      salesOfficerPerformance: perf,
+    };
   }
 
   // ============================

@@ -545,7 +545,7 @@ export class ProvisionalReceiptsService {
       entryType: 'PR_ALLOCATION',
       referenceId: pr.id,
       voucherNumber: pr.prNumber,
-      description: `PR Allocation [${pr.prNumber}] - ${alloc.remarks || pr.receivedFrom}`,
+      description: `PR Allocation [${pr.prNumber}] - ${alloc.remarks || dealer.name || pr.receivedFrom}`,
       debit: 0,
       credit: alloc.allocatedAmount,
       entryDate: pr.receiptDate,
@@ -560,7 +560,7 @@ export class ProvisionalReceiptsService {
       sourceId: allocationId,
       referenceType: 'PR_DEALER_ALLOCATION',
       referenceNumber: `${pr.prNumber}-${dealer.code}`,
-      description: `PR Allocation [${pr.prNumber}] to Dealer ${dealer.name} (${dealer.code})`,
+      description: `PR Allocation [${pr.prNumber}] to Dealer ${dealer.name}`,
       entryDate: pr.receiptDate,
       createdById: userId,
       lines: [

@@ -191,6 +191,27 @@ export class DealersController {
     return this.salesService.assignSalesOfficer(id, userIds, user, effectiveCompanyId);
   }
 
+  private resolveEffectiveCompanyId(
+    user: AuthUser,
+    ctx?: SecurityContext,
+    queryCompanyId?: string,
+  ): string {
+    const canSwitchCompany = Boolean(
+      user?.isSuperAdmin ||
+      user?.roles?.includes('ROLE_SUPER_ADMIN') ||
+      user?.permissions?.includes('company:cross_company_view') ||
+      (user as any)?.company?.isParent,
+    );
+    if (!canSwitchCompany) {
+      return user.companyId;
+    }
+    return (
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId
+    );
+  }
+
   @Get(':id/ledger')
   async getLedger(
     @Param('id') id: string,
@@ -202,10 +223,7 @@ export class DealersController {
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ) {
-    const effectiveCompanyId =
-      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
-      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
-      user.companyId;
+    const effectiveCompanyId = this.resolveEffectiveCompanyId(user, ctx, queryCompanyId);
 
     return this.dealerLedgerService.getDealerLedger(id, effectiveCompanyId, {
       startDate: startDate ? new Date(startDate) : undefined,
@@ -222,10 +240,7 @@ export class DealersController {
     @CurrentContext() ctx?: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
   ) {
-    const effectiveCompanyId =
-      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
-      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
-      user.companyId;
+    const effectiveCompanyId = this.resolveEffectiveCompanyId(user, ctx, queryCompanyId);
     return this.dealerLedgerService.getDealerBalance(id, effectiveCompanyId);
   }
 
@@ -236,10 +251,7 @@ export class DealersController {
     @CurrentContext() ctx?: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
   ) {
-    const effectiveCompanyId =
-      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
-      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
-      user.companyId;
+    const effectiveCompanyId = this.resolveEffectiveCompanyId(user, ctx, queryCompanyId);
     return this.dealerLedgerService.recalculateLedger(id, effectiveCompanyId);
   }
 }

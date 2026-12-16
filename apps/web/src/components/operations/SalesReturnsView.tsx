@@ -319,7 +319,7 @@ export const SalesReturnsView: React.FC = () => {
                         )}
                         {products.map((p) => (
                           <option key={p.id} value={p.id}>
-                            {p.productCode ? `[${p.productCode}] ` : ''}{p.productName}
+                            {p.productName}
                           </option>
                         ))}
                       </select>

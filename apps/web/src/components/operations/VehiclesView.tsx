@@ -579,7 +579,7 @@ export const VehiclesView: React.FC = () => {
                                 {v.currentEmployee.firstName} {v.currentEmployee.lastName}
                               </div>
                               <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                                Code: {v.currentEmployee.employeeCode} | {v.currentEmployee.position}
+                                {v.currentEmployee.position}
                               </div>
                             </div>
                           ) : (
@@ -1026,7 +1026,7 @@ export const VehiclesView: React.FC = () => {
                   disabled
                   value={
                     selectedVehicle.currentEmployee
-                      ? `${selectedVehicle.currentEmployee.firstName} ${selectedVehicle.currentEmployee.lastName} (${selectedVehicle.currentEmployee.employeeCode})`
+                      ? `${selectedVehicle.currentEmployee.firstName} ${selectedVehicle.currentEmployee.lastName}`
                       : 'None (Head Office Yard)'
                   }
                 />
@@ -1303,7 +1303,7 @@ export const VehiclesView: React.FC = () => {
                   vehicleDetail.assignments.map((a: any) => (
                     <tr key={a.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                       <td style={{ padding: '8px 12px', fontWeight: 600 }}>
-                        {a.employee?.firstName} {a.employee?.lastName} ({a.employee?.employeeCode})
+                        {a.employee?.firstName} {a.employee?.lastName}
                       </td>
                       <td style={{ padding: '8px 12px' }}>{new Date(a.assignmentDate).toLocaleDateString()}</td>
                       <td style={{ padding: '8px 12px' }}>

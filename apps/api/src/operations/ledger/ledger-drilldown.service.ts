@@ -123,13 +123,36 @@ export class LedgerDrilldownService {
     }
 
     // 5. PROVISIONAL RECEIPT (PR)
-    if (rawType === 'PROVISIONAL_RECEIPT' || rawType === 'PR_ALLOCATION' || rawNumber.startsWith('PR-')) {
+    if (
+      rawType === 'PROVISIONAL_RECEIPT' ||
+      rawType === 'PR_ALLOCATION' ||
+      rawType === 'PR_REVERSAL' ||
+      rawNumber.startsWith('PR-')
+    ) {
       return this.resolveProvisionalReceipt(rawId, rawNumber, query.companyId);
     }
 
-    // 6. DEALER PAYMENT RECEIPT
-    if (rawType === 'PAYMENT_RECEIPT' || rawType === 'DEALER_PAYMENT' || rawNumber.startsWith('PAY-') || rawNumber.startsWith('DP-')) {
-      return this.resolveDealerPayment(rawId, rawNumber, query.companyId);
+    // 6. DEALER PAYMENT RECEIPT (with FinancialTransaction fallback for CR-/BR- vouchers)
+    if (
+      rawType === 'PAYMENT_RECEIPT' ||
+      rawType === 'DEALER_PAYMENT' ||
+      rawType === 'PAYMENT_REVERSAL' ||
+      rawType === 'COLLECTION_REVERSAL' ||
+      rawNumber.startsWith('PAY-') ||
+      rawNumber.startsWith('DP-')
+    ) {
+      if (rawNumber.startsWith('CR-') || rawNumber.startsWith('BR-')) {
+        try {
+          return await this.resolveFinancialTransaction(rawId, rawNumber, query.companyId);
+        } catch {
+          // Fall through to DealerPaymentReceipt
+        }
+      }
+      try {
+        return await this.resolveDealerPayment(rawId, rawNumber, query.companyId);
+      } catch {
+        return this.resolveFinancialTransaction(rawId, rawNumber, query.companyId);
+      }
     }
 
     // 7. VENDOR PAYMENT
@@ -692,7 +715,7 @@ export class LedgerDrilldownService {
     else if (id) where.prNumber = id;
     if (companyId) where.companyId = companyId;
 
-    const pr = await this.prisma.provisionalReceipt.findFirst({
+    let pr = await this.prisma.provisionalReceipt.findFirst({
       where,
       include: {
         dealer: true,
@@ -703,6 +726,29 @@ export class LedgerDrilldownService {
         },
       },
     });
+
+    if (!pr && id && id.length > 20) {
+      const alloc = await this.prisma.provisionalReceiptAllocation.findUnique({
+        where: { id },
+        select: { provisionalReceiptId: true },
+      });
+      if (alloc?.provisionalReceiptId) {
+        pr = await this.prisma.provisionalReceipt.findFirst({
+          where: {
+            id: alloc.provisionalReceiptId,
+            ...(companyId ? { companyId } : {}),
+          },
+          include: {
+            dealer: true,
+            company: true,
+            products: true,
+            allocations: {
+              include: { dealer: true },
+            },
+          },
+        });
+      }
+    }
 
     if (!pr) {
       throw new NotFoundException(`Provisional Receipt ${prNumber || id} not found`);
