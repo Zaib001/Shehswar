@@ -2524,13 +2524,13 @@ export class PricingService {
     const companyId = dto.companyId || actor?.companyId;
     if (!companyId) throw new BadRequestException('Company ID is required for price resolution');
 
-    const allowedCompanyIds = await this.resolveAllowedCompanyIds(companyId);
-
+    const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
     const quantity = Number(dto.quantity || 1);
     const orderDate = dto.orderDate ? new Date(dto.orderDate) : new Date();
     const paymentTerm = (dto.paymentTerm || 'CASH').toUpperCase();
+    const allowedCompanyIds = await this.resolveAllowedCompanyIds(companyId);
 
-    // 1. Validate Finished Product
+    // 1. Validate Finished Product (catalog product may belong to company or parent, but pricing is STRICTLY company-isolated!)
     const product = await this.prisma.finishedProduct.findFirst({
       where: {
         id: dto.finishedProductId,
@@ -2548,156 +2548,127 @@ export class PricingService {
     });
     if (!product) throw new NotFoundException('Finished product not found');
 
-    // 2. Validate Dealer if provided (for tier/balance)
+    // 2. Validate Dealer if provided (strictly within active company)
+    let dealerRecord: any = null;
     if (dto.dealerId) {
-      const dealer = await this.prisma.dealer.findFirst({
+      dealerRecord = await this.prisma.dealer.findFirst({
         where: {
           id: dto.dealerId,
-          ...(allowedCompanyIds.length > 0 ? { companyId: { in: allowedCompanyIds } } : { companyId }),
+          companyId,
         },
         select: { id: true, code: true, name: true, creditLimit: true, currentBalance: true },
       });
-      if (dealer) {
-        this.logger.debug(`Resolved price for dealer ${dealer.code} (${dealer.name})`);
+      if (dealerRecord) {
+        this.logger.debug(`Resolved price for dealer ${dealerRecord.code} (${dealerRecord.name})`);
       }
     }
 
-    // 3. Resolve Scheme and Scheme-linked Rate List (Requirements 15, 16, 24)
-    let resolvedBaseRate = Number(product.defaultSellingPrice || product.standardCost || 1200);
+    const buildNotFoundResponse = (message: string, scheme?: any): ResolvedPriceResult => ({
+      rateFound: false,
+      errorMessage: message,
+      finishedProductId: product.id,
+      productCode: product.productCode,
+      productName: product.productName,
+      baseRate: 0,
+      schemeId: scheme?.id || dto.requestedSchemeId,
+      schemeName: scheme?.name,
+      schemeShortCode: scheme?.shortCode || scheme?.code,
+      schemeType: scheme?.schemeType,
+      discountComponents: [],
+      discountPercent: 0,
+      discountAmount: 0,
+      freeQuantity: 0,
+      finalUnitRate: 0,
+      quantity,
+      grossAmount: 0,
+      totalDiscountAmount: 0,
+      finalAmount: 0,
+      paymentTerm,
+      authorityRequired: 'SALES_OFFICER',
+      approvalRequired: false,
+      isCustomRate: false,
+      isAuthorized: false,
+      reason: message,
+      commercialCondition: dto.requestedCondition || scheme?.name || undefined,
+    });
+
+    // 3. Authoritative Scheme & Rate List Resolution — STRICTLY COMPANY-ISOLATED
+    //    NEVER fetch Parent Company pricing for a Child Company.
+    //    NEVER fall back to Product Master (defaultSellingPrice), Product Costing (standardCost), or hardcoded 1200.
+    let resolvedBaseRate = 0;
     let resolvedRateList: any = null;
     let resolvedVersion: any = null;
     let resolvedItem: any = null;
     let resolvedScheme: any = null;
     const targetRateListId = dto.requestedRateListId || (dto as any).rateListId;
 
-    // Check if requestedSchemeId provided
+    // 3a. Validate Selected Scheme strictly for active company
     if (dto.requestedSchemeId) {
       const schemeRecord = await this.prisma.pricingScheme.findFirst({
         where: {
           id: dto.requestedSchemeId,
-          ...(allowedCompanyIds.length > 0 ? { companyId: { in: allowedCompanyIds } } : { companyId }),
-          status: { notIn: ['INACTIVE', 'DRAFT'] },
+          companyId,
+          status: 'ACTIVE',
         },
         include: { schemeTypeRef: true },
       });
 
-      if (schemeRecord) {
-        // Requirement 21: Sales Order / Invoice Validation
-        const isInvoice = dto.pricingPhase === 'INVOICE';
-        const validStart = isInvoice
-          ? (schemeRecord.invoiceStartDate || schemeRecord.startDate || schemeRecord.effectiveFrom)
-          : (schemeRecord.collectionStartDate || schemeRecord.startDate || schemeRecord.effectiveFrom);
-        const validEnd = isInvoice
-          ? (schemeRecord.invoiceEndDate || schemeRecord.endDate || schemeRecord.effectiveTo)
-          : (schemeRecord.collectionEndDate || schemeRecord.endDate || schemeRecord.effectiveTo);
-
-        if (validStart && orderDate < validStart) {
-          const typeLabel = isInvoice ? 'invoice' : 'collection / sales order';
-          const periodStr = `${new Date(validStart).toLocaleDateString()} to ${validEnd ? new Date(validEnd).toLocaleDateString() : 'ongoing'}`;
-          throw new BadRequestException(
-            `This Scheme '${schemeRecord.name}' is not valid for the selected ${typeLabel} date. Valid ${typeLabel} period: ${periodStr}`,
-          );
-        }
-
-        if (validEnd && orderDate > validEnd) {
-          const typeLabel = isInvoice ? 'invoice' : 'collection / sales order';
-          const periodStr = `${new Date(validStart).toLocaleDateString()} to ${new Date(validEnd).toLocaleDateString()}`;
-          throw new BadRequestException(
-            `This Scheme '${schemeRecord.name}' is not valid for the selected ${typeLabel} date. Valid ${typeLabel} period: ${periodStr}`,
-          );
-        }
-
-        resolvedScheme = schemeRecord;
+      if (!schemeRecord) {
+        return buildNotFoundResponse('No applicable rate found for this product under the selected scheme.');
       }
+
+      // Validate scheme validity window for orderDate / invoiceDate
+      const isInvoice = dto.pricingPhase === 'INVOICE';
+      const validStart = isInvoice
+        ? (schemeRecord.invoiceStartDate || schemeRecord.startDate || schemeRecord.effectiveFrom)
+        : (schemeRecord.collectionStartDate || schemeRecord.startDate || schemeRecord.effectiveFrom);
+      const validEnd = isInvoice
+        ? (schemeRecord.invoiceEndDate || schemeRecord.endDate || schemeRecord.effectiveTo)
+        : (schemeRecord.collectionEndDate || schemeRecord.endDate || schemeRecord.effectiveTo);
+
+      // Compare by date (start of day for start, end of day for end) so same-day orders are valid
+      if (validStart) {
+        const startDay = new Date(validStart);
+        startDay.setHours(0, 0, 0, 0);
+        if (orderDate < startDay) {
+          return buildNotFoundResponse('No applicable rate found for this product under the selected scheme.', schemeRecord);
+        }
+      }
+      if (validEnd) {
+        const endDay = new Date(validEnd);
+        endDay.setHours(23, 59, 59, 999);
+        if (orderDate > endDay) {
+          return buildNotFoundResponse('No applicable rate found for this product under the selected scheme.', schemeRecord);
+        }
+      }
+
+      resolvedScheme = schemeRecord;
     }
 
-    // Resolve Rate List: prioritize explicitly requested rate list (from child or parent company),
-    // then scheme-linked rate list, then fallback active rate lists.
-    const rlConditions: any[] = [];
-    if (targetRateListId) {
-      rlConditions.push({ id: targetRateListId });
-    }
+    // 3b. Resolve Applicable Rate Lists strictly scoped to active company & selected scheme
+    const rlOrConditions: any[] = [];
     if (resolvedScheme) {
       if (resolvedScheme.baseRateListId) {
-        rlConditions.push({ id: resolvedScheme.baseRateListId });
+        rlOrConditions.push({ id: resolvedScheme.baseRateListId });
       }
-      rlConditions.push({ schemeId: resolvedScheme.id });
+      rlOrConditions.push({ schemeId: resolvedScheme.id });
+      if (resolvedScheme.shortCode) {
+        rlOrConditions.push({ schemeShortCode: resolvedScheme.shortCode });
+      }
+      if (targetRateListId) {
+        rlOrConditions.push({ id: targetRateListId });
+      }
+    } else if (targetRateListId) {
+      rlOrConditions.push({ id: targetRateListId });
     }
 
-    if (rlConditions.length > 0) {
-      resolvedRateList = await this.prisma.rateList.findFirst({
-        where: {
-          OR: rlConditions,
-          ...(allowedCompanyIds.length > 0 ? { companyId: { in: allowedCompanyIds } } : { companyId }),
-          status: 'ACTIVE',
-        },
-        include: {
-          scheme: { include: { schemeTypeRef: true } },
-          versions: {
-            where: {
-              status: 'ACTIVE',
-              OR: [
-                {
-                  effectiveFrom: { lte: orderDate },
-                  OR: [{ effectiveTo: null }, { effectiveTo: { gte: orderDate } }],
-                },
-                { effectiveTo: null },
-              ],
-            },
-            orderBy: { versionNumber: 'desc' },
-            take: 1,
-            include: {
-              items: {
-                where: { finishedProductId: product.id, isActive: true },
-              },
-            },
-          },
-        },
-      });
-
-      if (!resolvedRateList?.versions?.[0]?.items?.[0]) {
-        // Fallback: check any active version on these candidate rate lists
-        const fallbackRL = await this.prisma.rateList.findFirst({
-          where: {
-            OR: rlConditions,
-            ...(allowedCompanyIds.length > 0 ? { companyId: { in: allowedCompanyIds } } : { companyId }),
-            status: 'ACTIVE',
-          },
-          include: {
-            scheme: { include: { schemeTypeRef: true } },
-            versions: {
-              where: { status: 'ACTIVE' },
-              orderBy: { versionNumber: 'desc' },
-              take: 1,
-              include: {
-                items: {
-                  where: { finishedProductId: product.id, isActive: true },
-                },
-              },
-            },
-          },
-        });
-        if (fallbackRL?.versions?.[0]?.items?.[0]) {
-          resolvedRateList = fallbackRL;
-        }
-      }
-
-      if (resolvedRateList?.versions?.[0]?.items?.[0]) {
-        resolvedVersion = resolvedRateList.versions[0];
-        resolvedItem = resolvedVersion.items[0];
-        resolvedBaseRate = Number(resolvedItem.baseRate || product.defaultSellingPrice || 1200);
-        if (!resolvedScheme && resolvedRateList.scheme) {
-          resolvedScheme = resolvedRateList.scheme;
-        }
-      }
-    }
-
-    // Fallback rate list search ONLY if a scheme or rate list was explicitly requested
-    if ((!resolvedRateList || !resolvedVersion) && (dto.requestedSchemeId || targetRateListId)) {
+    if (rlOrConditions.length > 0) {
+      // Deterministic priority + creation order; only ACTIVE rate lists & valid non-expired ACTIVE versions
       const candidateRateLists = await this.prisma.rateList.findMany({
         where: {
-          ...(allowedCompanyIds.length > 0 ? { companyId: { in: allowedCompanyIds } } : { companyId }),
+          companyId,
           status: 'ACTIVE',
+          OR: rlOrConditions,
         },
         orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }],
         include: {
@@ -2709,132 +2680,217 @@ export class PricingService {
               OR: [{ effectiveTo: null }, { effectiveTo: { gte: orderDate } }],
             },
             orderBy: { versionNumber: 'desc' },
-            take: 1,
             include: {
               items: {
                 where: { finishedProductId: product.id, isActive: true },
+                orderBy: { quantityFrom: 'desc' },
               },
             },
           },
         },
       });
 
-      const matched = candidateRateLists.find((rl) => (rl.versions[0]?.items?.length ?? 0) > 0);
-      if (matched) {
-        resolvedRateList = matched;
-        resolvedVersion = matched.versions[0];
-        resolvedItem = resolvedVersion?.items?.[0];
-        if (resolvedItem?.baseRate) {
-          resolvedBaseRate = Number(resolvedItem.baseRate);
-        }
-        if (!resolvedScheme && matched.scheme) {
-          resolvedScheme = matched.scheme;
-        }
-      }
-    }
-
-    // 4. Calculate Applicable Rate
-    const discountBreakdown: Array<{ name: string; type: string; value: number; calculatedAmount: number }> = [];
-    let calculatedRate = resolvedBaseRate;
-    let freeQuantity = 0;
-
-    // Case A: Product rate is defined in Scheme's Rate List (Primary business flow)
-    if (resolvedItem) {
-      const schemeDiscPct = Number(resolvedScheme?.discountPct || resolvedScheme?.defaultDiscountPct || 0);
-      const itemDiscPct = resolvedItem.discountPercent !== null && resolvedItem.discountPercent !== undefined && Number(resolvedItem.discountPercent) > 0
-        ? Number(resolvedItem.discountPercent)
-        : schemeDiscPct;
-
-      const explicitSchemeRate = resolvedItem.schemeRate !== null && resolvedItem.schemeRate !== undefined && Number(resolvedItem.schemeRate) > 0
-        ? Number(resolvedItem.schemeRate)
-        : resolvedItem.fixedNetRate !== null && resolvedItem.fixedNetRate !== undefined && Number(resolvedItem.fixedNetRate) > 0
-          ? Number(resolvedItem.fixedNetRate)
-          : itemDiscPct > 0
-            ? resolvedBaseRate * (1 - itemDiscPct / 100)
-            : resolvedBaseRate;
-
-      calculatedRate = Number(explicitSchemeRate.toFixed(2));
-      const rateDiff = Math.max(0, resolvedBaseRate - calculatedRate);
-      const discountPct = resolvedBaseRate > 0 ? Number(((rateDiff / resolvedBaseRate) * 100).toFixed(2)) : 0;
-
-      discountBreakdown.push({
-        name: `${resolvedScheme?.shortCode || resolvedScheme?.name || resolvedRateList?.schemeShortCode || resolvedRateList?.name || 'Scheme'} Rate`,
-        type: resolvedItem.rateType || 'SCHEME_RATE',
-        value: discountPct,
-        calculatedAmount: Number(rateDiff.toFixed(2)),
+      // Deterministic preference:
+      // 1) Rate list explicitly matching requested scheme (baseRateListId / schemeId / schemeShortCode)
+      // 2) Explicitly requested rateListId
+      // Ordered by priority DESC, versionNumber DESC
+      const prioritizedLists = [...candidateRateLists].sort((a, b) => {
+        const aDirectScheme =
+          resolvedScheme &&
+          (a.id === resolvedScheme.baseRateListId ||
+            a.schemeId === resolvedScheme.id ||
+            (resolvedScheme.shortCode && a.schemeShortCode === resolvedScheme.shortCode))
+            ? 2
+            : targetRateListId && a.id === targetRateListId
+              ? 1
+              : 0;
+        const bDirectScheme =
+          resolvedScheme &&
+          (b.id === resolvedScheme.baseRateListId ||
+            b.schemeId === resolvedScheme.id ||
+            (resolvedScheme.shortCode && b.schemeShortCode === resolvedScheme.shortCode))
+            ? 2
+            : targetRateListId && b.id === targetRateListId
+              ? 1
+              : 0;
+        if (bDirectScheme !== aDirectScheme) return bDirectScheme - aDirectScheme;
+        return (b.priority || 0) - (a.priority || 0);
       });
-    }
-    // Case B: Scheme is selected but rate list item wasn't generated; compute using commercial logic
-    else if (resolvedScheme) {
-      const schemeTypeCode = (resolvedScheme.schemeTypeCode || resolvedScheme.schemeTypeRef?.code || resolvedScheme.schemeType || 'SR').toUpperCase();
 
-      if (schemeTypeCode === 'CA') {
-        const cashDiscPct = Number(resolvedScheme.cashDiscountPct || 15);
-        const deduction = (resolvedBaseRate * cashDiscPct) / 100;
-        calculatedRate = Math.max(0, resolvedBaseRate - deduction);
-        discountBreakdown.push({
-          name: 'Cash Advance Discount',
-          type: 'PERCENTAGE',
-          value: cashDiscPct,
-          calculatedAmount: Number(deduction.toFixed(2)),
-        });
-      } else if (schemeTypeCode === 'ABC') {
-        const totalPct = Number(resolvedScheme.cashDiscountPct || 0) + Number(resolvedScheme.additionalBookingPct || 0);
-        const deduction = (resolvedBaseRate * totalPct) / 100;
-        calculatedRate = Math.max(0, resolvedBaseRate - deduction);
-        discountBreakdown.push({
-          name: 'Advance Booking Benefit',
-          type: 'PERCENTAGE',
-          value: totalPct,
-          calculatedAmount: Number(deduction.toFixed(2)),
-        });
-      } else if (schemeTypeCode === 'NNR') {
-        calculatedRate = resolvedBaseRate;
-      } else if (resolvedScheme.discountComponents && Array.isArray(resolvedScheme.discountComponents) && resolvedScheme.discountComponents.length > 0) {
-        let runningRate = resolvedBaseRate;
-        for (const comp of resolvedScheme.discountComponents as any[]) {
-          if (comp.type === 'PERCENTAGE') {
-            const stepDeduction = (runningRate * Number(comp.value)) / 100;
-            runningRate = Math.max(0, runningRate - stepDeduction);
-            discountBreakdown.push({
-              name: comp.name || 'Scheme Discount',
-              type: 'PERCENTAGE',
-              value: Number(comp.value),
-              calculatedAmount: Number(stepDeduction.toFixed(2)),
-            });
+      for (const rl of prioritizedLists) {
+        // Guard against an unrelated explicit rateListId overriding a selected scheme
+        if (
+          resolvedScheme &&
+          rl.schemeId &&
+          rl.schemeId !== resolvedScheme.id &&
+          rl.id !== resolvedScheme.baseRateListId &&
+          (!resolvedScheme.shortCode || rl.schemeShortCode !== resolvedScheme.shortCode)
+        ) {
+          continue;
+        }
+
+        const validVersion = rl.versions.find((v) => v.items && v.items.length > 0);
+        if (validVersion) {
+          // Pick slab matching quantity if quantity slabs exist, else highest matching active item
+          const slabItem =
+            validVersion.items.find((it) => {
+              const qFrom = Number(it.quantityFrom || 1);
+              const qTo = it.quantityTo !== null && it.quantityTo !== undefined ? Number(it.quantityTo) : Infinity;
+              return quantity >= qFrom && quantity <= qTo;
+            }) || validVersion.items[0];
+
+          if (slabItem && Number(slabItem.baseRate || 0) > 0) {
+            resolvedRateList = rl;
+            resolvedVersion = validVersion;
+            resolvedItem = slabItem;
+            resolvedBaseRate = round2(Number(slabItem.baseRate));
+            if (!resolvedScheme && rl.scheme) {
+              resolvedScheme = rl.scheme;
+            }
+            break;
           }
         }
-        calculatedRate = runningRate;
-      } else if (resolvedScheme.defaultDiscountPct && Number(resolvedScheme.defaultDiscountPct) > 0) {
-        const pct = Number(resolvedScheme.defaultDiscountPct);
-        const deduction = (resolvedBaseRate * pct) / 100;
-        calculatedRate = Math.max(0, resolvedBaseRate - deduction);
+      }
+    }
+
+    // If no valid Rate List pricing exists for this company + scheme + product + date,
+    // DO NOT silently use Product Master / Product Costing / hardcoded 1200 / unrelated Rate List!
+    if (!resolvedItem || resolvedBaseRate <= 0) {
+      return buildNotFoundResponse(
+        'No applicable rate found for this product under the selected scheme.',
+        resolvedScheme,
+      );
+    }
+
+    // 4. Authoritative Calculation (Zero Double-Discounting!)
+    const discountBreakdown: Array<{ name: string; type: string; value: number; calculatedAmount: number }> = [];
+    let calculatedRate = resolvedBaseRate;
+    let freeQuantity = Number(resolvedItem.freeQuantity || 0);
+
+    const schemeTypeCode = (
+      resolvedScheme?.schemeTypeCode ||
+      resolvedScheme?.schemeTypeRef?.code ||
+      resolvedScheme?.schemeType ||
+      ''
+    ).toUpperCase();
+
+    // Check if the Rate List item already stores a pre-discounted net price (fixedNetRate / schemeRate)
+    const explicitFixedNet =
+      resolvedItem.fixedNetRate !== null && resolvedItem.fixedNetRate !== undefined && Number(resolvedItem.fixedNetRate) > 0
+        ? Number(resolvedItem.fixedNetRate)
+        : null;
+    const explicitSchemeRate =
+      resolvedItem.schemeRate !== null && resolvedItem.schemeRate !== undefined && Number(resolvedItem.schemeRate) > 0
+        ? Number(resolvedItem.schemeRate)
+        : null;
+
+    const storedNetRate = explicitFixedNet ?? explicitSchemeRate;
+    const isAlreadyDiscountedNet =
+      storedNetRate !== null &&
+      (resolvedItem.rateType === 'NET_NET' || storedNetRate < resolvedBaseRate);
+
+    if (isAlreadyDiscountedNet && storedNetRate !== null) {
+      // Rate List already stores the discounted net price -> NEVER deduct discount a second time!
+      calculatedRate = round2(Math.max(0, storedNetRate));
+      const rateDiff = round2(Math.max(0, resolvedBaseRate - calculatedRate));
+      const effectivePct = resolvedBaseRate > 0 ? round2((rateDiff / resolvedBaseRate) * 100) : 0;
+      if (rateDiff > 0) {
         discountBreakdown.push({
-          name: 'Default Scheme Discount',
-          type: 'PERCENTAGE',
-          value: pct,
-          calculatedAmount: Number(deduction.toFixed(2)),
+          name: `${resolvedScheme?.shortCode || resolvedScheme?.name || resolvedRateList?.schemeShortCode || 'Scheme'} Rate`,
+          type: resolvedItem.rateType || 'NET_RATE',
+          value: effectivePct,
+          calculatedAmount: rateDiff,
         });
       }
+    } else if (schemeTypeCode === 'NNR' || resolvedItem.rateType === 'NET_NET') {
+      // Net-Net Rate scheme: Base Price IS the net rate (0% discount)
+      calculatedRate = resolvedBaseRate;
+    } else {
+      // Resolve single authoritative discount from Rate List Item first, then Scheme definition
+      const itemDiscPct =
+        resolvedItem.discountPercent !== null && resolvedItem.discountPercent !== undefined && Number(resolvedItem.discountPercent) > 0
+          ? Number(resolvedItem.discountPercent)
+          : resolvedItem.discountType === 'PERCENTAGE' && Number(resolvedItem.discountValue || 0) > 0
+            ? Number(resolvedItem.discountValue)
+            : 0;
 
-      // Package free quantity benefit
+      const itemFlatDisc =
+        resolvedItem.discountType === 'FLAT' && Number(resolvedItem.discountValue || 0) > 0
+          ? Number(resolvedItem.discountValue)
+          : 0;
+
+      if (itemDiscPct > 0) {
+        const discPerUnit = round2((resolvedBaseRate * itemDiscPct) / 100);
+        calculatedRate = round2(Math.max(0, resolvedBaseRate - discPerUnit));
+        discountBreakdown.push({
+          name: `${resolvedScheme?.shortCode || resolvedScheme?.name || 'Scheme'} Discount`,
+          type: 'PERCENTAGE',
+          value: itemDiscPct,
+          calculatedAmount: discPerUnit,
+        });
+      } else if (itemFlatDisc > 0) {
+        const discPerUnit = round2(Math.min(resolvedBaseRate, itemFlatDisc));
+        calculatedRate = round2(Math.max(0, resolvedBaseRate - discPerUnit));
+        discountBreakdown.push({
+          name: `${resolvedScheme?.shortCode || resolvedScheme?.name || 'Scheme'} Flat Discount`,
+          type: 'FLAT',
+          value: discPerUnit,
+          calculatedAmount: discPerUnit,
+        });
+      } else if (resolvedScheme) {
+        // Derive discount from Scheme configuration (only if Rate List item had 0% explicit discount)
+        let schemePct = 0;
+        if (schemeTypeCode === 'CA' && Number(resolvedScheme.cashDiscountPct || 0) > 0) {
+          schemePct = Number(resolvedScheme.cashDiscountPct);
+        } else if (schemeTypeCode === 'ABC') {
+          schemePct = Number(resolvedScheme.cashDiscountPct || 0) + Number(resolvedScheme.additionalBookingPct || 0);
+        } else if (Array.isArray(resolvedScheme.discountComponents) && resolvedScheme.discountComponents.length > 0) {
+          let running = resolvedBaseRate;
+          for (const comp of resolvedScheme.discountComponents as any[]) {
+            if (comp.type === 'PERCENTAGE' && Number(comp.value) > 0) {
+              const ded = round2((running * Number(comp.value)) / 100);
+              running = round2(Math.max(0, running - ded));
+              discountBreakdown.push({
+                name: comp.name || 'Scheme Discount',
+                type: 'PERCENTAGE',
+                value: Number(comp.value),
+                calculatedAmount: ded,
+              });
+            } else if (comp.type === 'FLAT' && Number(comp.value) > 0) {
+              const ded = round2(Math.min(running, Number(comp.value)));
+              running = round2(Math.max(0, running - ded));
+              discountBreakdown.push({
+                name: comp.name || 'Scheme Flat Discount',
+                type: 'FLAT',
+                value: ded,
+                calculatedAmount: ded,
+              });
+            }
+          }
+          calculatedRate = running;
+        } else if (Number(resolvedScheme.discountPct || resolvedScheme.defaultDiscountPct || 0) > 0) {
+          schemePct = Number(resolvedScheme.discountPct || resolvedScheme.defaultDiscountPct);
+        }
+
+        if (schemePct > 0 && discountBreakdown.length === 0) {
+          const discPerUnit = round2((resolvedBaseRate * schemePct) / 100);
+          calculatedRate = round2(Math.max(0, resolvedBaseRate - discPerUnit));
+          discountBreakdown.push({
+            name: `${resolvedScheme.shortCode || resolvedScheme.name} Discount`,
+            type: 'PERCENTAGE',
+            value: schemePct,
+            calculatedAmount: discPerUnit,
+          });
+        }
+      }
+    }
+
+    // Package free quantity benefit (if scheme specifies paid/free slabs)
+    if (resolvedScheme) {
       const paidQtyReq = Number(resolvedScheme.paidQuantity || 0);
       const freeQtyBenefit = Number(resolvedScheme.freeQuantity || 0);
       if (paidQtyReq > 0 && freeQtyBenefit > 0 && quantity >= paidQtyReq) {
-        const packageMultiples = Math.floor(quantity / paidQtyReq);
-        freeQuantity = packageMultiples * freeQtyBenefit;
-      }
-    } else {
-      // Default standard Cash discount if payment is Cash
-      if (paymentTerm === 'CASH') {
-        const cashDiscountAmount = (resolvedBaseRate * 15.0) / 100;
-        calculatedRate = resolvedBaseRate - cashDiscountAmount;
-        discountBreakdown.push({
-          name: 'Standard Cash Discount',
-          type: 'PERCENTAGE',
-          value: 15.0,
-          calculatedAmount: Number(cashDiscountAmount.toFixed(2)),
-        });
+        freeQuantity = Math.floor(quantity / paidQtyReq) * freeQtyBenefit;
       }
     }
 
@@ -2845,10 +2901,13 @@ export class PricingService {
     let priceDropPct = 0;
 
     if (dto.requestedRate !== undefined && dto.requestedRate !== null && Number(dto.requestedRate) > 0) {
-      isCustomRate = true;
-      finalUnitRate = Number(dto.requestedRate);
-      priceDrop = resolvedBaseRate - finalUnitRate;
-      priceDropPct = resolvedBaseRate > 0 ? (priceDrop / resolvedBaseRate) * 100 : 0;
+      const reqRate = round2(Number(dto.requestedRate));
+      if (Math.abs(reqRate - calculatedRate) > 0.01) {
+        isCustomRate = true;
+        finalUnitRate = reqRate;
+        priceDrop = round2(resolvedBaseRate - finalUnitRate);
+        priceDropPct = resolvedBaseRate > 0 ? round2((priceDrop / resolvedBaseRate) * 100) : 0;
+      }
     }
 
     // 6. Role Authority & Approval Governance
@@ -2856,7 +2915,8 @@ export class PricingService {
     const limits = await this.prisma.pricingAuthorityLimit.findMany({ where: { companyId } });
 
     const userRoles = Array.isArray(actor?.roles) ? actor.roles.map((r: string) => r.toUpperCase()) : ['SALES_OFFICER'];
-    const matchedLimit: any = limits.find((l: any) => userRoles.includes(l.roleCode.toUpperCase())) ||
+    const matchedLimit: any =
+      limits.find((l: any) => userRoles.includes(l.roleCode.toUpperCase())) ||
       limits.find((l: any) => l.roleCode === 'SALES_OFFICER');
 
     const maxAllowedPct = matchedLimit ? Number(matchedLimit.maxDiscountPct) : 5.0;
@@ -2867,7 +2927,7 @@ export class PricingService {
     let approvalRequired = false;
     let authorityRequired = matchedLimit ? matchedLimit.roleCode : 'SALES_OFFICER';
 
-    if (isCustomRate) {
+    if (isCustomRate && !actor?.isSuperAdmin && !userRoles.includes('ROLE_SUPER_ADMIN') && !userRoles.includes('ADMIN')) {
       if (priceDropPct > maxAllowedPct || (!canSetNetRate && !canApplySpecialRate)) {
         isAuthorized = false;
         approvalRequired = true;
@@ -2878,13 +2938,14 @@ export class PricingService {
       }
     }
 
-    const discountAmountPerUnit = Math.max(0, resolvedBaseRate - finalUnitRate);
-    const totalDiscountAmount = discountAmountPerUnit * quantity;
-    const grossAmount = resolvedBaseRate * quantity;
-    const finalAmount = finalUnitRate * quantity;
-    const discountPercent = resolvedBaseRate > 0 ? Number(((discountAmountPerUnit / resolvedBaseRate) * 100).toFixed(2)) : 0;
+    const discountAmountPerUnit = round2(Math.max(0, resolvedBaseRate - finalUnitRate));
+    const totalDiscountAmount = round2(discountAmountPerUnit * quantity);
+    const grossAmount = round2(resolvedBaseRate * quantity);
+    const finalAmount = round2(finalUnitRate * quantity);
+    const discountPercent = resolvedBaseRate > 0 ? round2((discountAmountPerUnit / resolvedBaseRate) * 100) : 0;
 
     return {
+      rateFound: true,
       finishedProductId: product.id,
       productCode: product.productCode,
       productName: product.productName,
@@ -2895,17 +2956,18 @@ export class PricingService {
       versionNumber: resolvedVersion?.versionNumber,
       schemeId: resolvedScheme?.id || resolvedRateList?.schemeId,
       schemeName: resolvedScheme?.name || resolvedRateList?.schemeName,
+      schemeShortCode: resolvedScheme?.shortCode || resolvedScheme?.code || resolvedRateList?.schemeShortCode,
       schemeType: resolvedScheme?.schemeType || resolvedRateList?.scheme?.schemeType,
       calculationMethod: resolvedScheme?.calculationMethod,
       discountComponents: discountBreakdown,
       discountPercent,
-      discountAmount: Number(discountAmountPerUnit.toFixed(2)),
+      discountAmount: discountAmountPerUnit,
       freeQuantity,
-      finalUnitRate: Number(finalUnitRate.toFixed(2)),
+      finalUnitRate,
       quantity,
-      grossAmount: Number(grossAmount.toFixed(2)),
-      totalDiscountAmount: Number(totalDiscountAmount.toFixed(2)),
-      finalAmount: Number(finalAmount.toFixed(2)),
+      grossAmount,
+      totalDiscountAmount,
+      finalAmount,
       paymentTerm,
       authorityRequired,
       approvalRequired,
@@ -2916,7 +2978,7 @@ export class PricingService {
           ? 'Approved within user role authority'
           : `Exceeds discount threshold (${priceDropPct.toFixed(1)}% > ${maxAllowedPct}%). Requires ${authorityRequired} approval.`
         : undefined,
-      commercialCondition: dto.requestedCondition || resolvedScheme?.name || resolvedRateList?.schemeName || null,
+      commercialCondition: dto.requestedCondition || resolvedScheme?.name || resolvedRateList?.schemeName || undefined,
       effectiveFrom: resolvedVersion?.effectiveFrom?.toISOString(),
       effectiveTo: resolvedVersion?.effectiveTo?.toISOString(),
     };

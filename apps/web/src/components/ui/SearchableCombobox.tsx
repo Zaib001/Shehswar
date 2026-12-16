@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom';
 import { IconSearch, IconChevronDown, IconClose, IconCheck, IconPlus } from '../icons';
 import { stripEntityCode } from '../../lib/display-cleanup';
+import { focusFirstValidId, focusRelativeToElement } from '../../lib/keyboard-nav';
 
 const ENTITY_CODE_BADGE_RE = /^(?!(?:PR|SI|SO|SR|INV|JV|PO|GRN|GP|DRCPT|VPAY|IC|REV|BATCH)[-_])[A-Z]{1,6}[-_]\d{2,10}(?:[-_][A-Z0-9]{1,6})?$/i;
 
@@ -19,6 +20,7 @@ export interface ComboboxOption {
   label: string | any;
   subtext?: string | any;
   badge?: string | any;
+  badgeTone?: 'success' | 'warning' | 'danger' | 'neutral';
   searchTerms?: string;
   disabled?: boolean;
 }
@@ -49,9 +51,11 @@ export interface SearchableComboboxProps {
   tabIndex?: number;
   nextFieldId?: string;
   nextFocusId?: string;
+  nextFocusIds?: Array<string | null | undefined>;
   onSelectNext?: () => void;
   onAddNew?: () => void;
   addNewLabel?: string;
+  customFilter?: (options: ComboboxOption[], query: string) => ComboboxOption[];
   compact?: boolean;
   usePortal?: boolean;
   openOnHover?: boolean;
@@ -75,9 +79,11 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
   tabIndex,
   nextFieldId,
   nextFocusId,
+  nextFocusIds,
   onSelectNext,
   onAddNew,
   addNewLabel,
+  customFilter,
   compact = false,
   usePortal = true,
   openOnHover = true,
@@ -160,22 +166,30 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
     };
   }, [isOpen, usePortal, updatePosition]);
 
-  // Filter options based on typed query
+  // Filter options based on typed query (supports custom fuzzy filter or multi-keyword search)
   const filteredOptions = useMemo(() => {
     const selectedLabel = selectedOption ? stripEntityCode(safeFormatValue(selectedOption.label)) : '';
     if (!query || (selectedOption && query === selectedLabel)) {
       return options;
     }
-    const q = query.toLowerCase().trim();
+    if (customFilter) {
+      return customFilter(options, query);
+    }
+    const tokens = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return options;
     return options.filter((opt) => {
-      const labelMatch = safeFormatValue(opt.label).toLowerCase().includes(q);
-      const subtextMatch = safeFormatValue(opt.subtext).toLowerCase().includes(q);
-      const valMatch = safeFormatValue(opt.value).toLowerCase().includes(q);
-      const badgeMatch = safeFormatValue(opt.badge).toLowerCase().includes(q);
-      const searchTermsMatch = safeFormatValue(opt.searchTerms).toLowerCase().includes(q);
-      return labelMatch || subtextMatch || valMatch || badgeMatch || searchTermsMatch;
+      const haystack = [
+        safeFormatValue(opt.label),
+        safeFormatValue(opt.subtext),
+        safeFormatValue(opt.value),
+        safeFormatValue(opt.badge),
+        safeFormatValue(opt.searchTerms),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return tokens.every((t) => haystack.includes(t));
     });
-  }, [options, query, selectedOption]);
+  }, [options, query, selectedOption, customFilter]);
 
   // Total items including inline Add button (if provided)
   const totalItems = filteredOptions.length + (onAddNew ? 1 : 0);
@@ -213,31 +227,41 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [isOpen, selectedOption]);
 
-  const advanceFocus = useCallback(() => {
-    if (effectiveNextId) {
-      setTimeout(() => {
-        const nextEl = document.getElementById(effectiveNextId) as HTMLElement | null;
-        if (nextEl) {
-          nextEl.focus();
-          if (nextEl instanceof HTMLInputElement) {
-            nextEl.select();
-          }
+  const advanceFocus = useCallback(
+    (direction: 'next' | 'prev' = 'next') => {
+      requestAnimationFrame(() => {
+        if (direction === 'prev') {
+          focusRelativeToElement(inputRef.current, 'prev');
+          return;
         }
-      }, 30);
-    }
-    if (onSelectNext) {
-      onSelectNext();
-    }
-  }, [effectiveNextId, onSelectNext]);
+        const candidates = [
+          ...(nextFocusIds || []),
+          effectiveNextId,
+        ].filter(Boolean) as string[];
+        if (candidates.length > 0 && focusFirstValidId(candidates)) {
+          if (onSelectNext) onSelectNext();
+          return;
+        }
+        if (onSelectNext) {
+          onSelectNext();
+          return;
+        }
+        focusRelativeToElement(inputRef.current, 'next');
+      });
+    },
+    [effectiveNextId, nextFocusIds, onSelectNext],
+  );
 
   const selectOption = useCallback(
-    (opt: ComboboxOption) => {
+    (opt: ComboboxOption, shouldAdvance = true) => {
       onChange(opt.value, opt);
-      setQuery(opt.label);
+      setQuery(stripEntityCode(safeFormatValue(opt.label)));
       setIsOpen(false);
-      advanceFocus();
+      if (shouldAdvance) {
+        advanceFocus('next');
+      }
     },
-    [onChange, advanceFocus]
+    [onChange, advanceFocus],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -299,18 +323,27 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
     }
 
     if (e.key === 'Tab') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        setIsOpen(false);
+        setQuery(selectedOption ? stripEntityCode(safeFormatValue(selectedOption.label)) : '');
+        advanceFocus('prev');
+        return;
+      }
       if (isOpen) {
-        if (filteredOptions[highlightedIndex] && !filteredOptions[highlightedIndex].disabled) {
+        const selectedLabel = selectedOption ? stripEntityCode(safeFormatValue(selectedOption.label)) : '';
+        const userTypedQuery = query.trim() !== '' && query !== selectedLabel;
+        if (userTypedQuery && filteredOptions[highlightedIndex] && !filteredOptions[highlightedIndex].disabled) {
           const opt = filteredOptions[highlightedIndex];
           onChange(opt.value, opt);
-          setQuery(safeFormatValue(opt.label));
-          setIsOpen(false);
+          setQuery(stripEntityCode(safeFormatValue(opt.label)));
         } else {
-          setIsOpen(false);
-          setQuery(selectedOption ? stripEntityCode(safeFormatValue(selectedOption.label)) : '');
+          setQuery(selectedLabel);
         }
+        setIsOpen(false);
       }
-      // Let tab event propagate to move naturally to next element
+      advanceFocus('next');
+      return;
     }
   };
 
@@ -348,40 +381,40 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
       style={
         usePortal && menuCoords
           ? {
-              position: 'fixed',
-              top: menuCoords.placement === 'top' ? undefined : `${menuCoords.top}px`,
-              bottom: menuCoords.placement === 'top' ? `${window.innerHeight - menuCoords.top}px` : undefined,
-              left: `${menuCoords.left}px`,
-              width: `${menuCoords.width}px`,
-              minWidth: '240px',
-              maxWidth: 'min(620px, 95vw)',
-              zIndex: 9999999,
-              backgroundColor: 'var(--bg-surface, #FFFFFF)',
-              border: '1.5px solid var(--border-default, #CBD5E1)',
-              borderRadius: '8px',
-              boxShadow: '0 12px 28px -4px rgba(15, 23, 42, 0.22), 0 4px 10px -2px rgba(15, 23, 42, 0.1)',
-              maxHeight: '280px',
-              overflowY: 'auto',
-              display: 'flex',
-              flexDirection: 'column',
-            }
+            position: 'fixed',
+            top: menuCoords.placement === 'top' ? undefined : `${menuCoords.top}px`,
+            bottom: menuCoords.placement === 'top' ? `${window.innerHeight - menuCoords.top}px` : undefined,
+            left: `${menuCoords.left}px`,
+            width: `${menuCoords.width}px`,
+            minWidth: '240px',
+            maxWidth: 'min(620px, 95vw)',
+            zIndex: 9999999,
+            backgroundColor: 'var(--bg-surface, #FFFFFF)',
+            border: '1.5px solid var(--border-default, #CBD5E1)',
+            borderRadius: '8px',
+            boxShadow: '0 12px 28px -4px rgba(15, 23, 42, 0.22), 0 4px 10px -2px rgba(15, 23, 42, 0.1)',
+            maxHeight: '280px',
+            overflowY: 'auto',
+            display: 'flex',
+            flexDirection: 'column',
+          }
           : {
-              position: 'absolute',
-              top: 'calc(100% + 4px)',
-              left: 0,
-              minWidth: 'max(100%, 360px)',
-              width: 'max-content',
-              maxWidth: 'min(600px, 94vw)',
-              zIndex: 9999,
-              backgroundColor: 'var(--bg-surface, #FFFFFF)',
-              border: '1px solid var(--border-default, #E2E8F0)',
-              borderRadius: '8px',
-              boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.08)',
-              maxHeight: '280px',
-              overflowY: 'auto',
-              display: 'flex',
-              flexDirection: 'column',
-            }
+            position: 'absolute',
+            top: 'calc(100% + 4px)',
+            left: 0,
+            minWidth: 'max(100%, 360px)',
+            width: 'max-content',
+            maxWidth: 'min(600px, 94vw)',
+            zIndex: 9999,
+            backgroundColor: 'var(--bg-surface, #FFFFFF)',
+            border: '1px solid var(--border-default, #E2E8F0)',
+            borderRadius: '8px',
+            boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.08)',
+            maxHeight: '280px',
+            overflowY: 'auto',
+            display: 'flex',
+            flexDirection: 'column',
+          }
       }
     >
       <ul
@@ -480,11 +513,25 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
                   <span
                     style={{
                       fontSize: '11px',
-                      fontWeight: 600,
-                      padding: '2px 6px',
-                      borderRadius: '4px',
-                      backgroundColor: 'rgba(37, 99, 235, 0.08)',
-                      color: '#2563EB',
+                      fontWeight: 700,
+                      padding: '2px 7px',
+                      borderRadius: '5px',
+                      backgroundColor:
+                        opt.badgeTone === 'success'
+                          ? 'rgba(16, 185, 129, 0.12)'
+                          : opt.badgeTone === 'warning'
+                            ? 'rgba(245, 158, 11, 0.14)'
+                            : opt.badgeTone === 'danger'
+                              ? 'rgba(239, 68, 68, 0.12)'
+                              : 'rgba(37, 99, 235, 0.08)',
+                      color:
+                        opt.badgeTone === 'success'
+                          ? '#047857'
+                          : opt.badgeTone === 'warning'
+                            ? '#B45309'
+                            : opt.badgeTone === 'danger'
+                              ? '#DC2626'
+                              : '#2563EB',
                       whiteSpace: 'nowrap',
                       flexShrink: 0,
                     }}
@@ -618,13 +665,12 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
             fontWeight: 500,
             color: 'var(--text-primary, #0F172A)',
             backgroundColor: disabled ? 'var(--bg-canvas, #F1F5F9)' : 'var(--bg-surface, #FFFFFF)',
-            border: `1.5px solid ${
-              error
-                ? '#EF4444'
-                : isFocused
-                  ? '#2563EB'
-                  : 'var(--border-default, #CBD5E1)'
-            }`,
+            border: `1.5px solid ${error
+              ? '#EF4444'
+              : isFocused
+                ? '#2563EB'
+                : 'var(--border-default, #CBD5E1)'
+              }`,
             borderRadius: compact ? '6px' : '7px',
             outline: 'none',
             boxShadow: isFocused ? '0 0 0 3px rgba(37, 99, 235, 0.15)' : 'none',

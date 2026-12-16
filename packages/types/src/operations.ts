@@ -758,6 +758,8 @@ export interface ResolvePriceDto {
 }
 
 export interface ResolvedPriceResult {
+  rateFound?: boolean;
+  errorMessage?: string;
   finishedProductId: string;
   productCode: string;
   productName: string;
@@ -768,6 +770,7 @@ export interface ResolvedPriceResult {
   versionNumber?: number;
   schemeId?: string;
   schemeName?: string;
+  schemeShortCode?: string;
   schemeType?: string;
   calculationMethod?: string;
   discountComponents: Array<{ name: string; type: string; value: number; calculatedAmount: number }>;

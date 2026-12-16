@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { IconChevronDown, IconCheck, IconClose, IconSearch } from '../icons';
 import { stripEntityCode } from '../../lib/display-cleanup';
+import { focusFirstValidId, focusRelativeToElement } from '../../lib/keyboard-nav';
 
 const SELECT_ENTITY_CODE_BADGE_RE = /^(?!(?:PR|SI|SO|SR|INV|JV|PO|GRN|GP|DRCPT|VPAY|IC|REV|BATCH)[-_])[A-Z]{1,6}[-_]\d{2,10}(?:[-_][A-Z0-9]{1,6})?$/i;
 
@@ -57,6 +58,7 @@ export interface SelectProps {
   openOnHover?: boolean;
   nextFocusId?: string;
   nextFieldId?: string;
+  nextFocusIds?: Array<string | null | undefined>;
   onSelectNext?: () => void;
 }
 
@@ -80,6 +82,7 @@ export const Select: React.FC<SelectProps> = ({
   openOnHover = true,
   nextFocusId,
   nextFieldId,
+  nextFocusIds,
   onSelectNext,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
@@ -106,22 +109,30 @@ export const Select: React.FC<SelectProps> = ({
 
   const effectiveNextId = nextFocusId || nextFieldId;
 
-  const advanceFocus = useCallback(() => {
-    if (effectiveNextId) {
-      setTimeout(() => {
-        const nextEl = document.getElementById(effectiveNextId) as HTMLElement | null;
-        if (nextEl) {
-          nextEl.focus();
-          if (nextEl instanceof HTMLInputElement && nextEl.type !== 'date') {
-            nextEl.select?.();
-          }
+  const advanceFocus = useCallback(
+    (direction: 'next' | 'prev' = 'next') => {
+      requestAnimationFrame(() => {
+        if (direction === 'prev') {
+          focusRelativeToElement(triggerRef.current, 'prev');
+          return;
         }
-      }, 50);
-    }
-    if (onSelectNext) {
-      onSelectNext();
-    }
-  }, [effectiveNextId, onSelectNext]);
+        const candidates = [
+          ...(nextFocusIds || []),
+          effectiveNextId,
+        ].filter(Boolean) as string[];
+        if (candidates.length > 0 && focusFirstValidId(candidates)) {
+          if (onSelectNext) onSelectNext();
+          return;
+        }
+        if (onSelectNext) {
+          onSelectNext();
+          return;
+        }
+        focusRelativeToElement(triggerRef.current, 'next');
+      });
+    },
+    [effectiveNextId, nextFocusIds, onSelectNext],
+  );
 
   useEffect(() => {
     return () => {
@@ -197,13 +208,13 @@ export const Select: React.FC<SelectProps> = ({
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [isOpen]);
 
-  // Auto-focus search input when opened
+  // Auto-focus search input when opened (without losing focus scope)
   useEffect(() => {
-    if (isOpen && isSearchable) {
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 50);
-    }
+    if (!isOpen || !isSearchable) return undefined;
+    const raf = requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
   }, [isOpen, isSearchable]);
 
   // Support autoFocus on the trigger
@@ -222,19 +233,17 @@ export const Select: React.FC<SelectProps> = ({
 
   const filteredOptions = (options || []).filter((opt) => {
     if (!opt) return false;
-    const searchStr = (search || '').trim().toLowerCase();
-    if (!searchStr) return true;
-    const labelStr = String(opt.label ?? '').toLowerCase();
-    const valStr = String(opt.value ?? '').toLowerCase();
-    const subtextRaw = safeFormatSubtext(opt.subtext);
-    const subtextStr = subtextRaw.toLowerCase();
-    const searchTermsStr = String((opt as any).searchTerms ?? '').toLowerCase();
-    return (
-      labelStr.includes(searchStr) ||
-      valStr.includes(searchStr) ||
-      (Boolean(subtextRaw) && subtextStr.includes(searchStr)) ||
-      (Boolean((opt as any).searchTerms) && searchTermsStr.includes(searchStr))
-    );
+    const tokens = (search || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return true;
+    const haystack = [
+      String(opt.label ?? ''),
+      String(opt.value ?? ''),
+      safeFormatSubtext(opt.subtext),
+      String((opt as any).searchTerms ?? ''),
+    ]
+      .join(' ')
+      .toLowerCase();
+    return tokens.every((t) => haystack.includes(t));
   });
 
   const emitChange = (val: string | string[]) => {
@@ -383,6 +392,11 @@ export const Select: React.FC<SelectProps> = ({
               }
             } else if (e.key === 'Escape') {
               setIsOpen(false);
+            } else if (e.key === 'Tab') {
+              e.preventDefault();
+              setIsOpen(false);
+              setSearch('');
+              advanceFocus(e.shiftKey ? 'prev' : 'next');
             } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
               if (!isOpen) {
                 updatePosition();
@@ -603,12 +617,20 @@ export const Select: React.FC<SelectProps> = ({
                       setSearch('');
                       triggerRef.current?.focus();
                     } else if (e.key === 'Tab') {
-                      if (filteredOptions[highlightedIndex] && !filteredOptions[highlightedIndex].disabled) {
-                        e.preventDefault();
+                      e.preventDefault();
+                      if (e.shiftKey) {
+                        setIsOpen(false);
+                        setSearch('');
+                        advanceFocus('prev');
+                        return;
+                      }
+                      const hasTypedSearch = search.trim().length > 0;
+                      if (hasTypedSearch && filteredOptions[highlightedIndex] && !filteredOptions[highlightedIndex].disabled) {
                         handleSelect(String(filteredOptions[highlightedIndex].value));
                       } else {
                         setIsOpen(false);
-                        advanceFocus();
+                        setSearch('');
+                        advanceFocus('next');
                       }
                     }
                   }}

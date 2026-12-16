@@ -42,6 +42,8 @@ import { PricingService } from '../pricing/pricing.service';
 import { FinanceService } from '../finance/finance.service';
 import { CreditControlService } from '../credit/credit-control.service';
 import { CodeGenerationService } from '../../platform/code-generation/code-generation.service';
+import { filterDealersByFuzzyQuery } from './dealer-search.util';
+import { stripInternalEntityCode } from '../ledger/collection-metrics.service';
 
 @Injectable()
 export class SalesService {
@@ -97,11 +99,10 @@ export class SalesService {
     const isSuper = Boolean(actor && (actor.isSuperAdmin || actor.roles?.includes('ROLE_SUPER_ADMIN')));
     const where: any = {};
     if (companyId && companyId !== 'ALL' && companyId !== 'all') {
-      const allowed = await this.resolveAllowedCompanyIds(companyId);
-      where.companyId = allowed.length > 0 ? { in: allowed } : companyId;
+      // Strict company isolation for commercial dealers
+      where.companyId = companyId;
     } else if (!isSuper) {
-      const allowed = await this.resolveAllowedCompanyIds(actor?.companyId || companyId);
-      where.companyId = allowed.length > 0 ? { in: allowed } : (actor?.companyId || companyId);
+      where.companyId = actor?.companyId || companyId;
     }
     // Exclude virtual inter-company mirror records from commercial dealer lists
     where.NOT = [
@@ -109,28 +110,15 @@ export class SalesService {
       { code: { startsWith: 'IC-D-' } },
     ];
     if (filters?.status) where.status = filters.status;
-    if (filters?.search) {
-      where.OR = [
-        { name: { contains: filters.search, mode: 'insensitive' } },
-        { businessName: { contains: filters.search, mode: 'insensitive' } },
-        { code: { contains: filters.search, mode: 'insensitive' } },
-        { phone: { contains: filters.search, mode: 'insensitive' } },
-        { city: { contains: filters.search, mode: 'insensitive' } },
-        { address: { contains: filters.search, mode: 'insensitive' } },
-        { territory: { name: { contains: filters.search, mode: 'insensitive' } } },
-        { territory: { code: { contains: filters.search, mode: 'insensitive' } } },
-        { territory: { zone: { name: { contains: filters.search, mode: 'insensitive' } } } },
-        { territory: { zone: { code: { contains: filters.search, mode: 'insensitive' } } } },
-        { territory: { zone: { region: { name: { contains: filters.search, mode: 'insensitive' } } } } },
-        { territory: { zone: { region: { code: { contains: filters.search, mode: 'insensitive' } } } } },
-        { assignedOfficer: { firstName: { contains: filters.search, mode: 'insensitive' } } },
-        { assignedOfficer: { lastName: { contains: filters.search, mode: 'insensitive' } } },
-      ];
-    }
     if (filters?.salesOfficerId) {
-      where.OR = [
-        { assignedFieldOfficerId: filters.salesOfficerId },
-        { officerAssignments: { some: { userId: filters.salesOfficerId } } },
+      where.AND = [
+        ...(where.AND || []),
+        {
+          OR: [
+            { assignedFieldOfficerId: filters.salesOfficerId },
+            { officerAssignments: { some: { userId: filters.salesOfficerId } } },
+          ],
+        },
       ];
     }
 
@@ -165,34 +153,51 @@ export class SalesService {
       }
     }
 
-    const [total, dealers] = await Promise.all([
-      this.prisma.dealer.count({ where }),
-      this.prisma.dealer.findMany({
-        where,
+    const dealerInclude = {
+      territory: {
         include: {
-          territory: {
+          salesOfficer: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
+          zone: {
             include: {
-              salesOfficer: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
-              zone: {
+              areaManager: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
+              region: {
                 include: {
-                  areaManager: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
-                  region: {
-                    include: {
-                      businessManager: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
-                    },
-                  },
+                  businessManager: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
                 },
               },
             },
           },
-          assignedOfficer: {
-            select: { id: true, firstName: true, lastName: true, email: true, phone: true },
-          },
-          officerAssignments: {
-            include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } },
-          },
-          _count: { select: { salesOrders: true, salesInvoices: true } },
         },
+      },
+      assignedOfficer: {
+        select: { id: true, firstName: true, lastName: true, email: true, phone: true },
+      },
+      officerAssignments: {
+        include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } },
+      },
+      _count: { select: { salesOrders: true, salesInvoices: true } },
+    };
+
+    // Multi-keyword & typo-tolerant fuzzy search across all 9 dealer attributes (territory code/name,
+    // dealer code/name, shop name, address, zone, region, sales officer)
+    if (filters?.search && filters.search.trim().length > 0) {
+      const allDealers = await this.prisma.dealer.findMany({
+        where,
+        include: dealerInclude,
+        orderBy: { name: 'asc' },
+      });
+      const matched = filterDealersByFuzzyQuery(allDealers, filters.search);
+      const offset = filters?.offset ?? 0;
+      const limit = filters?.limit ?? 50;
+      const paged = matched.slice(offset, offset + limit);
+      return { total: matched.length, data: paged.map((d) => this.serializeDealer(d)) };
+    }
+
+    const [total, dealers] = await Promise.all([
+      this.prisma.dealer.count({ where }),
+      this.prisma.dealer.findMany({
+        where,
+        include: dealerInclude,
         orderBy: { name: 'asc' },
         take: filters?.limit ?? 50,
         skip: filters?.offset ?? 0,
@@ -1287,8 +1292,16 @@ export class SalesService {
       let itemRateListId = item.rateListId || dto.rateListId || null;
       let itemRateListVersionId = item.rateListVersionId || dto.rateListVersionId || null;
 
+      const canManualOverride = Boolean(
+        actor.isSuperAdmin ||
+        actor.roles?.some((r) => ['ROLE_SUPER_ADMIN', 'SUPER_ADMIN', 'ADMIN', 'ROLE_COMPANY_ADMIN', 'BUSINESS_MANAGER', 'AREA_MANAGER'].includes(r.toUpperCase())),
+      );
+      let resolvedRateFound = true;
+      let resolvedOriginalBaseRate = 0;
+      let resolvedOriginalDiscountPct = 0;
+
       if (item.finishedProductId) {
-        // Resolve authoritative pricing from backend engine
+        // Resolve authoritative pricing from backend Scheme -> Rate List engine
         const resolved = await this.pricingService.resolvePrice(
           {
             companyId,
@@ -1300,12 +1313,15 @@ export class SalesService {
             requestedCondition: item.commercialCondition || dto.commercialCondition,
             requestedSchemeId: itemSchemeId || undefined,
             requestedRateListId: itemRateListId || undefined,
-            requestedRate: (actor.isSuperAdmin || actor.roles?.includes('ADMIN') || actor.roles?.includes('BUSINESS_MANAGER') || actor.roles?.includes('AREA_MANAGER')) && item.unitPrice ? Number(item.unitPrice) : undefined,
+            requestedRate: canManualOverride && item.unitPrice ? Number(item.unitPrice) : undefined,
             pricingPhase: dto.pricingPhase,
           },
           actor,
         );
 
+        resolvedRateFound = resolved.rateFound !== false;
+        resolvedOriginalBaseRate = resolved.baseRate;
+        resolvedOriginalDiscountPct = resolved.discountPercent;
         baseRate = resolved.baseRate;
         unitPrice = resolved.finalUnitRate;
         discountPercent = resolved.discountPercent;
@@ -1336,44 +1352,116 @@ export class SalesService {
         }
       }
 
-      // Section 1, 2, 3: Allow User Manual Overrides for Base Price and Discounts
-      // Overrides apply ONLY to this Sales Order line, master Rate List remains untouched.
+      // Section 1, 2, 3: Authorized User Manual Overrides for Base Price and Discounts
+      // Overrides apply ONLY to this Sales Order line, master Rate List remains untouched,
+      // and an audit record of the override is preserved in discountBreakdown.
       const customBaseRate = (item as any).baseRate !== undefined && (item as any).baseRate !== null && !isNaN(Number((item as any).baseRate))
         ? Number((item as any).baseRate)
         : ((item as any).basePrice !== undefined && !isNaN(Number((item as any).basePrice)) ? Number((item as any).basePrice) : null);
 
-      if (customBaseRate !== null && customBaseRate > 0) {
+      if (!resolvedRateFound) {
+        if (!canManualOverride || customBaseRate === null || customBaseRate <= 0) {
+          throw new BadRequestException(
+            `No applicable rate found for ${item.productName || 'this product'} under the selected scheme.`,
+          );
+        }
+      }
+
+      let hasManualOverride = false;
+      if (customBaseRate !== null && customBaseRate > 0 && canManualOverride) {
+        if (Math.abs(customBaseRate - baseRate) > 0.01) {
+          hasManualOverride = true;
+        }
         baseRate = customBaseRate;
       }
 
-      if ((item as any).discountAmount !== undefined && (item as any).discountAmount !== null && !isNaN(Number((item as any).discountAmount))) {
-        discountAmount = Number((item as any).discountAmount);
-        discountPercent = baseRate > 0 ? (discountAmount / baseRate) * 100 : 0;
-      } else if ((item as any).discountPercent !== undefined && (item as any).discountPercent !== null && !isNaN(Number((item as any).discountPercent))) {
-        discountPercent = Number((item as any).discountPercent);
-        discountAmount = (baseRate * discountPercent) / 100;
-      } else if (customBaseRate !== null) {
-        discountAmount = (baseRate * discountPercent) / 100;
+      if (canManualOverride && (item as any).discountAmount !== undefined && (item as any).discountAmount !== null && !isNaN(Number((item as any).discountAmount))) {
+        const reqDiscAmt = Math.max(0, Number((item as any).discountAmount));
+        if (Math.abs(reqDiscAmt - discountAmount) > 0.01) {
+          hasManualOverride = true;
+          discountAmount = reqDiscAmt;
+          discountPercent = baseRate > 0 ? Number(((discountAmount / baseRate) * 100).toFixed(2)) : 0;
+        }
+      } else if (canManualOverride && (item as any).discountPercent !== undefined && (item as any).discountPercent !== null && !isNaN(Number((item as any).discountPercent))) {
+        const reqDiscPct = Math.max(0, Math.min(100, Number((item as any).discountPercent)));
+        if (Math.abs(reqDiscPct - discountPercent) > 0.01) {
+          hasManualOverride = true;
+          discountPercent = reqDiscPct;
+          discountAmount = Number(((baseRate * discountPercent) / 100).toFixed(2));
+        }
+      } else if (hasManualOverride) {
+        discountAmount = Number(((baseRate * discountPercent) / 100).toFixed(2));
       }
 
-      unitPrice = Math.max(0, baseRate - discountAmount);
-      totalPrice = unitPrice * qty;
+      unitPrice = Number(Math.max(0, baseRate - discountAmount).toFixed(2));
+      totalPrice = Number((unitPrice * qty).toFixed(2));
 
-      // Batch Resolution & Expiry Validation
+      if (hasManualOverride) {
+        const existingArr = Array.isArray(breakdown) ? [...breakdown] : [];
+        existingArr.push({
+          name: 'Manual Price Override Audit',
+          type: 'MANUAL_OVERRIDE',
+          value: discountPercent,
+          calculatedAmount: discountAmount,
+          overriddenBy: actor.id,
+          overriddenAt: new Date().toISOString(),
+          originalBaseRate: resolvedOriginalBaseRate,
+          originalDiscountPercent: resolvedOriginalDiscountPct,
+          overriddenBaseRate: baseRate,
+          overriddenDiscountPercent: discountPercent,
+          overriddenNetUnitRate: unitPrice,
+        });
+        breakdown = existingArr;
+      }
+
+      // Warehouse & Batch Available Stock Validation (excluding reserved stock!)
       let itemBatchId = (item as any).batchId || null;
       let itemBatchNumber = (item as any).batchNumber || null;
 
       if (item.finishedProductId) {
+        if (dto.warehouseId) {
+          const [whStock, openReserved] = await Promise.all([
+            this.prisma.warehouseStock.findFirst({
+              where: {
+                companyId,
+                warehouseId: dto.warehouseId,
+                finishedProductId: item.finishedProductId,
+                itemType: 'FINISHED_PRODUCT',
+              },
+            }),
+            this.prisma.salesOrderItem.aggregate({
+              where: {
+                finishedProductId: item.finishedProductId,
+                salesOrder: {
+                  companyId,
+                  warehouseId: dto.warehouseId,
+                  status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
+                  salesInvoices: { none: { postingStatus: 'POSTED' } },
+                },
+              },
+              _sum: { quantity: true },
+            }),
+          ]);
+          if (whStock) {
+            const availWh = Math.max(0, Number(whStock.quantityOnHand) - Number(openReserved?._sum?.quantity || 0));
+            if (availWh < qty) {
+              throw new BadRequestException(
+                `Insufficient warehouse available stock for ${item.productName}. Available (after reservations): ${availWh}, Requested: ${qty}`,
+              );
+            }
+          }
+        }
+
         let batch = null;
         if (itemBatchId) {
-          batch = await this.prisma.productBatch.findUnique({ where: { id: itemBatchId } });
+          batch = await this.prisma.productBatch.findFirst({ where: { id: itemBatchId, companyId } });
         } else if (itemBatchNumber) {
           batch = await this.prisma.productBatch.findFirst({
-            where: { finishedProductId: item.finishedProductId, batchNumber: itemBatchNumber },
+            where: { finishedProductId: item.finishedProductId, companyId, batchNumber: itemBatchNumber },
           });
         } else {
           batch = await this.prisma.productBatch.findFirst({
-            where: { finishedProductId: item.finishedProductId, isActive: true },
+            where: { finishedProductId: item.finishedProductId, companyId, isActive: true },
           });
         }
 
@@ -1385,9 +1473,23 @@ export class SalesService {
               `Batch ${batch.batchNumber} for product ${item.productName} has expired on ${new Date(batch.expiryDate).toLocaleDateString()}. Cannot create order with expired batch.`,
             );
           }
-          if (Number(batch.availableQuantity) < qty) {
+          const batchReservedAgg = await this.prisma.salesOrderItem.aggregate({
+            where: {
+              batchId: batch.id,
+              salesOrder: {
+                companyId,
+                ...(dto.warehouseId ? { warehouseId: dto.warehouseId } : {}),
+                status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
+                salesInvoices: { none: { postingStatus: 'POSTED' } },
+              },
+            },
+            _sum: { quantity: true },
+          });
+          const batchReserved = Math.max(Number(batch.allocatedQuantity || 0), Number(batchReservedAgg?._sum?.quantity || 0));
+          const netBatchAvail = Math.max(0, Number(batch.availableQuantity) - batchReserved);
+          if (netBatchAvail < qty) {
             throw new BadRequestException(
-              `Insufficient batch stock for ${item.productName} (Batch ${batch.batchNumber}). Available: ${Number(batch.availableQuantity)}, Requested: ${qty}`,
+              `Insufficient batch stock for ${item.productName} (Batch ${batch.batchNumber}). Available: ${netBatchAvail}, Requested: ${qty}`,
             );
           }
         }
@@ -1975,13 +2077,21 @@ export class SalesService {
                 `Batch ${batch.batchNumber} for product ${item.productName} has expired on ${new Date(batch.expiryDate).toLocaleDateString()}. Cannot convert order to sale with expired batch.`,
               );
             }
-            // Decrement batch availableQuantity
-            await tx.productBatch.update({
-              where: { id: batch.id },
+            // Atomic conditional batch decrement (prevents concurrent postings from overselling batch stock)
+            const decResult = await tx.productBatch.updateMany({
+              where: {
+                id: batch.id,
+                availableQuantity: { gte: qty },
+              },
               data: {
                 availableQuantity: { decrement: qty },
               },
             });
+            if (decResult.count === 0) {
+              throw new BadRequestException(
+                `Insufficient batch stock for ${item.productName} (Batch ${batch.batchNumber}). Concurrent order depleted available batch quantity.`,
+              );
+            }
           }
         }
 
@@ -3243,103 +3353,184 @@ export class SalesService {
     });
   }
 
-  async getProductsForSale(companyId: string) {
+  async getProductsForSale(companyId: string, warehouseId?: string) {
     const products = await this.prisma.finishedProduct.findMany({
       where: { companyId, status: 'ACTIVE' },
       select: {
         id: true,
+        companyId: true,
         productCode: true,
         productName: true,
         defaultSellingPrice: true,
         standardCost: true,
         fertilizerType: true,
         bagWeight: true,
+        packingUnit: true,
+        reorderLevel: true,
         packSize: { select: { id: true, code: true, name: true } },
         batches: {
+          where: { companyId },
           select: {
             id: true,
             batchNumber: true,
             manufacturingDate: true,
             expiryDate: true,
             availableQuantity: true,
+            allocatedQuantity: true,
             isActive: true,
+            status: true,
           },
-          orderBy: { createdAt: 'desc' },
+          orderBy: [{ isActive: 'desc' }, { expiryDate: 'asc' }, { createdAt: 'desc' }],
         },
       },
       orderBy: { productName: 'asc' },
     });
 
-    // Attach warehouse stock levels
-    const stocks = await this.prisma.warehouseStock.findMany({
-      where: { companyId, itemType: 'FINISHED_PRODUCT' },
-      include: { warehouse: { select: { id: true, name: true } } },
-    });
+    // Strictly scoped to active company and selected warehouse (if provided)
+    const stockWhere: any = { companyId, itemType: 'FINISHED_PRODUCT' };
+    if (warehouseId) {
+      stockWhere.warehouseId = warehouseId;
+    }
 
-    // Fetch active published seasonal/base rate list
-    const activeRateList = await this.prisma.rateList.findFirst({
-      where: { companyId, status: 'ACTIVE', category: 'SEASONAL', isMobileVisible: true },
-      include: {
-        versions: {
-          where: {
-            status: 'ACTIVE',
-            effectiveFrom: { lte: new Date() },
-            OR: [{ effectiveTo: null }, { effectiveTo: { gte: new Date() } }],
+    const [stocks, reservedItems, reservedByBatchRows, activeRateList, mobileSchemes] = await Promise.all([
+      this.prisma.warehouseStock.findMany({
+        where: stockWhere,
+        include: { warehouse: { select: { id: true, name: true } } },
+      }),
+      // Reserved stock from un-invoiced open Sales Orders in the same company & warehouse
+      this.prisma.salesOrderItem.groupBy({
+        by: ['finishedProductId'],
+        where: {
+          finishedProductId: { not: null },
+          salesOrder: {
+            companyId,
+            ...(warehouseId ? { warehouseId } : {}),
+            status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
+            salesInvoices: { none: { postingStatus: 'POSTED' } },
           },
-          orderBy: { versionNumber: 'desc' },
-          take: 1,
-          include: { items: { where: { isActive: true } } },
         },
-      },
-    });
+        _sum: { quantity: true },
+      }),
+      this.prisma.salesOrderItem.groupBy({
+        by: ['batchId'],
+        where: {
+          batchId: { not: null },
+          salesOrder: {
+            companyId,
+            ...(warehouseId ? { warehouseId } : {}),
+            status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
+            salesInvoices: { none: { postingStatus: 'POSTED' } },
+          },
+        },
+        _sum: { quantity: true },
+      }),
+      this.prisma.rateList.findFirst({
+        where: { companyId, status: 'ACTIVE', category: 'SEASONAL', isMobileVisible: true },
+        include: {
+          versions: {
+            where: {
+              status: 'ACTIVE',
+              effectiveFrom: { lte: new Date() },
+              OR: [{ effectiveTo: null }, { effectiveTo: { gte: new Date() } }],
+            },
+            orderBy: { versionNumber: 'desc' },
+            take: 1,
+            include: { items: { where: { isActive: true } } },
+          },
+        },
+      }),
+      this.prisma.pricingScheme.findMany({
+        where: {
+          companyId,
+          status: 'ACTIVE',
+          isMobileVisible: true,
+          isMobileSelectable: true,
+          effectiveFrom: { lte: new Date() },
+          OR: [{ effectiveTo: null }, { effectiveTo: { gte: new Date() } }],
+        },
+        select: {
+          id: true,
+          code: true,
+          shortCode: true,
+          name: true,
+          description: true,
+          schemeType: true,
+          paymentTerm: true,
+          discountComponents: true,
+          effectiveFrom: true,
+          effectiveTo: true,
+        },
+        orderBy: { priority: 'desc' },
+      }),
+    ]);
 
-    // Fetch published active schemes for mobile
-    const mobileSchemes = await this.prisma.pricingScheme.findMany({
-      where: {
-        companyId,
-        status: 'ACTIVE',
-        isMobileVisible: true,
-        isMobileSelectable: true,
-        effectiveFrom: { lte: new Date() },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gte: new Date() } }],
-      },
-      select: {
-        id: true,
-        code: true,
-        name: true,
-        description: true,
-        schemeType: true,
-        paymentTerm: true,
-        discountComponents: true,
-        effectiveFrom: true,
-        effectiveTo: true,
-      },
-      orderBy: { priority: 'desc' },
-    });
+    const reservedByProduct = new Map<string, number>();
+    for (const r of reservedItems) {
+      if (r.finishedProductId) {
+        reservedByProduct.set(r.finishedProductId, Number(r._sum?.quantity || 0));
+      }
+    }
+    const reservedByBatch = new Map<string, number>();
+    for (const r of reservedByBatchRows) {
+      if (r.batchId) {
+        reservedByBatch.set(r.batchId, Number(r._sum?.quantity || 0));
+      }
+    }
+
+    const now = new Date();
 
     return products.map((p) => {
       const stockEntries = stocks.filter((s) => s.finishedProductId === p.id);
-      const totalStock = stockEntries.reduce((sum, s) => sum + Number(s.quantityOnHand), 0);
+      const onHandStock = stockEntries.reduce((sum, s) => sum + Number(s.quantityOnHand || 0), 0);
+      const reservedStock = reservedByProduct.get(p.id) || 0;
+      const availableStock = Math.max(0, onHandStock - reservedStock);
+      const lowStockThreshold = Number((p as any).reorderLevel || 10);
+      const stockStatus: 'AVAILABLE' | 'LOW_STOCK' | 'OUT_OF_STOCK' =
+        availableStock <= 0
+          ? 'OUT_OF_STOCK'
+          : availableStock <= lowStockThreshold
+            ? 'LOW_STOCK'
+            : 'AVAILABLE';
 
       const activeVersionItem = activeRateList?.versions[0]?.items.find((it) => it.finishedProductId === p.id);
-      const seasonalRate = activeVersionItem ? Number(activeVersionItem.baseRate) : Number(p.defaultSellingPrice || p.standardCost || 1200);
+      const seasonalRate = activeVersionItem ? Number(activeVersionItem.baseRate) : 0;
+
+      const enrichedBatches = (p.batches || []).map((b) => {
+        const isExpired = b.expiryDate ? new Date(b.expiryDate) < now : false;
+        const rawQty = Math.max(0, Number(b.availableQuantity || 0));
+        const resQty = Math.max(Number(b.allocatedQuantity || 0), reservedByBatch.get(b.id) || 0);
+        const batchNet = Math.max(0, rawQty - resQty);
+        const effAvail = isExpired ? 0 : Math.min(batchNet, availableStock);
+        return {
+          ...b,
+          isExpired,
+          reservedQuantity: resQty,
+          availableQuantity: effAvail,
+        };
+      });
 
       return {
         id: p.id,
+        companyId: p.companyId,
         productCode: p.productCode,
-        productName: p.productName,
-        packSize: p.packSize?.name || (p.bagWeight ? `${p.bagWeight} KG` : 'Standard Bag'),
+        productName: stripInternalEntityCode(p.productName) || p.productName,
+        packSize: p.packSize?.name || p.packingUnit || (p.bagWeight ? `${p.bagWeight} KG` : 'Standard Pack'),
+        packingUnit: p.packingUnit,
         unit: 'BAG',
         fertilizerType: p.fertilizerType,
         seasonalRate,
         defaultSellingPrice: p.defaultSellingPrice ? Number(p.defaultSellingPrice) : seasonalRate,
         standardCost: p.standardCost ? Number(p.standardCost) : null,
-        stockOnHand: totalStock,
-        batches: p.batches || [],
-        activeBatch: p.batches?.find((b) => b.isActive) || p.batches?.[0] || null,
+        stockOnHand: onHandStock,
+        reservedStock,
+        availableStock,
+        lowStockThreshold,
+        stockStatus,
+        batches: enrichedBatches,
+        activeBatch: enrichedBatches.find((b) => !b.isExpired && b.availableQuantity > 0) || enrichedBatches.find((b) => b.isActive) || enrichedBatches[0] || null,
         publishedSchemes: mobileSchemes.map((s) => ({
           id: s.id,
-          code: s.code,
+          code: s.shortCode || s.code,
           name: s.name,
           schemeType: s.schemeType,
           paymentTerm: s.paymentTerm,

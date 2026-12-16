@@ -54,6 +54,9 @@ import {
 } from '../../lib/pdf-export';
 import { DealerLedgerModal } from './DealerLedgerModal';
 import { cleanPackSize } from './PurchaseOrdersView';
+import { DealerSearchSelect } from './DealerSearchSelect';
+import { focusElementById, focusFirstValidId } from '../../lib/keyboard-nav';
+import { stripEntityCode } from '../../lib/display-cleanup';
 
 export interface SalesOrderItemRow {
   finishedProductId?: string;
@@ -76,6 +79,10 @@ export interface SalesOrderItemRow {
   originalQuantity?: number;
   availableStock?: number;
   availableBatches?: any[];
+  rateFound?: boolean;
+  pricingError?: string;
+  rateListName?: string;
+  isManualOverride?: boolean;
 }
 
 export interface SalesOrderRecord {
@@ -289,60 +296,6 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
     });
   }, [dealers, activeCompanyId, activeCompanyName]);
 
-  const dealerOptions = React.useMemo(() => {
-    return companyDealers.map((d) => {
-      const terrCode = d.territory?.code || '';
-      const terrName = d.territory?.name || '';
-      const zoneName = d.territory?.zone?.name || '';
-      const regName = d.territory?.zone?.region?.name || '';
-      let prov = 'Punjab';
-      const regLow = (regName || '').toLowerCase();
-      const cityLow = (d.city || '').toLowerCase();
-      const addrLow = (d.address || '').toLowerCase();
-      if (/sindh/i.test(regLow) || /karachi|hyderabad|sukkur|larkana/i.test(cityLow + ' ' + addrLow)) {
-        prov = 'Sindh';
-      } else if (/kpk|khyber/i.test(regLow) || /peshawar|mardan|swat|abbottabad/i.test(cityLow + ' ' + addrLow)) {
-        prov = 'KPK';
-      } else if (/baloch/i.test(regLow) || /quetta/i.test(cityLow + ' ' + addrLow)) {
-        prov = 'Balochistan';
-      } else if (/islamabad/i.test(regLow) || /islamabad/i.test(cityLow + ' ' + addrLow)) {
-        prov = 'Islamabad';
-      }
-
-      const shopName = (d.businessName || '').trim();
-      const dealerName = (d.name || '').trim() || shopName;
-      const dealerCode = (d.code || '').trim();
-      const addressParts = [d.address?.trim(), d.city?.trim()].filter(Boolean).join(', ');
-      const soName = d.assignedOfficer
-        ? `${d.assignedOfficer.firstName || ''} ${d.assignedOfficer.lastName || ''}`.trim()
-        : (d.territory?.salesOfficer
-          ? `${d.territory.salesOfficer.firstName || ''} ${d.territory.salesOfficer.lastName || ''}`.trim()
-          : (d.territory?.manager
-            ? `${d.territory.manager.firstName || ''} ${d.territory.manager.lastName || ''}`.trim()
-            : ''));
-
-      // Structure:
-      // ABC Traders · DL-000125
-      // Shop: ABC Agro Store · Main Bazar, Chiniot
-      // CH · Chiniot · Faisalabad · Central
-      // SO: Ahmed
-      const hierarchyLine = [terrCode, terrName, zoneName, regName].filter(Boolean).join(' · ');
-      const subtextParts = [
-        shopName ? `Shop: ${shopName}${addressParts ? ` · ${addressParts}` : ''}` : (addressParts ? `Address: ${addressParts}` : ''),
-        hierarchyLine,
-        soName ? `SO: ${soName}` : '',
-      ].filter(Boolean);
-
-      return {
-        value: d.id,
-        label: `${dealerName}${dealerCode ? ` · ${dealerCode}` : ''}`,
-        subtext: subtextParts.join('\n'),
-        badge: terrCode || undefined,
-        searchTerms: `${dealerName} ${dealerCode} ${shopName} ${d.businessName || ''} ${d.address || ''} ${d.city || ''} ${d.phone || ''} ${terrCode} ${terrName} ${zoneName} ${regName} ${prov} ${soName}`,
-      };
-    });
-  }, [companyDealers]);
-
   const companyProducts = React.useMemo(() => {
     return activeCompanyId
       ? products.filter((p) => !p.companyId || p.companyId === activeCompanyId)
@@ -355,13 +308,28 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
 
   const productOptions = React.useMemo(() => {
     return companyProducts.map((p) => {
-      const cleanName = (p.productName || 'Unnamed Product').trim();
+      const cleanName = stripEntityCode(p.productName || 'Unnamed Product') || 'Unnamed Product';
       const pSize = cleanPackSize(p.packSize?.name || p.packSize || p.packingUnit);
+      const avail = Number(p.availableStock ?? p.stockOnHand ?? 0);
+      const threshold = Number(p.lowStockThreshold ?? 10);
+      const stockStatus: 'AVAILABLE' | 'LOW_STOCK' | 'OUT_OF_STOCK' =
+        p.stockStatus || (avail <= 0 ? 'OUT_OF_STOCK' : avail <= threshold ? 'LOW_STOCK' : 'AVAILABLE');
+      const badgeText =
+        stockStatus === 'OUT_OF_STOCK'
+          ? 'Out of Stock (0)'
+          : stockStatus === 'LOW_STOCK'
+            ? `Low Stock: ${avail.toLocaleString()}`
+            : `Avail: ${avail.toLocaleString()}`;
+      const badgeTone: 'success' | 'warning' | 'danger' =
+        stockStatus === 'OUT_OF_STOCK' ? 'danger' : stockStatus === 'LOW_STOCK' ? 'warning' : 'success';
+
       return {
         value: String(p.id),
         label: cleanName,
         subtext: pSize ? `Pack: ${pSize}` : undefined,
-        searchTerms: `${cleanName} ${pSize || ''}`,
+        badge: badgeText,
+        badgeTone,
+        searchTerms: `${cleanName} ${p.productCode || ''} ${pSize || ''}`,
       };
     });
   }, [companyProducts]);
@@ -428,15 +396,32 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
     },
   ]);
 
+  const loadAvailableProductsForWarehouse = useCallback(async (warehouseId?: string) => {
+    try {
+      const params = new URLSearchParams();
+      if (activeCompanyId) params.set('companyId', activeCompanyId);
+      if (warehouseId) params.set('warehouseId', warehouseId);
+      const qs = params.toString() ? `?${params.toString()}` : '';
+      const prodRes = await ApiClient.get<any>(`/api/v1/sales-orders/available-products${qs}`);
+      const parsedProducts = Array.isArray(prodRes.data)
+        ? prodRes.data
+        : (prodRes as any)?.data?.data || (prodRes as any)?.data || [];
+      if (parsedProducts.length > 0) {
+        setProducts(parsedProducts);
+      }
+    } catch {
+      // keep previously loaded product list on error
+    }
+  }, [activeCompanyId]);
+
   const loadData = useCallback(async () => {
     setIsLoading(true);
     try {
       const compParam = activeCompanyId ? `?companyId=${activeCompanyId}` : '';
-      const [orderRes, dealerRes, whRes, prodRes, schemesRes, rateListsRes] = await Promise.all([
+      const [orderRes, dealerRes, whRes, schemesRes, rateListsRes] = await Promise.all([
         ApiClient.get<any>(`/api/v1/sales-orders${compParam}`).catch(() => ({ data: [] })),
-        ApiClient.get<any>(`/api/v1/dealers${compParam}`).catch(() => ({ data: [] })),
+        ApiClient.get<any>(`/api/v1/dealers${compParam ? `${compParam}&limit=500` : '?limit=500'}`).catch(() => ({ data: [] })),
         ApiClient.get<any>(`/api/v1/master-data/warehouses${compParam}`).catch(() => ({ data: [] })),
-        ApiClient.get<any>(`/api/v1/master-data/finished-products${compParam}`).catch(() => ({ data: [] })),
         ApiClient.get<any>(`/api/v1/pricing/schemes${compParam}`).catch(() => ({ data: [] })),
         ApiClient.get<any>(`/api/v1/pricing/rate-lists${compParam}`).catch(() => ({ data: [] })),
       ]);
@@ -450,9 +435,6 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       const parsedWarehouses = Array.isArray(whRes.data)
         ? whRes.data
         : (whRes as any)?.data?.data || (whRes as any)?.data || [];
-      const parsedProducts = Array.isArray(prodRes.data)
-        ? prodRes.data
-        : (prodRes as any)?.data?.data || (prodRes as any)?.items || (prodRes as any)?.data || [];
       const parsedSchemes = Array.isArray(schemesRes.data)
         ? schemesRes.data
         : (schemesRes as any)?.data?.data || (schemesRes as any)?.data || [];
@@ -460,18 +442,25 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
         ? rateListsRes.data
         : (rateListsRes as any)?.data?.data || (rateListsRes as any)?.data || [];
 
+      const activeWhList = activeCompanyId
+        ? parsedWarehouses.filter((w: any) => !w.companyId || w.companyId === activeCompanyId)
+        : parsedWarehouses;
+      const defaultWhId = formData.warehouseId || activeWhList[0]?.id;
+
       setOrders(parsedOrders);
       setDealers(parsedDealers);
       setWarehouses(parsedWarehouses);
-      setProducts(parsedProducts);
       setSchemes(parsedSchemes);
       setRateLists(parsedRateLists);
+
+      // Load warehouse-specific available stock for Finished Products dropdown (active company + selected warehouse)
+      await loadAvailableProductsForWarehouse(defaultWhId);
     } catch (err: any) {
       showToast({ title: 'Error', message: 'Failed to load sales orders', type: 'error' });
     } finally {
       setIsLoading(false);
     }
-  }, [showToast, activeCompanyId]);
+  }, [showToast, activeCompanyId, loadAvailableProductsForWarehouse]);
 
   useEffect(() => {
     loadData();
@@ -545,6 +534,8 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
 
   const handleWarehouseChange = (warehouseId: string) => {
     setFormData((prev) => ({ ...prev, warehouseId }));
+    // Refresh warehouse-specific available stock for Finished Products dropdown
+    loadAvailableProductsForWarehouse(warehouseId);
     formItems.forEach((it, idx) => {
       if (it.finishedProductId) {
         fetchBatchesForLine(idx, it.finishedProductId, warehouseId);
@@ -552,9 +543,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
     });
   };
 
-  // (Header scheme removed; line-item scheme used instead)
-
-  // Real-time authoritative price resolution for line item
+  // Real-time authoritative Scheme -> Rate List -> Product price resolution (NEVER Product Master/Costing!)
   const resolveLinePrice = async (
     idx: number,
     prodId: string,
@@ -563,8 +552,29 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
     overrideRateListId?: string,
   ) => {
     if (!prodId) return;
+    const effectiveSchemeId = schemeId ? String(schemeId).trim() : undefined;
+    if (!effectiveSchemeId && !overrideRateListId) {
+      // No scheme selected yet: keep rate unresolved until user picks a scheme
+      setFormItems((prev) => {
+        const next = [...prev];
+        if (next[idx]) {
+          next[idx] = {
+            ...next[idx],
+            baseRate: 0,
+            discountPercent: 0,
+            discountAmount: 0,
+            unitPrice: 0,
+            totalPrice: 0,
+            rateFound: undefined,
+            pricingError: undefined,
+          };
+        }
+        return next;
+      });
+      return;
+    }
+
     try {
-      const effectiveSchemeId = schemeId ? String(schemeId).trim() : undefined;
       const targetRateListId = overrideRateListId !== undefined ? overrideRateListId : (formData.rateListId || undefined);
       const res = await ApiClient.post<any>('/api/v1/pricing/resolve', {
         companyId: activeCompanyId || undefined,
@@ -582,34 +592,72 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       if (r) {
         setFormItems((prev) => {
           const next = [...prev];
-          if (next[idx]) {
-            // If no scheme was selected, discount MUST be 0!
-            const discPct = effectiveSchemeId ? Number(r.discountPercent || 0) : 0;
-            const discAmt = effectiveSchemeId ? Number(r.discountAmount || 0) : 0;
+          const cur = next[idx];
+          if (!cur || cur.finishedProductId !== prodId) return prev;
+          const liveQty = Number(cur.quantity || qty || 1);
+
+          if (r.rateFound === false) {
+            next[idx] = {
+              ...cur,
+              baseRate: 0,
+              unitPrice: 0,
+              discountPercent: 0,
+              discountAmount: 0,
+              freeQuantity: 0,
+              totalPrice: 0,
+              rateFound: false,
+              pricingError: r.errorMessage || 'No applicable rate found for this product under the selected scheme.',
+              rateListId: '',
+              rateListName: undefined,
+              isManualOverride: false,
+            };
+          } else {
             const base = Number(r.baseRate || 0);
-            const net = effectiveSchemeId && discAmt > 0 ? Number(r.finalUnitRate || (base - discAmt)) : base;
+            const discPct = Number(r.discountPercent || 0);
+            const discPerUnit = Number(r.discountAmount || 0);
+            const net = Number(r.finalUnitRate ?? Math.max(0, base - discPerUnit));
 
             next[idx] = {
-              ...next[idx],
+              ...cur,
               baseRate: base,
               unitPrice: net,
               discountPercent: discPct,
-              discountAmount: discAmt,
-              freeQuantity: effectiveSchemeId ? Number(r.freeQuantity || 0) : 0,
-              totalPrice: net * qty,
-              commercialCondition: effectiveSchemeId ? (r.commercialCondition || undefined) : undefined,
-              rateListId: targetRateListId || '',
+              discountAmount: discPerUnit,
+              freeQuantity: Number(r.freeQuantity || 0),
+              totalPrice: Math.round((net * liveQty + Number.EPSILON) * 100) / 100,
+              commercialCondition: r.commercialCondition || undefined,
+              rateListId: r.rateListId || targetRateListId || '',
+              rateListName: r.rateListName || undefined,
+              rateFound: true,
+              pricingError: undefined,
+              isManualOverride: false,
             };
           }
           return next;
         });
       }
-    } catch {
-      // Keep manual price on error
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || 'No applicable rate found for this product under the selected scheme.';
+      setFormItems((prev) => {
+        const next = [...prev];
+        if (next[idx] && next[idx].finishedProductId === prodId) {
+          next[idx] = {
+            ...next[idx],
+            baseRate: 0,
+            unitPrice: 0,
+            discountPercent: 0,
+            discountAmount: 0,
+            totalPrice: 0,
+            rateFound: false,
+            pricingError: msg,
+          };
+        }
+        return next;
+      });
     }
   };
 
-  // Form item updates
+  // Form item updates (preserves manual overrides on qty changes; refreshes from Scheme Rate List on scheme/product changes)
   const updateItem = (index: number, field: string, value: any) => {
     const updated = [...formItems];
     const item = { ...updated[index], [field]: value } as SalesOrderItemRow;
@@ -617,20 +665,25 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
     if (field === 'finishedProductId') {
       const prod = companyProducts.find((p) => p.id === value);
       if (prod) {
-        item.productName = prod.productName;
+        item.productName = stripEntityCode(prod.productName) || prod.productName;
         item.productCode = prod.productCode;
         item.packSize = cleanPackSize(prod.packSize?.name || prod.packSize || prod.packingUnit);
-        item.baseRate = Number(prod.defaultSellingPrice || 1200);
-        item.unitPrice = Number(prod.defaultSellingPrice || 1200);
-        item.totalPrice = (Number(item.quantity) || 1) * item.unitPrice;
+        item.availableStock = Number(prod.availableStock ?? prod.stockOnHand ?? 0);
       }
+      // Do NOT populate from Product Master / defaultSellingPrice / hardcoded 1200!
+      // Authoritative rate comes strictly from Selected Scheme -> Rate List.
+      item.baseRate = 0;
+      item.unitPrice = 0;
+      item.discountPercent = 0;
+      item.discountAmount = 0;
+      item.totalPrice = 0;
+      item.freeQuantity = 0;
+      item.rateFound = undefined;
+      item.pricingError = undefined;
+      item.isManualOverride = false;
       item.batchId = '';
       item.batchNumber = '';
-      if (!item.schemeId) {
-        item.discountPercent = 0;
-        item.discountAmount = 0;
-        item.freeQuantity = 0;
-      }
+      item.availableBatches = prod?.batches || [];
       updated[index] = item;
       setFormItems(updated);
       resolveLinePrice(index, value, Number(item.quantity) || 1, item.schemeId || undefined, item.rateListId || undefined);
@@ -647,6 +700,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       }
     } else if (field === 'rateListId') {
       item.rateListId = value;
+      item.isManualOverride = false;
       updated[index] = item;
       setFormItems(updated);
       if (item.finishedProductId) {
@@ -654,30 +708,34 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       }
       return;
     } else if (field === 'quantity') {
-      const qty = Number(value) || 1;
+      // Requirement 7: Recalculate totals immediately without re-fetching Rate List or overwriting manual overrides!
+      const qty = Math.max(0, Number(value) || 0);
       item.quantity = qty;
-      item.totalPrice = qty * Number(item.unitPrice || 0);
+      item.totalPrice = Math.round((qty * Number(item.unitPrice || 0) + Number.EPSILON) * 100) / 100;
       updated[index] = item;
       setFormItems(updated);
-      if (item.finishedProductId) {
-        resolveLinePrice(index, item.finishedProductId, qty, item.schemeId, item.rateListId);
-      }
       return;
     } else if (field === 'schemeId') {
       const newSchemeId = String(value || '').trim();
       item.schemeId = newSchemeId;
-      // Auto-fetch linked rate list for this scheme
+      item.isManualOverride = false;
+      item.pricingError = undefined;
+      // Auto-resolve linked rate list for this scheme strictly within active company
       let linkedRlId = '';
       if (newSchemeId) {
         const sc = companySchemes.find((s) => s.id === newSchemeId);
         if (sc) {
-          linkedRlId = sc.baseRateListId || sc.baseRateList?.id;
+          linkedRlId = sc.baseRateListId || sc.baseRateList?.id || '';
           if (!linkedRlId && Array.isArray(sc.rateLists) && sc.rateLists.length > 0) {
-            linkedRlId = sc.rateLists[0].id;
+            const activeRl = sc.rateLists.find((rl: any) => rl.status === 'ACTIVE') || sc.rateLists[0];
+            linkedRlId = activeRl?.id || '';
           }
           if (!linkedRlId) {
             const matchedRl = rateLists.find(
-              (rl) => rl.schemeId === sc.id || (sc.shortCode && rl.schemeShortCode === sc.shortCode)
+              (rl) =>
+                rl.status === 'ACTIVE' &&
+                (!activeCompanyId || rl.companyId === activeCompanyId) &&
+                (rl.schemeId === sc.id || (sc.shortCode && rl.schemeShortCode === sc.shortCode)),
             );
             if (matchedRl) linkedRlId = matchedRl.id;
           }
@@ -685,11 +743,13 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       }
       item.rateListId = linkedRlId;
       if (!newSchemeId) {
+        item.baseRate = 0;
         item.discountPercent = 0;
         item.discountAmount = 0;
         item.freeQuantity = 0;
-        item.unitPrice = Number(item.baseRate || 0);
-        item.totalPrice = (Number(item.quantity) || 1) * item.unitPrice;
+        item.unitPrice = 0;
+        item.totalPrice = 0;
+        item.rateFound = undefined;
       }
       updated[index] = item;
       setFormItems(updated);
@@ -700,39 +760,47 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
     } else if (field === 'baseRate') {
       const base = Math.max(0, Number(value) || 0);
       item.baseRate = base;
+      item.isManualOverride = true;
+      if (base > 0) {
+        item.pricingError = undefined;
+        item.rateFound = true;
+      }
       const pct = Number(item.discountPercent || 0);
-      const discAmt = (base * pct) / 100;
+      const discAmt = Math.round(((base * pct) / 100 + Number.EPSILON) * 100) / 100;
       item.discountAmount = discAmt;
-      item.unitPrice = Math.max(0, base - discAmt);
-      item.totalPrice = (Number(item.quantity) || 1) * item.unitPrice;
+      item.unitPrice = Math.round((Math.max(0, base - discAmt) + Number.EPSILON) * 100) / 100;
+      item.totalPrice = Math.round(((Number(item.quantity) || 0) * item.unitPrice + Number.EPSILON) * 100) / 100;
       updated[index] = item;
       setFormItems(updated);
       return;
     } else if (field === 'discountPercent') {
       const pct = Math.max(0, Math.min(100, Number(value) || 0));
       item.discountPercent = pct;
+      item.isManualOverride = true;
       const base = Number(item.baseRate || item.unitPrice || 0);
-      const discAmt = (base * pct) / 100;
+      const discAmt = Math.round(((base * pct) / 100 + Number.EPSILON) * 100) / 100;
       item.discountAmount = discAmt;
-      item.unitPrice = Math.max(0, base - discAmt);
-      item.totalPrice = (Number(item.quantity) || 1) * item.unitPrice;
+      item.unitPrice = Math.round((Math.max(0, base - discAmt) + Number.EPSILON) * 100) / 100;
+      item.totalPrice = Math.round(((Number(item.quantity) || 0) * item.unitPrice + Number.EPSILON) * 100) / 100;
       updated[index] = item;
       setFormItems(updated);
       return;
     } else if (field === 'discountAmount') {
       const discAmt = Math.max(0, Number(value) || 0);
       item.discountAmount = discAmt;
+      item.isManualOverride = true;
       const base = Number(item.baseRate || item.unitPrice || 0);
-      item.discountPercent = base > 0 ? Math.round((discAmt / base) * 100 * 10) / 10 : 0;
-      item.unitPrice = Math.max(0, base - discAmt);
-      item.totalPrice = (Number(item.quantity) || 1) * item.unitPrice;
+      item.discountPercent = base > 0 ? Math.round(((discAmt / base) * 100 + Number.EPSILON) * 100) / 100 : 0;
+      item.unitPrice = Math.round((Math.max(0, base - discAmt) + Number.EPSILON) * 100) / 100;
+      item.totalPrice = Math.round(((Number(item.quantity) || 0) * item.unitPrice + Number.EPSILON) * 100) / 100;
       updated[index] = item;
       setFormItems(updated);
       return;
     } else if (field === 'unitPrice') {
       const price = Number(value) || 0;
       item.unitPrice = price;
-      item.totalPrice = (Number(item.quantity) || 1) * price;
+      item.isManualOverride = true;
+      item.totalPrice = Math.round(((Number(item.quantity) || 0) * price + Number.EPSILON) * 100) / 100;
     }
 
     updated[index] = item;
@@ -747,7 +815,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
         finishedProductId: '',
         productName: '',
         rateListId: '',
-        schemeId: '', // No scheme by default: 0% discount until chosen
+        schemeId: '',
         quantity: 1,
         baseRate: 0,
         discountPercent: 0,
@@ -757,15 +825,18 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
         totalPrice: 0,
       },
     ]);
-    setTimeout(() => {
-      const el = document.getElementById(`field-item-product-${newIdx}`) || document.getElementById(`field-item-scheme-${newIdx}`);
-      el?.focus();
-    }, 60);
+    requestAnimationFrame(() => {
+      focusFirstValidId([`field-item-scheme-${newIdx}`, `field-item-product-${newIdx}`]);
+    });
   };
 
-  const removeItemRow = (index: number) => {
-    if (formItems.length === 1) return;
-    setFormItems(formItems.filter((_, i) => i !== index));
+  const removeItemRow = (idx: number) => {
+    if (formItems.length <= 1) return;
+    setFormItems((prev) => prev.filter((_, i) => i !== idx));
+    requestAnimationFrame(() => {
+      const targetIdx = Math.max(0, idx - 1);
+      focusFirstValidId([`field-item-scheme-${targetIdx}`, `field-item-product-${targetIdx}`]);
+    });
   };
 
   const handleCreateOrder = async (
@@ -773,6 +844,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
     autoPrintFormat?: 'COMMERCIAL_FULL' | 'STANDARD_SALES' | 'BASIC_DELIVERY' | null,
     autoPrintCopies: number = printCopiesCount,
   ) => {
+    if (isCreatingOrder) return;
     if (!formData.dealerId) {
       showToast({ title: 'Validation Error', message: 'Please select a Dealer', type: 'error' });
       return;
@@ -809,6 +881,22 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       }
       if (!it.schemeId) {
         showToast({ title: 'Validation Error', message: `Line #${i + 1} (${it.productName || 'Item'}): Please select a Scheme`, type: 'error' });
+        return;
+      }
+      if ((it.rateFound === false && !it.isManualOverride) || Number(it.baseRate || 0) <= 0) {
+        showToast({
+          title: 'Unresolved Pricing',
+          message: `Line #${i + 1} (${it.productName || 'Item'}): ${it.pricingError || 'No applicable rate found for this product under the selected scheme.'}`,
+          type: 'error',
+        });
+        return;
+      }
+      if (it.availableStock !== undefined && Number(it.quantity) > Number(it.availableStock)) {
+        showToast({
+          title: 'Insufficient Warehouse Stock',
+          message: `Line #${i + 1} (${it.productName || 'Item'}): Requested ${it.quantity} units exceeds available warehouse stock (${it.availableStock} units).`,
+          type: 'error',
+        });
         return;
       }
       const selectedBatch = it.availableBatches?.find((b: any) => b.id === it.batchId);
@@ -3623,14 +3711,14 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
               <div style={{ gridColumn: 'span 5' }}>
                 <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px' }}>
                   <div style={{ flex: 1 }}>
-                    <SearchableCombobox
+                    <DealerSearchSelect
                       id="field-so-dealer"
                       label="Dealer (Customer / Party) *"
-                      placeholder="Type to search dealer by shop name, address, code, city..."
+                      placeholder="Search by territory code, dealer name, shop, zone, or officer..."
                       required
+                      dealers={companyDealers}
                       value={formData.dealerId}
                       onChange={(val) => handleDealerChange(val)}
-                      options={dealerOptions}
                       nextFocusId="field-so-warehouse"
                     />
                   </div>
@@ -3714,6 +3802,12 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                   placeholder="e.g. Requested transport dock instructions, special delivery timeline"
                   value={formData.notes}
                   onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      focusFirstValidId(['field-item-scheme-0', 'field-item-product-0']);
+                    }
+                  }}
                 />
               </div>
             </div>
@@ -3736,7 +3830,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                       SYSTEM-RESOLVED MARKET ATTRIBUTION
                     </span>
                     <strong style={{ fontSize: '14px', color: '#0f172a' }}>
-                      {dealerHierarchy.dealer?.businessName || dealerHierarchy.dealer?.name || dealerHierarchy.dealerName} ({dealerHierarchy.dealer?.code || dealerHierarchy.dealerCode})
+                      {stripEntityCode(dealerHierarchy.dealer?.businessName || dealerHierarchy.dealer?.name || dealerHierarchy.dealerName)}
                     </strong>
                     {dealerHierarchy.dealer?.address && (
                       <span style={{ fontSize: '12.5px', color: '#64748b' }}>
@@ -3800,12 +3894,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                   <div style={{ backgroundColor: '#fff', padding: '10px 14px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
                     <div style={{ fontSize: '11px', color: '#64748b', textTransform: 'uppercase', fontWeight: 700 }}>Tier 3: Territory & SO</div>
                     <div style={{ fontWeight: 700, color: '#d97706', fontSize: '14px', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <span>{dealerHierarchy.hierarchy?.territory || dealerHierarchy.territory?.name || 'Territory'}</span>
-                      {(dealerHierarchy.territoryCode || dealerHierarchy.hierarchy?.territoryCode) && (
-                        <span style={{ fontSize: '11px', fontWeight: 800, padding: '2px 6px', borderRadius: '4px', background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a' }}>
-                          {dealerHierarchy.territoryCode || dealerHierarchy.hierarchy?.territoryCode}
-                        </span>
-                      )}
+                      <span>{stripEntityCode(dealerHierarchy.hierarchy?.territory || dealerHierarchy.territory?.name || 'Territory')}</span>
                     </div>
                     <div style={{ fontSize: '12px', color: '#334155', marginTop: '2px' }}>
                       Responsible SO: <strong style={{ color: '#2563eb' }}>{
@@ -3893,26 +3982,27 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                   Select product, warehouse batch, and applicable commercial scheme per line item.
                 </div>
               </div>
-              <Button id="btn-add-product-line" variant="secondary" size="sm" onClick={addItemRow}>
+              <Button id="btn-add-product-line" type="button" variant="secondary" size="sm" tabIndex={-1} data-skip-tab="true" onClick={addItemRow}>
                 <IconPlus size={16} /> Add Product Line
               </Button>
             </div>
           </CardHeader>
           <CardContent>
             <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', overflowX: 'auto', background: '#fff' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
                 <thead style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
-                  <tr style={{ textAlign: 'left', color: '#475569', fontSize: '12px' }}>
-                    <th style={{ padding: '10px 10px', width: '36px', textAlign: 'center' }}>#</th>
-                    <th style={{ padding: '10px 12px', minWidth: '130px' }}>Scheme *</th>
-                    <th style={{ padding: '10px 12px', minWidth: '220px' }}>Finished Product *</th>
-                    <th style={{ padding: '10px 12px', minWidth: '180px' }}>Batch in WH *</th>
-                    <th style={{ padding: '10px 8px', textAlign: 'center', width: '90px' }}>Qty *</th>
-                    <th style={{ padding: '10px 8px', textAlign: 'right', minWidth: '95px' }}>Base Price *</th>
-                    <th style={{ padding: '10px 8px', textAlign: 'center', minWidth: '135px' }}>Discount (% / PKR)</th>
-                    <th style={{ padding: '10px 12px', textAlign: 'right', minWidth: '105px' }}>Net Price</th>
-                    <th style={{ padding: '10px 14px', textAlign: 'right', minWidth: '120px' }}>Line Total</th>
-                    <th style={{ padding: '10px 8px', textAlign: 'center', width: '40px' }}></th>
+                  <tr style={{ textAlign: 'left', color: '#475569', fontSize: '11.5px' }}>
+                    <th style={{ padding: '9px 8px', width: '32px', textAlign: 'center' }}>#</th>
+                    <th style={{ padding: '9px 8px', minWidth: '115px' }}>Scheme *</th>
+                    <th style={{ padding: '9px 8px', minWidth: '210px' }}>Finished Product *</th>
+                    <th style={{ padding: '9px 8px', minWidth: '155px' }}>Batch in WH *</th>
+                    <th style={{ padding: '9px 6px', textAlign: 'center', width: '74px' }}>Qty *</th>
+                    <th style={{ padding: '9px 6px', textAlign: 'right', width: '92px' }}>Base Price *</th>
+                    <th style={{ padding: '9px 6px', textAlign: 'center', width: '76px' }}>Discount %</th>
+                    <th style={{ padding: '9px 6px', textAlign: 'right', width: '88px' }}>Discount PKR</th>
+                    <th style={{ padding: '9px 8px', textAlign: 'right', width: '94px' }}>Net Rate</th>
+                    <th style={{ padding: '9px 10px', textAlign: 'right', width: '106px' }}>Total</th>
+                    <th style={{ padding: '9px 6px', textAlign: 'center', width: '36px' }}></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -3921,64 +4011,80 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                     const selectedBatch = item.availableBatches?.find((b: any) => b.id === item.batchId);
                     const availBatchStock = selectedBatch ? Number(selectedBatch.availableQuantity) : null;
                     const isBatchStockExceeded = availBatchStock !== null && Number(item.quantity) > availBatchStock;
+                    const isWhStockExceeded = item.availableStock !== undefined && Number(item.quantity) > Number(item.availableStock);
+                    const hasPricingError = Boolean(item.pricingError && item.rateFound === false && !item.isManualOverride);
+                    const nonExpiredBatches = (item.availableBatches || []).filter((b: any) => !b.isExpired);
+                    const hasMultipleBatches = nonExpiredBatches.length > 1;
+
+                    const advanceToNextRow = () => {
+                      if (idx < formItems.length - 1) {
+                        focusFirstValidId([`field-item-scheme-${idx + 1}`, `field-item-product-${idx + 1}`]);
+                      } else {
+                        addItemRow();
+                      }
+                    };
 
                     return (
-                      <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0', backgroundColor: isBatchStockExceeded ? '#fef2f2' : undefined }}>
-                        <td style={{ padding: '10px 10px', textAlign: 'center', fontWeight: 600, color: '#64748b' }}>
+                      <React.Fragment key={idx}>
+                      <tr style={{ borderBottom: hasPricingError ? 'none' : '1px solid #e2e8f0', backgroundColor: (isBatchStockExceeded || isWhStockExceeded || hasPricingError) ? '#fef2f2' : undefined }}>
+                        <td style={{ padding: '8px 8px', textAlign: 'center', fontWeight: 600, color: '#64748b' }}>
                           {idx + 1}
                         </td>
 
-                        {/* Product-Specific Commercial Scheme */}
-                        <td style={{ padding: '10px 12px', minWidth: '140px' }}>
+                        {/* 1. Product-Specific Commercial Scheme (Tab / Enter moves directly to Finished Product!) */}
+                        <td style={{ padding: '8px 6px', minWidth: '115px' }}>
                           <Select
                             id={`field-item-scheme-${idx}`}
-                            placeholder="-- Select Scheme --"
+                            placeholder="Scheme..."
                             value={item.schemeId || ''}
                             options={[
                               { value: '', label: '-- No Scheme --' },
                               ...schemeOptions,
                             ]}
                             onChange={(e: any) => updateItem(idx, 'schemeId', e?.target?.value !== undefined ? e.target.value : e)}
+                            nextFocusId={`field-item-product-${idx}`}
                             isSearchable={true}
                           />
                         </td>
 
-                        {/* Finished Product Selector */}
-                        <td style={{ padding: '10px 12px', minWidth: '240px' }}>
+                        {/* 2. Finished Product Selector (shows real warehouse available stock!) */}
+                        <td style={{ padding: '8px 6px', minWidth: '210px' }}>
                           <SearchableCombobox
                             id={`field-item-product-${idx}`}
                             placeholder="Search product name..."
                             value={item.finishedProductId || ''}
                             options={productOptions}
                             onChange={(val) => updateItem(idx, 'finishedProductId', val)}
-                            nextFocusId={
-                              (item.availableBatches && item.availableBatches.length > 1)
-                                ? `field-item-batch-${idx}`
-                                : `field-item-qty-${idx}`
-                            }
+                            nextFocusIds={[
+                              hasMultipleBatches ? `field-item-batch-${idx}` : null,
+                              `field-item-qty-${idx}`,
+                            ]}
                             compact={true}
                           />
                         </td>
 
-                        {/* Warehouse-Specific Batches */}
-                        <td style={{ padding: '10px 12px', minWidth: '180px' }}>
+                        {/* 3. Warehouse-Specific Batches (skipped automatically if single auto-selected batch!) */}
+                        <td style={{ padding: '8px 6px', minWidth: '155px' }}>
                           <SearchableCombobox
                             id={`field-item-batch-${idx}`}
                             placeholder={
                               item.finishedProductId
                                 ? (item.availableBatches || []).length > 0
-                                  ? "-- Select Batch in WH --"
-                                  : "No batches in selected WH"
-                                : "Select product first"
+                                  ? 'Select batch...'
+                                  : 'No batches in WH'
+                                : 'Select product first'
                             }
                             value={item.batchId || ''}
                             disabled={!item.finishedProductId || (item.availableBatches || []).length === 0}
+                            tabIndex={!hasMultipleBatches && item.batchId ? -1 : undefined}
                             options={(item.availableBatches || []).map((b: any) => ({
                               value: b.id,
-                              label: `${b.batchNumber} (Stock: ${b.availableQuantity})`,
-                              badge: b.isExpired ? 'EXPIRED' : `Stock: ${b.availableQuantity}`,
-                              subtext: b.isExpired ? 'Expired Batch' : undefined,
-                              disabled: b.isExpired,
+                              label: b.batchNumber,
+                              badge: b.isExpired ? 'EXPIRED' : `Avail: ${Number(b.availableQuantity || 0).toLocaleString()}`,
+                              badgeTone: b.isExpired ? 'danger' : Number(b.availableQuantity || 0) <= 0 ? 'danger' : 'success',
+                              subtext: b.isExpired ? 'Expired Batch' : (b.expiryDate ? `Exp: ${new Date(b.expiryDate).toLocaleDateString()}` : undefined),
+                              disabled: b.isExpired || Number(b.availableQuantity || 0) <= 0,
+                              searchTerms: `${b.batchNumber}`,
                             }))}
                             onChange={(val) => updateItem(idx, 'batchId', val)}
                             nextFocusId={`field-item-qty-${idx}`}
@@ -3986,8 +4092,8 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                           />
                         </td>
 
-                        {/* Quantity with inline stock validation */}
-                        <td style={{ padding: '10px 8px', textAlign: 'center' }}>
+                        {/* 4. Quantity with real-time batch & warehouse stock validation */}
+                        <td style={{ padding: '8px 6px', textAlign: 'center' }}>
                           <input
                             id={`field-item-qty-${idx}`}
                             type="number"
@@ -3997,33 +4103,31 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 e.preventDefault();
-                                if (idx < formItems.length - 1) {
-                                  const nextEl = document.getElementById(`field-item-product-${idx + 1}`);
-                                  nextEl?.focus();
-                                } else {
-                                  addItemRow();
-                                }
+                                focusFirstValidId([`field-item-baserate-${idx}`, `field-item-disc-pct-${idx}`]) || advanceToNextRow();
                               }
                             }}
                             style={{
-                              width: '75px',
-                              padding: '6px 8px',
+                              width: '68px',
+                              padding: '6px 6px',
                               textAlign: 'center',
                               borderRadius: '6px',
-                              border: isBatchStockExceeded ? '1.5px solid #ef4444' : '1px solid #cbd5e1',
+                              border: (isBatchStockExceeded || isWhStockExceeded) ? '1.5px solid #ef4444' : '1px solid #cbd5e1',
                               fontWeight: 700,
-                              fontSize: '13px',
+                              fontSize: '12.5px',
                             }}
                           />
-                          {isBatchStockExceeded && (
-                            <div style={{ fontSize: '10.5px', color: '#dc2626', fontWeight: 600, marginTop: '2px', whiteSpace: 'nowrap' }}>
-                              Max: {availBatchStock}
+                          {(isBatchStockExceeded || isWhStockExceeded) && (
+                            <div style={{ fontSize: '10px', color: '#dc2626', fontWeight: 700, marginTop: '2px', whiteSpace: 'nowrap' }}>
+                              Max: {Math.min(
+                                availBatchStock !== null ? availBatchStock : Infinity,
+                                item.availableStock !== undefined ? Number(item.availableStock) : Infinity,
+                              )}
                             </div>
                           )}
                         </td>
 
-                        {/* Base Rate */}
-                        <td style={{ padding: '8px 10px', textAlign: 'right' }}>
+                        {/* 5. Base Price (auto-fetched from Scheme Rate List; authorized manual override preserved) */}
+                        <td style={{ padding: '8px 6px', textAlign: 'right' }}>
                           <input
                             type="number"
                             id={`field-item-baserate-${idx}`}
@@ -4032,105 +4136,122 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 e.preventDefault();
-                                if (idx < formItems.length - 1) {
-                                  const nextEl = document.getElementById(`field-item-product-${idx + 1}`);
-                                  nextEl?.focus();
-                                } else {
-                                  addItemRow();
-                                }
+                                focusElementById(`field-item-disc-pct-${idx}`);
                               }
                             }}
                             placeholder="0"
                             min="0"
                             step="any"
                             style={{
-                              width: '90px',
-                              padding: '5px 8px',
+                              width: '84px',
+                              padding: '5px 6px',
                               textAlign: 'right',
                               borderRadius: '6px',
-                              border: '1px solid #cbd5e1',
+                              border: item.isManualOverride ? '1.5px solid #2563eb' : hasPricingError ? '1.5px solid #ef4444' : '1px solid #cbd5e1',
                               fontWeight: 600,
                               fontSize: '12.5px',
                             }}
-                            title="Edit Base Price for this order (Master Rate List remains unchanged)"
+                            title={item.isManualOverride ? 'Manual override applied (audit logged)' : 'Fetched from Scheme Rate List (editable where authorized)'}
                           />
                         </td>
 
-                        {/* Editable Discount (% and PKR) */}
-                        <td style={{ padding: '8px 10px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', justifyContent: 'center' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
-                              <input
-                                type="number"
-                                id={`field-item-disc-pct-${idx}`}
-                                value={item.discountPercent !== undefined && item.discountPercent !== null ? item.discountPercent : ''}
-                                onChange={(e) => updateItem(idx, 'discountPercent', e.target.value)}
-                                placeholder="%"
-                                min="0"
-                                max="100"
-                                step="any"
-                                style={{
-                                  width: '50px',
-                                  padding: '5px 6px',
-                                  textAlign: 'center',
-                                  borderRadius: '6px',
-                                  border: '1px solid #cbd5e1',
-                                  fontSize: '12px',
-                                  fontWeight: 600,
-                                }}
-                                title="Discount %"
-                              />
-                              <span style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>%</span>
-                            </div>
-                            <span style={{ color: '#cbd5e1' }}>|</span>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
-                              <input
-                                type="number"
-                                id={`field-item-disc-pkr-${idx}`}
-                                value={item.discountAmount !== undefined && item.discountAmount !== null ? item.discountAmount : ''}
-                                onChange={(e) => updateItem(idx, 'discountAmount', e.target.value)}
-                                placeholder="PKR"
-                                min="0"
-                                step="any"
-                                style={{
-                                  width: '70px',
-                                  padding: '5px 6px',
-                                  textAlign: 'right',
-                                  borderRadius: '6px',
-                                  border: '1px solid #cbd5e1',
-                                  fontSize: '12px',
-                                  fontWeight: 600,
-                                }}
-                                title="Discount PKR"
-                              />
-                            </div>
-                          </div>
+                        {/* 6. Discount % */}
+                        <td style={{ padding: '8px 6px', textAlign: 'center' }}>
+                          <input
+                            type="number"
+                            id={`field-item-disc-pct-${idx}`}
+                            value={item.discountPercent !== undefined && item.discountPercent !== null ? item.discountPercent : ''}
+                            onChange={(e) => updateItem(idx, 'discountPercent', e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                focusElementById(`field-item-disc-pkr-${idx}`);
+                              }
+                            }}
+                            placeholder="0"
+                            min="0"
+                            max="100"
+                            step="any"
+                            style={{
+                              width: '62px',
+                              padding: '5px 6px',
+                              textAlign: 'center',
+                              borderRadius: '6px',
+                              border: '1px solid #cbd5e1',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                            }}
+                            title="Discount Percentage (%)"
+                          />
                         </td>
 
-                        {/* Net Price */}
-                        <td style={{ padding: '10px 12px', textAlign: 'right', fontWeight: 700, color: hasDiscount ? '#047857' : '#0f172a' }}>
-                          {item.unitPrice ? `PKR ${Number(item.unitPrice).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
+                        {/* 7. Discount PKR (per unit) */}
+                        <td style={{ padding: '8px 6px', textAlign: 'right' }}>
+                          <input
+                            type="number"
+                            id={`field-item-disc-pkr-${idx}`}
+                            value={item.discountAmount !== undefined && item.discountAmount !== null ? item.discountAmount : ''}
+                            onChange={(e) => updateItem(idx, 'discountAmount', e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                advanceToNextRow();
+                              } else if (e.key === 'Tab' && !e.shiftKey) {
+                                e.preventDefault();
+                                advanceToNextRow();
+                              }
+                            }}
+                            placeholder="0"
+                            min="0"
+                            step="any"
+                            style={{
+                              width: '78px',
+                              padding: '5px 6px',
+                              textAlign: 'right',
+                              borderRadius: '6px',
+                              border: '1px solid #cbd5e1',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                            }}
+                            title="Discount per unit (PKR)"
+                          />
                         </td>
 
-                        {/* Line Total */}
-                        <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, color: '#047857', fontSize: '14px' }}>
-                          PKR {Number(item.totalPrice).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {/* 8. Net Rate */}
+                        <td style={{ padding: '8px 8px', textAlign: 'right', fontWeight: 700, color: hasDiscount ? '#047857' : '#0f172a', whiteSpace: 'nowrap' }}>
+                          {item.unitPrice > 0 ? Number(item.unitPrice).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
+                        </td>
+
+                        {/* 9. Line Total */}
+                        <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 800, color: '#047857', fontSize: '13px', whiteSpace: 'nowrap' }}>
+                          {Number(item.totalPrice || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
 
                         {/* Remove Row */}
-                        <td style={{ padding: '10px 8px', textAlign: 'center' }}>
+                        <td style={{ padding: '8px 6px', textAlign: 'center' }}>
                           <Button
+                            type="button"
                             variant="ghost"
                             size="sm"
+                            tabIndex={-1}
+                            data-skip-tab="true"
                             disabled={formItems.length === 1}
                             onClick={() => removeItemRow(idx)}
                             style={{ padding: '4px', opacity: formItems.length === 1 ? 0.3 : 1 }}
                             title="Remove row"
                           >
-                            <IconTrash size={16} color="var(--color-danger)" />
+                            <IconTrash size={15} color="var(--color-danger)" />
                           </Button>
                         </td>
                       </tr>
+                      {hasPricingError && (
+                        <tr style={{ borderBottom: '1px solid #fecaca', backgroundColor: '#fef2f2' }}>
+                          <td colSpan={11} style={{ padding: '4px 12px 8px 42px', fontSize: '11.5px', color: '#b91c1c', fontWeight: 600 }}>
+                            ⚠ {item.pricingError}
+                          </td>
+                        </tr>
+                      )}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>
@@ -4178,7 +4299,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
               </div>
 
               <div style={{ fontWeight: 800, fontSize: '22px', color: '#047857', display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <span style={{ fontSize: '14px', color: 'var(--text-secondary, #475569)', fontWeight: 600 }}>Net Total Payable:</span>
+                <span style={{ fontSize: '14px', color: 'var(--text-secondary, #475569)', fontWeight: 600 }}>Grand Total:</span>
                 <span>PKR {totalOrderValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
               </div>
             </div>

@@ -20,6 +20,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { FinanceService } from '../finance/finance.service';
 import { DealerLedgerService } from '../ledger/dealer-ledger.service';
 import { v7 as uuidv7 } from 'uuid';
+import { filterDealersByFuzzyQuery } from '../sales/dealer-search.util';
 
 export interface CreatePrProductDto {
   srNo?: number;
@@ -1435,7 +1436,7 @@ export class ProvisionalReceiptsService {
    * Fetch only dealers assigned to selected Sales Officer in company
    * Shows complete market hierarchy: Dealer Code, Name, Shop, Territory, Zone, Region, Province
    */
-  async getDealersByOfficer(companyId: string, officerId?: string) {
+  async getDealersByOfficer(companyId: string, officerId?: string, search?: string) {
     if (!companyId || companyId === 'ALL') return [];
 
     let targetUserId = officerId;
@@ -1501,11 +1502,13 @@ export class ProvisionalReceiptsService {
       ];
     }
 
-    let dealers = await this.prisma.dealer.findMany({
+    const dealers = await this.prisma.dealer.findMany({
       where: whereClause,
       include: {
+        assignedOfficer: { select: { id: true, firstName: true, lastName: true } },
         territory: {
           include: {
+            salesOfficer: { select: { id: true, firstName: true, lastName: true } },
             zone: {
               include: {
                 region: true,
@@ -1517,48 +1520,37 @@ export class ProvisionalReceiptsService {
       orderBy: { name: 'asc' },
     });
 
-    // If an officer was selected but no specific assignments were found in DB,
-    // fallback gracefully to all dealers in this company so the user can still proceed
-    if (dealers.length === 0 && targetUserId) {
-      dealers = await this.prisma.dealer.findMany({
-        where: { companyId, status: 'ACTIVE' },
-        include: {
-          territory: {
-            include: {
-              zone: {
-                include: {
-                  region: true,
-                },
-              },
-            },
-          },
-        },
-        orderBy: { name: 'asc' },
-      });
-    }
+    // Strict Sales Officer scoping (Requirement 1): NEVER fall back to unrelated company dealers
+    // when the selected Sales Officer has no assigned dealers.
+    const formatted = dealers.map((d: any) => {
+      const soUser = d.assignedOfficer || d.territory?.salesOfficer;
+      const salesOfficerName = soUser ? `${soUser.firstName || ''} ${soUser.lastName || ''}`.trim() : '';
+      return {
+        id: d.id,
+        code: d.code,
+        name: d.name,
+        businessName: d.businessName || d.name,
+        contactPerson: d.contactPerson || '',
+        phone: d.phone || '',
+        address: d.address || '',
+        city: d.city || '',
+        creditLimit: Number(d.creditLimit || 0),
+        currentBalance: Number(d.currentBalance || 0),
+        territoryId: d.territoryId,
+        territoryCode: d.territory?.code || '',
+        territoryName: d.territory?.name || '',
+        zoneId: d.territory?.zoneId,
+        zoneCode: d.territory?.zone?.code || '',
+        zoneName: d.territory?.zone?.name || '',
+        regionId: d.territory?.zone?.regionId,
+        regionCode: d.territory?.zone?.region?.code || '',
+        regionName: d.territory?.zone?.region?.name || '',
+        provinceName: d.territory?.zone?.region?.name?.includes('Sindh') ? 'Sindh' : 'Punjab',
+        salesOfficerName,
+      };
+    });
 
-    return dealers.map((d) => ({
-      id: d.id,
-      code: d.code,
-      name: d.name,
-      businessName: d.businessName || d.name,
-      contactPerson: d.contactPerson || '',
-      phone: d.phone || '',
-      address: d.address || '',
-      city: d.city || '',
-      creditLimit: Number(d.creditLimit || 0),
-      currentBalance: Number(d.currentBalance || 0),
-      territoryId: d.territoryId,
-      territoryCode: d.territory?.code || '—',
-      territoryName: d.territory?.name || '—',
-      zoneId: d.territory?.zoneId,
-      zoneCode: d.territory?.zone?.code || '—',
-      zoneName: d.territory?.zone?.name || '—',
-      regionId: d.territory?.zone?.regionId,
-      regionCode: d.territory?.zone?.region?.code || '—',
-      regionName: d.territory?.zone?.region?.name || '—',
-      provinceName: d.territory?.zone?.region?.name?.includes('Sindh') ? 'Sindh' : 'Punjab',
-    }));
+    return search ? filterDealersByFuzzyQuery(formatted, search) : formatted;
   }
 
   /**

@@ -103,53 +103,75 @@ export class BatchesService {
     }
 
     let warehouseStockQty: number | null = null;
+    let warehouseReservedQty = 0;
     if (warehouseId) {
-      const stock = await this.prisma.warehouseStock.findFirst({
-        where: { warehouseId, finishedProductId, itemType: 'FINISHED_PRODUCT' },
-      });
+      const [stock, openOrderAgg] = await Promise.all([
+        this.prisma.warehouseStock.findFirst({
+          where: {
+            warehouseId,
+            finishedProductId,
+            itemType: 'FINISHED_PRODUCT',
+            ...(companyId && companyId !== 'ALL' ? { companyId } : {}),
+          },
+        }),
+        this.prisma.salesOrderItem.aggregate({
+          where: {
+            finishedProductId,
+            salesOrder: {
+              warehouseId,
+              ...(companyId && companyId !== 'ALL' ? { companyId } : {}),
+              status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
+              salesInvoices: { none: { postingStatus: 'POSTED' } },
+            },
+          },
+          _sum: { quantity: true },
+        }),
+      ]);
       warehouseStockQty = stock ? Number(stock.quantityOnHand) : 0;
+      warehouseReservedQty = Number(openOrderAgg?._sum?.quantity || 0);
     }
 
-    // Retrieve batches for this finished product
-    const batchCompanyIds = Array.from(new Set([...allowedCompanyIds, product.companyId].filter(Boolean)));
+    const effectiveWarehouseAvailable =
+      warehouseStockQty !== null ? Math.max(0, warehouseStockQty - warehouseReservedQty) : null;
+
+    // Retrieve real database batches strictly for this finished product & active company
+    // (Never fabricate fake batches or hardcoded 200 stock!)
+    const batchCompanyFilter =
+      companyId && companyId !== 'ALL'
+        ? { companyId }
+        : allowedCompanyIds.length > 0
+          ? { companyId: { in: allowedCompanyIds } }
+          : {};
+
     const batches = await this.prisma.productBatch.findMany({
       where: {
         finishedProductId,
-        ...(batchCompanyIds.length > 0 ? { companyId: { in: batchCompanyIds } } : {}),
+        ...batchCompanyFilter,
       },
-      orderBy: [{ isActive: 'desc' }, { manufacturingDate: 'desc' }, { createdAt: 'desc' }],
+      orderBy: [{ isActive: 'desc' }, { expiryDate: 'asc' }, { manufacturingDate: 'desc' }],
     });
 
-    if (batches.length === 0) {
-      const year = new Date().getFullYear();
-      const defaultBatchNum = `B-${year}-001`;
-      const qty = warehouseStockQty !== null && warehouseStockQty > 0 ? warehouseStockQty : 200;
-      try {
-        const targetOrgId = product.organizationId || (companyId ? companyId : product.companyId);
-        const targetCompId = product.companyId || (companyId ? companyId : targetOrgId);
-        const createdBatch = await this.prisma.productBatch.create({
-          data: {
-            id: uuidv7(),
-            organizationId: targetOrgId,
-            companyId: targetCompId,
-            finishedProductId,
-            batchNumber: defaultBatchNum,
-            manufacturingDate: new Date(),
-            expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000 * 2),
-            initialQuantity: qty,
-            availableQuantity: qty,
-            allocatedQuantity: 0,
-            isActive: true,
-            status: 'RELEASED',
-            notes: 'Auto-initialized production batch',
+    // Compute per-batch reserved quantities from un-invoiced open Sales Orders
+    const batchIds = batches.map((b) => b.id);
+    const reservedByBatch = new Map<string, number>();
+    if (batchIds.length > 0) {
+      const batchReservations = await this.prisma.salesOrderItem.groupBy({
+        by: ['batchId'],
+        where: {
+          batchId: { in: batchIds },
+          salesOrder: {
+            ...(companyId && companyId !== 'ALL' ? { companyId } : {}),
+            ...(warehouseId ? { warehouseId } : {}),
+            status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
+            salesInvoices: { none: { postingStatus: 'POSTED' } },
           },
-        });
-        batches.push(createdBatch);
-      } catch {
-        const existing = await this.prisma.productBatch.findMany({
-          where: { finishedProductId },
-        });
-        batches.push(...existing);
+        },
+        _sum: { quantity: true },
+      });
+      for (const r of batchReservations) {
+        if (r.batchId) {
+          reservedByBatch.set(r.batchId, Number(r._sum?.quantity || 0));
+        }
       }
     }
 
@@ -157,15 +179,24 @@ export class BatchesService {
 
     return batches.map((b) => {
       const isExpired = b.expiryDate ? new Date(b.expiryDate) < now : false;
-      const batchQty = Number(b.availableQuantity);
-      const effectiveAvailable = warehouseStockQty !== null ? Math.min(batchQty, warehouseStockQty) : batchQty;
+      const rawBatchQty = Math.max(0, Number(b.availableQuantity || 0));
+      const allocatedQty = Math.max(0, Number(b.allocatedQuantity || 0));
+      const orderReservedQty = reservedByBatch.get(b.id) || 0;
+      const batchNetAvailable = Math.max(0, rawBatchQty - Math.max(allocatedQty, orderReservedQty));
+      const effectiveAvailable =
+        effectiveWarehouseAvailable !== null
+          ? Math.min(batchNetAvailable, effectiveWarehouseAvailable)
+          : batchNetAvailable;
       return {
         ...b,
         isExpired,
-        availableQuantity: effectiveAvailable,
+        rawAvailableQuantity: rawBatchQty,
+        reservedQuantity: Math.max(allocatedQty, orderReservedQty),
+        availableQuantity: isExpired ? 0 : effectiveAvailable,
         initialQuantity: Number(b.initialQuantity),
-        allocatedQuantity: Number(b.allocatedQuantity),
-        warehouseStockQty: warehouseStockQty !== null ? warehouseStockQty : batchQty,
+        allocatedQuantity: allocatedQty,
+        warehouseStockQty: warehouseStockQty !== null ? warehouseStockQty : rawBatchQty,
+        warehouseAvailableQty: effectiveWarehouseAvailable !== null ? effectiveWarehouseAvailable : batchNetAvailable,
         finishedProduct: product,
       };
     });

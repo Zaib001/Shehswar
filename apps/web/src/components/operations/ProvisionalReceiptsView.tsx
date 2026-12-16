@@ -50,6 +50,8 @@ import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { exportProvisionalReceiptToPdf } from '../../lib/pdf-export';
 import { stripEntityCode } from '../../lib/display-cleanup';
+import { focusElementById, focusFirstValidId } from '../../lib/keyboard-nav';
+import { DealerSearchSelect } from './DealerSearchSelect';
 
 export const ProvisionalReceiptsView: React.FC = () => {
   const { showToast } = useToast();
@@ -172,18 +174,18 @@ export const ProvisionalReceiptsView: React.FC = () => {
     }>
   >([]);
 
-// Safe Array Extractor to handle nested API envelopes: { success: true, data: { total, data: [] } } or { data: [] } or []
-const extractArray = (res: any): any[] => {
-  if (!res) return [];
-  if (Array.isArray(res)) return res;
-  if (Array.isArray(res?.data)) return res.data;
-  if (Array.isArray(res?.data?.data)) return res.data.data;
-  if (Array.isArray(res?.data?.items)) return res.data.items;
-  if (Array.isArray(res?.data?.dealers)) return res.data.dealers;
-  if (Array.isArray(res?.items)) return res.items;
-  if (Array.isArray(res?.dealers)) return res.dealers;
-  return [];
-};
+  // Safe Array Extractor to handle nested API envelopes: { success: true, data: { total, data: [] } } or { data: [] } or []
+  const extractArray = (res: any): any[] => {
+    if (!res) return [];
+    if (Array.isArray(res)) return res;
+    if (Array.isArray(res?.data)) return res.data;
+    if (Array.isArray(res?.data?.data)) return res.data.data;
+    if (Array.isArray(res?.data?.items)) return res.data.items;
+    if (Array.isArray(res?.data?.dealers)) return res.data.dealers;
+    if (Array.isArray(res?.items)) return res.items;
+    if (Array.isArray(res?.dealers)) return res.dealers;
+    return [];
+  };
 
   // Fetch Auxiliary Master Data using ApiClient with auth headers
   const fetchAuxiliary = async (targetCompanyId?: string) => {
@@ -208,7 +210,7 @@ const extractArray = (res: any): any[] => {
         try {
           const allDlrs = await ApiClient.get<any>('/api/v1/dealers').catch(() => []);
           dlrData = extractArray(allDlrs);
-        } catch {}
+        } catch { }
       }
 
       setCompanies(compData);
@@ -349,9 +351,12 @@ const extractArray = (res: any): any[] => {
       const dlrs = extractArray(res);
       setOfficerDealers(dlrs);
 
-      // If only 1 dealer is assigned, auto-select it
+      // If only 1 dealer is assigned, auto-select it and advance to Payment Method; otherwise focus Dealer
       if (dlrs.length === 1) {
         handleDealerChange(dlrs[0].id, dlrs);
+        requestAnimationFrame(() => focusElementById('field-pr-payment-method'));
+      } else if (dlrs.length > 1) {
+        requestAnimationFrame(() => focusElementById('field-pr-dealer'));
       }
     } catch (err) {
       console.error('Failed to load dealers for officer:', err);
@@ -371,37 +376,58 @@ const extractArray = (res: any): any[] => {
     }));
   };
 
-  // Add Expense line to Expense Breakdown table
-  const handleAddExpenseLine = () => {
-    const defaultHead = expenseHeads[0];
-    const defaultSub = defaultHead?.subCategories?.[0];
-    const defaultItem = defaultSub?.items?.[0] || defaultHead?.items?.[0];
-
+  // Add Expense line to Expense Breakdown table & optionally focus its Head selector
+  const handleAddExpenseLine = (autoFocusNewRow = false) => {
+    const newRowIdx = expenseLines.length;
     setExpenseLines((prev) => [
       ...prev,
       {
         id: `exp-${Date.now()}-${Math.random()}`,
-        expenseHeadId: defaultHead?.id || '',
-        headName: defaultHead?.name || '',
-        subCategoryId: defaultSub?.id || '',
-        subCategoryName: defaultSub?.name || '',
-        expenseItemId: defaultItem?.id || '',
-        itemName: defaultItem?.name || '',
+        expenseHeadId: '',
+        headName: '',
+        subCategoryId: '',
+        subCategoryName: '',
+        expenseItemId: '',
+        itemName: '',
         description: '',
         amount: '',
       },
     ]);
+    if (autoFocusNewRow) {
+      requestAnimationFrame(() => {
+        focusElementById(`field-pr-exp-head-${newRowIdx}`);
+      });
+    }
   };
 
-  // Remove Expense line
+  // Remove Expense line & maintain focus on adjacent row
   const handleRemoveExpenseLine = (idx: number) => {
     setExpenseLines((prev) => prev.filter((_, i) => i !== idx));
+    requestAnimationFrame(() => {
+      const targetIdx = Math.max(0, idx - 1);
+      focusFirstValidId([`field-pr-exp-head-${targetIdx}`, 'field-pr-remarks']);
+    });
   };
 
-  // Dynamically calculate total amount from all expense lines
+  // Dynamically calculate total amount from all expense lines (OTHER) or direct amount (CASH/Bank)
   const calculatedTotal = useMemo(() => {
     return expenseLines.reduce((sum, line) => sum + (Number(line.amount) || 0), 0);
   }, [expenseLines]);
+
+  const effectivePrTotal = useMemo(() => {
+    return prForm.paymentMethod === 'OTHER' ? calculatedTotal : Number(prForm.totalAmount || 0);
+  }, [prForm.paymentMethod, calculatedTotal, prForm.totalAmount]);
+
+  // Helper to get the next logical field after Payment Method
+  const getPostPaymentMethodFocusIds = (method: string): string[] => {
+    if (method === 'CASH') {
+      return ['field-pr-total-cash', 'field-pr-remarks', 'btn-pr-submit'];
+    }
+    if (['ONLINE', 'CHEQUE', 'PAY_ORDER', 'DD', 'BANK'].includes(method)) {
+      return ['field-pr-ref-number', 'field-pr-bank-name', 'field-pr-branch-name', 'field-pr-total-bank', 'field-pr-remarks'];
+    }
+    return ['field-pr-remarks', 'field-pr-exp-head-0', 'btn-pr-submit'];
+  };
 
   // Quick Modal: Save New Expense Head
   const handleSaveQuickHead = async (e: React.FormEvent) => {
@@ -565,6 +591,11 @@ const extractArray = (res: any): any[] => {
       autoPost: true,
     });
     setIsCreatePrOpen(true);
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        focusElementById('field-pr-number');
+      }, 60);
+    });
   };
 
   // Open PR Drill-down detail
@@ -645,8 +676,9 @@ const extractArray = (res: any): any[] => {
   };
 
   // Submit Create PR (Redesigned: Calculated Total, Single Dealer Header, Dynamic Expense Breakdown)
-  const handleCreatePrSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreatePrSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (isSubmitting) return;
     const effCompId = effectiveCompanyId;
     if (!effCompId) {
       notify('Active company could not be resolved. Please select a company from the top bar.', 'error');
@@ -779,6 +811,11 @@ const extractArray = (res: any): any[] => {
       // Refresh background PR list and dashboard
       fetchDashboard();
       fetchPrs();
+
+      // Return focus to PR Number field for rapid mouse-free continuous entry
+      requestAnimationFrame(() => {
+        focusElementById('field-pr-number');
+      });
     } catch (err: any) {
       const errorMsg = err?.response?.data?.message || err?.message || 'Failed to save Provisional Receipt';
       notify(errorMsg, 'error');
@@ -1051,8 +1088,8 @@ const extractArray = (res: any): any[] => {
                             pr.allocationStatus === 'FULLY_ALLOCATED'
                               ? 'success'
                               : pr.allocationStatus === 'PARTIALLY_ALLOCATED'
-                              ? 'warning'
-                              : 'danger'
+                                ? 'warning'
+                                : 'danger'
                           }
                         >
                           {pr.allocationStatus}
@@ -1119,7 +1156,16 @@ const extractArray = (res: any): any[] => {
         title="Issue Provisional Receipt (PR)"
         size="xl"
       >
-        <form onSubmit={handleCreatePrSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+        <form
+          onSubmit={handleCreatePrSubmit}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+              e.preventDefault();
+              handleCreatePrSubmit();
+            }
+          }}
+          style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}
+        >
           {/* Active Company Banner (Auto-Resolved from Header - Isolation Enforced) */}
           <div
             style={{
@@ -1149,7 +1195,9 @@ const extractArray = (res: any): any[] => {
               <div>
                 <label className="label">PR Number (Unique) *</label>
                 <Input
+                  id="field-pr-number"
                   required
+                  autoFocus
                   placeholder="e.g. PR-2026-0001"
                   value={prForm.prNumber}
                   onChange={(e) => {
@@ -1157,6 +1205,12 @@ const extractArray = (res: any): any[] => {
                     if (prNumberError) setPrNumberError('');
                   }}
                   onBlur={(e) => validatePrNumber(e.target.value, effectiveCompanyId)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      focusElementById('field-pr-receipt-date');
+                    }
+                  }}
                   style={{
                     fontWeight: 700,
                     fontFamily: 'monospace',
@@ -1177,19 +1231,33 @@ const extractArray = (res: any): any[] => {
               <div>
                 <label className="label">Receipt Date *</label>
                 <Input
+                  id="field-pr-receipt-date"
                   type="date"
                   required
                   value={prForm.receiptDate}
                   onChange={(e) => setPrForm({ ...prForm, receiptDate: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      focusElementById('field-pr-issue-date');
+                    }
+                  }}
                 />
               </div>
 
               <div>
                 <label className="label">PR Issue Date</label>
                 <Input
+                  id="field-pr-issue-date"
                   type="date"
                   value={prForm.issueDate}
                   onChange={(e) => setPrForm({ ...prForm, issueDate: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      focusElementById('field-pr-officer');
+                    }
+                  }}
                 />
               </div>
             </div>
@@ -1198,9 +1266,11 @@ const extractArray = (res: any): any[] => {
               <div>
                 <label className="label">Collecting / Sales Officer *</label>
                 <SearchableCombobox
+                  id="field-pr-officer"
                   required
                   value={prForm.salesOfficerId}
                   onChange={handleOfficerChange}
+                  nextFocusIds={['field-pr-dealer', 'field-pr-payment-method']}
                   placeholder="Search sales officer..."
                   options={salesOfficers.map((o) => ({
                     value: o.id,
@@ -1213,35 +1283,40 @@ const extractArray = (res: any): any[] => {
 
               <div>
                 <label className="label">Dealer / Party *</label>
-                <SearchableCombobox
+                <DealerSearchSelect
+                  id="field-pr-dealer"
                   required
                   value={prForm.partyDealerId}
                   onChange={(val) => handleDealerChange(val)}
                   disabled={!prForm.salesOfficerId}
+                  dealers={officerDealers}
+                  showBalanceBadge={true}
+                  nextFocusId="field-pr-payment-method"
                   placeholder={
                     !prForm.salesOfficerId
                       ? 'Select Sales Officer first'
                       : officerDealers.length === 0
-                      ? 'No assigned dealers found'
-                      : 'Search assigned dealer...'
+                        ? 'No assigned dealers found for this officer'
+                        : 'Search by territory code, dealer, shop, zone...'
                   }
-                  options={officerDealers.map((d) => ({
-                    value: d.id,
-                    label: stripEntityCode(d.name),
-                    subtext: `${d.businessName ? `${stripEntityCode(d.businessName)} • ` : ''}${stripEntityCode(d.territoryName) || ''}`,
-                    badge: `PKR ${Number(d.currentBalance || 0).toLocaleString()}`,
-                    searchTerms: `${d.code || ''} ${d.name || ''} ${d.businessName || ''} ${d.territoryName || ''}`,
-                  }))}
                 />
               </div>
 
               <div>
                 <label className="label">Payment Method</label>
                 <Select
+                  id="field-pr-payment-method"
                   value={prForm.paymentMethod}
+                  nextFocusIds={getPostPaymentMethodFocusIds(prForm.paymentMethod)}
                   onChange={(valOrEvent) => {
                     const val = valOrEvent?.target?.value ?? valOrEvent;
                     setPrForm((prev) => ({ ...prev, paymentMethod: val }));
+                    // Re-resolve dynamic target after React renders method-specific fields
+                    requestAnimationFrame(() => {
+                      requestAnimationFrame(() => {
+                        focusFirstValidId(getPostPaymentMethodFocusIds(val));
+                      });
+                    });
                   }}
                   options={[
                     { label: 'Cash Collection (CASH)', value: 'CASH' },
@@ -1261,12 +1336,19 @@ const extractArray = (res: any): any[] => {
                   Total Cash (PKR) *
                 </label>
                 <Input
+                  id="field-pr-total-cash"
                   type="number"
                   step="0.01"
                   required
                   placeholder="Enter total cash received from dealer (e.g. 50,000)"
                   value={prForm.totalAmount}
                   onChange={(e) => setPrForm({ ...prForm, totalAmount: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+                      e.preventDefault();
+                      focusElementById('field-pr-remarks');
+                    }
+                  }}
                   style={{ fontWeight: 800, fontSize: '15px' }}
                 />
               </div>
@@ -1278,28 +1360,49 @@ const extractArray = (res: any): any[] => {
                 <div>
                   <label className="label">Cheque / Ref Number *</label>
                   <Input
+                    id="field-pr-ref-number"
                     required
                     placeholder="e.g. CHQ-991203 / Dep-Slip #12"
                     value={prForm.paymentReferenceNumber}
                     onChange={(e) => setPrForm({ ...prForm, paymentReferenceNumber: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+                        e.preventDefault();
+                        focusElementById('field-pr-bank-name');
+                      }
+                    }}
                   />
                 </div>
 
                 <div>
                   <label className="label">Bank Name</label>
                   <Input
+                    id="field-pr-bank-name"
                     placeholder="e.g. Habib Bank Limited"
                     value={prForm.bankName}
                     onChange={(e) => setPrForm({ ...prForm, bankName: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+                        e.preventDefault();
+                        focusElementById('field-pr-branch-name');
+                      }
+                    }}
                   />
                 </div>
 
                 <div>
                   <label className="label">Branch Name</label>
                   <Input
+                    id="field-pr-branch-name"
                     placeholder="e.g. Main Boulevard Branch"
                     value={prForm.branchName}
                     onChange={(e) => setPrForm({ ...prForm, branchName: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+                        e.preventDefault();
+                        focusElementById('field-pr-total-bank');
+                      }
+                    }}
                   />
                 </div>
 
@@ -1308,12 +1411,19 @@ const extractArray = (res: any): any[] => {
                     Total Amount (PKR) *
                   </label>
                   <Input
+                    id="field-pr-total-bank"
                     type="number"
                     step="0.01"
                     required
                     placeholder="Enter total amount received via bank (e.g. 50,000)"
                     value={prForm.totalAmount}
                     onChange={(e) => setPrForm({ ...prForm, totalAmount: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+                        e.preventDefault();
+                        focusElementById('field-pr-remarks');
+                      }
+                    }}
                     style={{ fontWeight: 800, fontSize: '15px' }}
                   />
                 </div>
@@ -1323,9 +1433,24 @@ const extractArray = (res: any): any[] => {
             <div style={{ marginTop: '14px' }}>
               <label className="label">Description / Remarks (Saved in Dealer Ledger) *</label>
               <Input
+                id="field-pr-remarks"
                 placeholder="Description of overall dealer transaction (saved in Dealer Ledger)..."
                 value={prForm.remarks}
                 onChange={(e) => setPrForm({ ...prForm, remarks: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+                    e.preventDefault();
+                    if (prForm.paymentMethod === 'OTHER') {
+                      if (expenseLines.length === 0) {
+                        handleAddExpenseLine(true);
+                      } else {
+                        focusElementById('field-pr-exp-head-0');
+                      }
+                    } else {
+                      focusElementById('btn-pr-submit', false);
+                    }
+                  }
+                }}
               />
             </div>
           </div>
@@ -1380,308 +1505,322 @@ const extractArray = (res: any): any[] => {
 
           {/* Expense Breakdown Table — ONLY visible when Payment Method is 'OTHER' */}
           {prForm.paymentMethod === 'OTHER' ? (
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
-              <div>
-                <h3 style={{ fontSize: '14px', fontWeight: 700, margin: 0 }}>
-                  Expense Breakdown
-                </h3>
-                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                  Enter all expense lines for this Provisional Receipt. Total PR Amount is calculated automatically.
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+                <div>
+                  <h3 style={{ fontSize: '14px', fontWeight: 700, margin: 0 }}>
+                    Expense Breakdown
+                  </h3>
+                  <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                    Enter all expense lines for this Provisional Receipt. Total PR Amount is calculated automatically.
+                  </div>
                 </div>
+                <Button type="button" variant="secondary" size="sm" tabIndex={-1} data-skip-tab="true" onClick={() => handleAddExpenseLine(true)}>
+                  <IconPlus size={13} /> Add Expense Line
+                </Button>
               </div>
-              <Button type="button" variant="secondary" size="sm" onClick={handleAddExpenseLine}>
-                <IconPlus size={13} /> Add Expense Line
-              </Button>
-            </div>
 
-            {expenseLines.length === 0 ? (
+              {expenseLines.length === 0 ? (
+                <div
+                  style={{
+                    padding: '24px',
+                    textAlign: 'center',
+                    background: 'var(--color-bg-secondary)',
+                    borderRadius: '8px',
+                    border: '1px dashed var(--border-default)',
+                  }}
+                >
+                  <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                    No expense lines added yet
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                    Click <strong>Add Expense Line</strong> above to enter expenses.
+                  </div>
+                </div>
+              ) : (
+                <div style={{ border: '1px solid var(--border-default)', borderRadius: '8px', overflow: 'hidden' }}>
+                  <table className="table" style={{ width: '100%', fontSize: '12px' }}>
+                    <thead>
+                      <tr style={{ background: 'var(--color-bg-secondary)' }}>
+                        <th style={{ padding: '8px 10px', textAlign: 'center', width: '35px' }}>#</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'left', minWidth: '180px' }}>Expense Head *</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'left', minWidth: '160px' }}>Sub-Category</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'left', minWidth: '160px' }}>Expense Item / Target</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'left', minWidth: '180px' }}>Description / Remarks (Expense Ledger)</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'right', width: '130px' }}>Amount (PKR) *</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'center', width: '45px' }}></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {expenseLines.map((line, idx) => {
+                        const curHead = expenseHeads.find((h) => h.id === line.expenseHeadId);
+                        const subCats = curHead?.subCategories || [];
+                        const curSub = subCats.find((s: any) => s.id === line.subCategoryId);
+                        const items = curSub?.items?.length ? curSub.items : (curHead?.items || []);
+
+                        return (
+                          <tr key={line.id || idx} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                            <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 600 }}>
+                              {idx + 1}
+                            </td>
+                            <td style={{ padding: '8px 10px' }}>
+                              <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <SearchableCombobox
+                                    id={`field-pr-exp-head-${idx}`}
+                                    compact
+                                    required
+                                    value={line.expenseHeadId || ''}
+                                    placeholder="Search expense head..."
+                                    options={expenseHeads.map((h) => ({
+                                      value: h.id,
+                                      label: stripEntityCode(h.name),
+                                      searchTerms: `${h.code || ''} ${h.name || ''}`,
+                                    }))}
+                                    nextFocusIds={[
+                                      `field-pr-exp-sub-${idx}`,
+                                      `field-pr-exp-item-${idx}`,
+                                      `field-pr-exp-desc-${idx}`,
+                                    ]}
+                                    onChange={(hId) => {
+                                      const head = expenseHeads.find((h) => h.id === hId);
+                                      const copy = [...expenseLines];
+                                      if (copy[idx]) {
+                                        copy[idx] = {
+                                          ...copy[idx],
+                                          expenseHeadId: hId,
+                                          headName: head?.name || '',
+                                          subCategoryId: '',
+                                          subCategoryName: '',
+                                          expenseItemId: '',
+                                          itemName: '',
+                                        };
+                                        setExpenseLines(copy);
+                                      }
+                                    }}
+                                  />
+                                </div>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  tabIndex={-1}
+                                  data-skip-tab="true"
+                                  title="Quick Add Head"
+                                  onClick={() => {
+                                    setQuickHeadRowIdx(idx);
+                                    setIsQuickHeadOpen(true);
+                                  }}
+                                  style={{ padding: '4px 8px', fontWeight: 700 }}
+                                >
+                                  +
+                                </Button>
+                              </div>
+                            </td>
+                            <td style={{ padding: '8px 10px' }}>
+                              <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <SearchableCombobox
+                                    id={`field-pr-exp-sub-${idx}`}
+                                    compact
+                                    disabled={!line.expenseHeadId || subCats.length === 0}
+                                    value={line.subCategoryId || ''}
+                                    placeholder={subCats.length === 0 ? 'None' : 'Search sub-category...'}
+                                    options={subCats.map((s: any) => ({
+                                      value: s.id,
+                                      label: stripEntityCode(s.name),
+                                      searchTerms: `${s.code || ''} ${s.name || ''}`,
+                                    }))}
+                                    nextFocusIds={[
+                                      `field-pr-exp-item-${idx}`,
+                                      `field-pr-exp-desc-${idx}`,
+                                    ]}
+                                    onChange={(scId) => {
+                                      const sub = subCats.find((s: any) => s.id === scId);
+                                      const copy = [...expenseLines];
+                                      if (copy[idx]) {
+                                        copy[idx] = {
+                                          ...copy[idx],
+                                          subCategoryId: scId,
+                                          subCategoryName: sub?.name || '',
+                                          expenseItemId: '',
+                                          itemName: '',
+                                        };
+                                        setExpenseLines(copy);
+                                      }
+                                    }}
+                                  />
+                                </div>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  tabIndex={-1}
+                                  data-skip-tab="true"
+                                  title="Quick Add Sub-Category"
+                                  disabled={!line.expenseHeadId}
+                                  onClick={() => {
+                                    setQuickSubCatHeadId(line.expenseHeadId);
+                                    setQuickSubCatRowIdx(idx);
+                                    setIsQuickSubCatOpen(true);
+                                  }}
+                                  style={{ padding: '4px 8px', fontWeight: 700 }}
+                                >
+                                  +
+                                </Button>
+                              </div>
+                            </td>
+                            <td style={{ padding: '8px 10px' }}>
+                              <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <SearchableCombobox
+                                    id={`field-pr-exp-item-${idx}`}
+                                    compact
+                                    disabled={!line.expenseHeadId || items.length === 0}
+                                    value={line.expenseItemId || ''}
+                                    placeholder={items.length === 0 ? 'None' : 'Search expense item...'}
+                                    options={items.map((it: any) => ({
+                                      value: it.id,
+                                      label: stripEntityCode(it.name),
+                                      searchTerms: `${it.code || ''} ${it.name || ''}`,
+                                    }))}
+                                    nextFocusId={`field-pr-exp-desc-${idx}`}
+                                    onChange={(itId) => {
+                                      const item = items.find((it: any) => it.id === itId);
+                                      const copy = [...expenseLines];
+                                      if (copy[idx]) {
+                                        copy[idx] = {
+                                          ...copy[idx],
+                                          expenseItemId: itId,
+                                          itemName: item?.name || '',
+                                        };
+                                        setExpenseLines(copy);
+                                      }
+                                    }}
+                                  />
+                                </div>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  tabIndex={-1}
+                                  data-skip-tab="true"
+                                  title="Quick Add Item"
+                                  disabled={!line.expenseHeadId}
+                                  onClick={() => {
+                                    setQuickItemHeadId(line.expenseHeadId);
+                                    setQuickItemSubCatId(line.subCategoryId || '');
+                                    setQuickItemRowIdx(idx);
+                                    setIsQuickItemOpen(true);
+                                  }}
+                                  style={{ padding: '4px 8px', fontWeight: 700 }}
+                                >
+                                  +
+                                </Button>
+                              </div>
+                            </td>
+                            <td style={{ padding: '8px 10px' }}>
+                              <Input
+                                id={`field-pr-exp-desc-${idx}`}
+                                placeholder="e.g. Bilty / Cartage charges"
+                                value={line.description}
+                                onChange={(e) => {
+                                  const copy = [...expenseLines];
+                                  if (copy[idx]) {
+                                    copy[idx].description = e.target.value;
+                                    setExpenseLines(copy);
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+                                    e.preventDefault();
+                                    focusElementById(`field-pr-exp-amt-${idx}`);
+                                  }
+                                }}
+                              />
+                            </td>
+                            <td style={{ padding: '8px 10px' }}>
+                              <Input
+                                id={`field-pr-exp-amt-${idx}`}
+                                type="number"
+                                step="0.01"
+                                required
+                                placeholder="0.00"
+                                value={line.amount}
+                                onChange={(e) => {
+                                  const copy = [...expenseLines];
+                                  if (copy[idx]) {
+                                    copy[idx].amount = e.target.value === '' ? '' : Number(e.target.value);
+                                    setExpenseLines(copy);
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+                                    e.preventDefault();
+                                    if (idx < expenseLines.length - 1) {
+                                      focusElementById(`field-pr-exp-head-${idx + 1}`);
+                                    } else if (Number(line.amount) > 0) {
+                                      handleAddExpenseLine(true);
+                                    } else {
+                                      focusElementById('btn-pr-submit', false);
+                                    }
+                                  }
+                                }}
+                                style={{ textAlign: 'right', fontWeight: 700 }}
+                              />
+                            </td>
+                            <td style={{ padding: '8px 10px', textAlign: 'center' }}>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                tabIndex={-1}
+                                data-skip-tab="true"
+                                onClick={() => handleRemoveExpenseLine(idx)}
+                                style={{ color: '#ef4444', borderColor: 'transparent', padding: '4px' }}
+                              >
+                                <IconTrash size={14} />
+                              </Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Calculated Total Banner */}
               <div
                 style={{
-                  padding: '24px',
-                  textAlign: 'center',
-                  background: 'var(--color-bg-secondary)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '14px 18px',
+                  background: 'linear-gradient(135deg, rgba(217, 119, 6, 0.08) 0%, rgba(245, 158, 11, 0.12) 100%)',
+                  border: '1px solid rgba(217, 119, 6, 0.3)',
                   borderRadius: '8px',
-                  border: '1px dashed var(--border-default)',
+                  marginTop: '14px',
+                  flexWrap: 'wrap',
+                  gap: '12px',
                 }}
               >
-                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>
-                  No expense lines added yet
+                <div>
+                  <span style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 600, letterSpacing: '0.5px' }}>
+                    Total PR Amount (Calculated Automatically)
+                  </span>
+                  <div style={{ fontSize: '22px', fontWeight: 900, color: '#d97706' }}>
+                    PKR {calculatedTotal.toLocaleString()}
+                  </div>
                 </div>
-                <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                  Click <strong>Add Expense Line</strong> above to enter expenses.
-                </div>
-              </div>
-            ) : (
-              <div style={{ border: '1px solid var(--border-default)', borderRadius: '8px', overflow: 'hidden' }}>
-                <table className="table" style={{ width: '100%', fontSize: '12px' }}>
-                  <thead>
-                    <tr style={{ background: 'var(--color-bg-secondary)' }}>
-                      <th style={{ padding: '8px 10px', textAlign: 'center', width: '35px' }}>#</th>
-                      <th style={{ padding: '8px 10px', textAlign: 'left', minWidth: '180px' }}>Expense Head *</th>
-                      <th style={{ padding: '8px 10px', textAlign: 'left', minWidth: '160px' }}>Sub-Category</th>
-                      <th style={{ padding: '8px 10px', textAlign: 'left', minWidth: '160px' }}>Expense Item / Target</th>
-                      <th style={{ padding: '8px 10px', textAlign: 'left', minWidth: '180px' }}>Description / Remarks (Expense Ledger)</th>
-                      <th style={{ padding: '8px 10px', textAlign: 'right', width: '130px' }}>Amount (PKR) *</th>
-                      <th style={{ padding: '8px 10px', textAlign: 'center', width: '45px' }}></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {expenseLines.map((line, idx) => {
-                      const curHead = expenseHeads.find((h) => h.id === line.expenseHeadId);
-                      const subCats = curHead?.subCategories || [];
-                      const curSub = subCats.find((s: any) => s.id === line.subCategoryId);
-                      const items = curSub?.items?.length ? curSub.items : (curHead?.items || []);
-
-                      return (
-                        <tr key={line.id || idx} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                          <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 600 }}>
-                            {idx + 1}
-                          </td>
-                          <td style={{ padding: '8px 10px' }}>
-                            <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-                              <select
-                                required
-                                value={line.expenseHeadId}
-                                onChange={(e) => {
-                                  const hId = e.target.value;
-                                  const head = expenseHeads.find((h) => h.id === hId);
-                                  const copy = [...expenseLines];
-                                  if (copy[idx]) {
-                                    copy[idx] = {
-                                      ...copy[idx],
-                                      expenseHeadId: hId,
-                                      headName: head?.name || '',
-                                      subCategoryId: '',
-                                      subCategoryName: '',
-                                      expenseItemId: '',
-                                      itemName: '',
-                                    };
-                                    setExpenseLines(copy);
-                                  }
-                                }}
-                                style={{
-                                  width: '100%',
-                                  padding: '6px 8px',
-                                  borderRadius: '6px',
-                                  border: '1px solid var(--border-default)',
-                                  fontSize: '12px',
-                                  fontWeight: 600,
-                                  backgroundColor: 'var(--bg-surface)',
-                                  color: 'var(--text-primary)',
-                                }}
-                              >
-                                <option value="">-- Select Expense Head * --</option>
-                                {expenseHeads.map((h) => (
-                                  <option key={h.id} value={h.id}>
-                                    {stripEntityCode(h.name)}
-                                  </option>
-                                ))}
-                              </select>
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                title="Quick Add Head"
-                                onClick={() => {
-                                  setQuickHeadRowIdx(idx);
-                                  setIsQuickHeadOpen(true);
-                                }}
-                                style={{ padding: '4px 8px', fontWeight: 700 }}
-                              >
-                                +
-                              </Button>
-                            </div>
-                          </td>
-                          <td style={{ padding: '8px 10px' }}>
-                            <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-                              <select
-                                value={line.subCategoryId}
-                                onChange={(e) => {
-                                  const scId = e.target.value;
-                                  const sub = subCats.find((s: any) => s.id === scId);
-                                  const copy = [...expenseLines];
-                                  if (copy[idx]) {
-                                    copy[idx] = {
-                                      ...copy[idx],
-                                      subCategoryId: scId,
-                                      subCategoryName: sub?.name || '',
-                                      expenseItemId: '',
-                                      itemName: '',
-                                    };
-                                    setExpenseLines(copy);
-                                  }
-                                }}
-                                disabled={!line.expenseHeadId}
-                                style={{
-                                  width: '100%',
-                                  padding: '6px 8px',
-                                  borderRadius: '6px',
-                                  border: '1px solid var(--border-default)',
-                                  fontSize: '12px',
-                                  fontWeight: 500,
-                                  backgroundColor: 'var(--bg-surface)',
-                                  color: 'var(--text-primary)',
-                                }}
-                              >
-                                <option value="">-- Optional Sub-Category --</option>
-                                {subCats.map((s: any) => (
-                                  <option key={s.id} value={s.id}>
-                                    {stripEntityCode(s.name)}
-                                  </option>
-                                ))}
-                              </select>
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                title="Quick Add Sub-Category"
-                                disabled={!line.expenseHeadId}
-                                onClick={() => {
-                                  setQuickSubCatHeadId(line.expenseHeadId);
-                                  setQuickSubCatRowIdx(idx);
-                                  setIsQuickSubCatOpen(true);
-                                }}
-                                style={{ padding: '4px 8px', fontWeight: 700 }}
-                              >
-                                +
-                              </Button>
-                            </div>
-                          </td>
-                          <td style={{ padding: '8px 10px' }}>
-                            <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-                              <select
-                                value={line.expenseItemId}
-                                onChange={(e) => {
-                                  const itId = e.target.value;
-                                  const item = items.find((it: any) => it.id === itId);
-                                  const copy = [...expenseLines];
-                                  if (copy[idx]) {
-                                    copy[idx] = {
-                                      ...copy[idx],
-                                      expenseItemId: itId,
-                                      itemName: item?.name || '',
-                                    };
-                                    setExpenseLines(copy);
-                                  }
-                                }}
-                                disabled={!line.expenseHeadId}
-                                style={{
-                                  width: '100%',
-                                  padding: '6px 8px',
-                                  borderRadius: '6px',
-                                  border: '1px solid var(--border-default)',
-                                  fontSize: '12px',
-                                  fontWeight: 500,
-                                  backgroundColor: 'var(--bg-surface)',
-                                  color: 'var(--text-primary)',
-                                }}
-                              >
-                                <option value="">-- Optional Item / Account --</option>
-                                {items.map((it: any) => (
-                                  <option key={it.id} value={it.id}>
-                                    {stripEntityCode(it.name)}
-                                  </option>
-                                ))}
-                              </select>
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                title="Quick Add Item"
-                                disabled={!line.expenseHeadId}
-                                onClick={() => {
-                                  setQuickItemHeadId(line.expenseHeadId);
-                                  setQuickItemSubCatId(line.subCategoryId || '');
-                                  setQuickItemRowIdx(idx);
-                                  setIsQuickItemOpen(true);
-                                }}
-                                style={{ padding: '4px 8px', fontWeight: 700 }}
-                              >
-                                +
-                              </Button>
-                            </div>
-                          </td>
-                          <td style={{ padding: '8px 10px' }}>
-                            <Input
-                              placeholder="e.g. Bilty / Cartage charges"
-                              value={line.description}
-                              onChange={(e) => {
-                                const copy = [...expenseLines];
-                                if (copy[idx]) {
-                                  copy[idx].description = e.target.value;
-                                  setExpenseLines(copy);
-                                }
-                              }}
-                            />
-                          </td>
-                          <td style={{ padding: '8px 10px' }}>
-                            <Input
-                              type="number"
-                              step="0.01"
-                              required
-                              placeholder="0.00"
-                              value={line.amount}
-                              onChange={(e) => {
-                                const copy = [...expenseLines];
-                                if (copy[idx]) {
-                                  copy[idx].amount = e.target.value === '' ? '' : Number(e.target.value);
-                                  setExpenseLines(copy);
-                                }
-                              }}
-                              style={{ textAlign: 'right', fontWeight: 700 }}
-                            />
-                          </td>
-                          <td style={{ padding: '8px 10px', textAlign: 'center' }}>
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => handleRemoveExpenseLine(idx)}
-                              style={{ color: '#ef4444', borderColor: 'transparent', padding: '4px' }}
-                            >
-                              <IconTrash size={14} />
-                            </Button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {/* Calculated Total Banner */}
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '14px 18px',
-                background: 'linear-gradient(135deg, rgba(217, 119, 6, 0.08) 0%, rgba(245, 158, 11, 0.12) 100%)',
-                border: '1px solid rgba(217, 119, 6, 0.3)',
-                borderRadius: '8px',
-                marginTop: '14px',
-                flexWrap: 'wrap',
-                gap: '12px',
-              }}
-            >
-              <div>
-                <span style={{ fontSize: '11px', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 600, letterSpacing: '0.5px' }}>
-                  Total PR Amount (Calculated Automatically)
-                </span>
-                <div style={{ fontSize: '22px', fontWeight: 900, color: '#d97706' }}>
-                  PKR {calculatedTotal.toLocaleString()}
-                </div>
-              </div>
-              <div style={{ textAlign: 'right', fontSize: '12px', color: 'var(--text-secondary)' }}>
-                <div>{expenseLines.filter((l) => Number(l.amount) > 0).length} expense item(s) entered</div>
-                <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginTop: '2px' }}>
-                  Credited to Dealer: {selectedDealer ? stripEntityCode(selectedDealer.name) : 'Selected Dealer'}
+                <div style={{ textAlign: 'right', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  <div>{expenseLines.filter((l) => Number(l.amount) > 0).length} expense item(s) entered</div>
+                  <div style={{ fontWeight: 600, color: 'var(--text-primary)', marginTop: '2px' }}>
+                    Credited to Dealer: {selectedDealer ? stripEntityCode(selectedDealer.name) : 'Selected Dealer'}
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
           ) : (
             /* Direct Total Banner for Cash / Bank */
             <div
@@ -1744,19 +1883,20 @@ const extractArray = (res: any): any[] => {
           {/* Action Buttons */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', flexWrap: 'wrap', gap: '10px' }}>
             <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-              💡 Form automatically resets & increments PR number upon saving for continuous entry.
+              💡 Keyboard-ready: Tab / Enter to navigate • Ctrl + Enter to Save &amp; Post (auto-resets for next PR).
             </span>
             <div style={{ display: 'flex', gap: '10px' }}>
-              <Button type="button" variant="secondary" onClick={() => setIsCreatePrOpen(false)}>
+              <Button type="button" variant="secondary" tabIndex={-1} data-skip-tab="true" onClick={() => setIsCreatePrOpen(false)}>
                 Done / Close
               </Button>
               <Button
+                id="btn-pr-submit"
                 type="submit"
                 variant="primary"
-                disabled={isSubmitting || !!prNumberError || calculatedTotal <= 0}
+                disabled={isSubmitting || !!prNumberError || effectivePrTotal <= 0}
                 style={{ background: '#d97706', borderColor: '#d97706', color: '#fff' }}
               >
-                <IconCheck size={14} /> {isSubmitting ? 'Posting...' : 'Save & Post PR (Reset Ready)'}
+                <IconCheck size={14} /> {isSubmitting ? 'Posting...' : 'Save & Post PR (Ctrl+Enter)'}
               </Button>
             </div>
           </div>

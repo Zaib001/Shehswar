@@ -86,10 +86,11 @@ export class ProvisionalReceiptsController {
   async getDealersByOfficer(
     @Query('companyId') companyId: string,
     @Query('officerId') officerId?: string,
+    @Query('search') search?: string,
     @Req() req?: any,
   ) {
     const resolvedCompanyId = companyId || req?.user?.companyId || req?.headers?.['x-company-id'];
-    return this.service.getDealersByOfficer(resolvedCompanyId, officerId);
+    return this.service.getDealersByOfficer(resolvedCompanyId, officerId, search);
   }
 
   @Get('expense-products')

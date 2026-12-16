@@ -83,18 +83,39 @@ export class InventoryService {
 
     const newQty = currentQty + quantityChange;
 
-    // 4. Upsert WarehouseStock
+    // 4. Upsert WarehouseStock with atomic conditional decrement for outbound movements (prevents concurrent overselling)
     if (stock) {
-      stock = await tx.warehouseStock.update({
-        where: { id: stock.id },
-        data: {
-          companyId: companyId || stock.companyId,
-          organizationId: organizationId || stock.organizationId,
-          quantityOnHand: newQty,
-          averageCost: newAvgCost,
-          lastUpdated: new Date(),
-        },
-      });
+      if (isOutbound) {
+        const absQty = Math.abs(quantityChange);
+        const guarded = await tx.warehouseStock.updateMany({
+          where: {
+            id: stock.id,
+            quantityOnHand: { gte: absQty },
+          },
+          data: {
+            quantityOnHand: { decrement: absQty },
+            lastUpdated: new Date(),
+          },
+        });
+        if (guarded.count === 0) {
+          throw new BadRequestException(
+            `Insufficient stock (concurrent transaction depleted inventory). Available: ${currentQty}, Required: ${absQty}`,
+          );
+        }
+        const refreshed = await tx.warehouseStock.findUnique({ where: { id: stock.id } });
+        if (refreshed) stock = refreshed;
+      } else {
+        stock = await tx.warehouseStock.update({
+          where: { id: stock.id },
+          data: {
+            companyId: companyId || stock.companyId,
+            organizationId: organizationId || stock.organizationId,
+            quantityOnHand: newQty,
+            averageCost: newAvgCost,
+            lastUpdated: new Date(),
+          },
+        });
+      }
     } else {
       try {
         stock = await tx.warehouseStock.create({

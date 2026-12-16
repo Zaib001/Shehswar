@@ -59,7 +59,7 @@ export class MobileController {
     private readonly pricingService: PricingService,
     private readonly provisionalReceiptsService: ProvisionalReceiptsService,
     private readonly prisma: PrismaService,
-  ) {}
+  ) { }
 
   // ============================
   // 1. MOBILE AUTH & USER CONTEXT (REQUIREMENT 27)
@@ -132,10 +132,11 @@ export class MobileController {
     @CurrentUser() user: AuthUser,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
+    @Query('search') search?: string,
   ) {
     const result = await this.salesService.findAllDealers(
       user.companyId,
-      { salesOfficerId: user.id },
+      { salesOfficerId: user.id, search },
       user,
     );
 
@@ -157,26 +158,26 @@ export class MobileController {
       }),
       dealerIds.length > 0
         ? this.prisma.salesInvoice.findMany({
-            where: {
-              companyId: user.companyId,
-              dealerId: { in: dealerIds },
-              postingStatus: 'POSTED',
-              isDeliveryChallan: { not: true },
-              ...(start || end ? { invoiceDate: dateFilter } : {}),
-            },
-            select: { dealerId: true, netAmount: true },
-          })
+          where: {
+            companyId: user.companyId,
+            dealerId: { in: dealerIds },
+            postingStatus: 'POSTED',
+            isDeliveryChallan: { not: true },
+            ...(start || end ? { invoiceDate: dateFilter } : {}),
+          },
+          select: { dealerId: true, netAmount: true },
+        })
         : Promise.resolve([]),
       dealerIds.length > 0
         ? this.prisma.salesReturn.findMany({
-            where: {
-              companyId: user.companyId,
-              dealerId: { in: dealerIds },
-              postingStatus: 'POSTED',
-              ...(start || end ? { returnDate: dateFilter } : {}),
-            },
-            select: { dealerId: true, netAmount: true },
-          })
+          where: {
+            companyId: user.companyId,
+            dealerId: { in: dealerIds },
+            postingStatus: 'POSTED',
+            ...(start || end ? { returnDate: dateFilter } : {}),
+          },
+          select: { dealerId: true, netAmount: true },
+        })
         : Promise.resolve([]),
     ]);
 
@@ -447,9 +448,9 @@ export class MobileController {
     const prNumber = `PR-MOB-${Date.now().toString().slice(-6)}`;
     const dealer = dto.dealerId
       ? await this.prisma.dealer.findUnique({
-          where: { id: dto.dealerId },
-          include: { territory: { include: { zone: true } } },
-        })
+        where: { id: dto.dealerId },
+        include: { territory: { include: { zone: true } } },
+      })
       : null;
 
     return this.provisionalReceiptsService.createProvisionalReceipt(
@@ -482,7 +483,10 @@ export class MobileController {
 
   @UseGuards(JwtAuthGuard)
   @Get('products')
-  async getProductsCatalog(@CurrentUser() user: AuthUser) {
-    return this.salesService.getProductsForSale(user.companyId);
+  async getProductsCatalog(
+    @CurrentUser() user: AuthUser,
+    @Query('warehouseId') warehouseId?: string,
+  ) {
+    return this.salesService.getProductsForSale(user.companyId, warehouseId || undefined);
   }
 }
