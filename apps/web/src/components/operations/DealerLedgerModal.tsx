@@ -8,7 +8,7 @@ import { ApiClient } from '../../lib/api-client';
 import { useCompany } from '../../context/company-context';
 import { resolveCompanyBranding } from '../../lib/company-branding';
 import { exportDealerLedgerToPdf } from '../../lib/pdf-export';
-import { stripEntityCode } from '../../lib/display-cleanup';
+import { stripEntityCode, formatDisplayRemarks } from '../../lib/display-cleanup';
 import { SourceDocumentDrillDownModal } from './SourceDocumentDrillDownModal';
 
 export interface DealerLedgerModalProps {
@@ -822,268 +822,297 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                           discountRupees: e.discountRupees || 0,
                         }];
 
+                    const rowSpanCount = itemsToRender.length;
+                    const rowBg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+                    const isPaymentRow =
+                      e.entryType?.includes('PAYMENT') ||
+                      e.entryType?.includes('RECEIPT') ||
+                      e.entryType === 'PR_ALLOCATION';
+
                     return (
-                      <tr
-                        key={e.id || idx}
-                        tabIndex={0}
-                        onDoubleClick={() => handleOpenSource(e)}
-                        onKeyDown={(ev) => {
-                          if (ev.key === 'Enter') handleOpenSource(e);
-                        }}
-                        style={{
-                          borderBottom: '1px solid #e2e8f0',
-                          backgroundColor: idx % 2 === 0 ? '#ffffff' : '#f8fafc',
-                          cursor: 'pointer',
-                        }}
-                        className="hover:bg-blue-50/70 focus:bg-blue-50 focus:outline-none transition-colors"
-                        title="Double-click or press Enter to inspect source document"
-                      >
-                        {/* # */}
-                        <td style={{ padding: '8px 10px', color: '#94a3b8', fontFamily: 'monospace', textAlign: 'center', verticalAlign: 'top' }}>
-                          {idx + 1}
-                        </td>
+                      <React.Fragment key={e.id || idx}>
+                        {itemsToRender.map((it, itemIdx) => {
+                          const isFirst = itemIdx === 0;
+                          const isLast = itemIdx === rowSpanCount - 1;
+                          const itemBorderBottom = isLast ? '1.5px solid #cbd5e1' : '1px dashed #e2e8f0';
+                          const hasCode = it.schemeCode && it.schemeCode !== '—';
+                          const hasPct = Number(it.discountPercent || 0) > 0;
+                          const hasRs = Number(it.discountRupees || 0) > 0;
+                          const cleanDesc = formatDisplayRemarks(it.description, '—');
 
-                        {/* Date */}
-                        <td style={{ padding: '8px 10px', color: '#334155', fontWeight: 500, whiteSpace: 'nowrap', verticalAlign: 'top' }}>
-                          {new Date(e.entryDate).toLocaleDateString('en-GB', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric',
-                          })}
-                        </td>
-
-                        {/* Voucher / Ref # as Small Code */}
-                        <td style={{ padding: '8px 10px', fontWeight: 700, fontFamily: 'monospace', verticalAlign: 'top' }}>
-                          <button
-                            type="button"
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              handleOpenSource(e);
-                            }}
-                            className="text-blue-700 hover:text-blue-900 hover:underline text-left font-bold"
-                            title={`Original Voucher: ${e.voucherNumber || '—'}`}
-                          >
-                            {formatSmallVoucherCode(e.voucherNumber)}
-                          </button>
-                        </td>
-
-                        {/* Type */}
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
-                          <span
-                            style={{
-                              display: 'inline-block',
-                              padding: '2px 6px',
-                              borderRadius: '4px',
-                              fontSize: '10px',
-                              fontWeight: 700,
-                              whiteSpace: 'nowrap',
-                              backgroundColor:
-                                e.entryType?.includes('REVERSAL') || e.isReversed
-                                  ? '#fef2f2'
-                                  : e.entryType?.includes('RETURN')
-                                  ? '#fef3c7'
-                                  : (e.entryType?.includes('SALE') && !e.entryType?.includes('RETURN')) || e.entryType === 'DEBIT'
-                                  ? '#eff6ff'
-                                  : e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT') || e.entryType === 'CREDIT'
-                                  ? '#ecfdf5'
-                                  : '#f1f5f9',
-                              color:
-                                e.entryType?.includes('REVERSAL') || e.isReversed
-                                  ? '#b91c1c'
-                                  : e.entryType?.includes('RETURN')
-                                  ? '#b45309'
-                                  : (e.entryType?.includes('SALE') && !e.entryType?.includes('RETURN')) || e.entryType === 'DEBIT'
-                                  ? '#1d4ed8'
-                                  : e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT') || e.entryType === 'CREDIT'
-                                  ? '#047857'
-                                  : '#475569',
-                            }}
-                          >
-                            {e.entryType?.replace(/_/g, ' ')}
-                          </span>
-                          {(e as any).postingMode === 'HISTORICAL' && (
-                            <span
-                              style={{
-                                display: 'inline-block',
-                                marginLeft: '4px',
-                                padding: '2px 5px',
-                                borderRadius: '4px',
-                                fontSize: '9px',
-                                fontWeight: 700,
-                                backgroundColor: '#ede9fe',
-                                color: '#6d28d9',
+                          return (
+                            <tr
+                              key={`${e.id || idx}-item-${itemIdx}`}
+                              tabIndex={isFirst ? 0 : -1}
+                              onDoubleClick={() => handleOpenSource(e)}
+                              onKeyDown={(ev) => {
+                                if (ev.key === 'Enter') handleOpenSource(e);
                               }}
-                              title={(e as any).migrationRef || 'Historical financial posting'}
-                            >
-                              HIST
-                            </span>
-                          )}
-                        </td>
-
-                        {/* Acknowledgement Status */}
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'center' }}>
-                          {(e.entryType === 'SALE_INVOICE' || e.entryType === 'SALES_INVOICE' || (e.salesInvoiceId && !e.entryType?.includes('RETURN') && !e.entryType?.includes('REVERSAL'))) ? (
-                            <span
                               style={{
-                                display: 'inline-block',
-                                padding: '2px 8px',
-                                borderRadius: '4px',
-                                fontSize: '10px',
-                                fontWeight: 700,
-                                backgroundColor: e.isAcknowledged ? '#dcfce7' : '#fef3c7',
-                                color: e.isAcknowledged ? '#15803d' : '#b45309',
-                                border: `1px solid ${e.isAcknowledged ? '#86efac' : '#fde68a'}`,
-                                whiteSpace: 'nowrap',
+                                borderBottom: itemBorderBottom,
+                                backgroundColor: rowBg,
+                                cursor: 'pointer',
                               }}
+                              className="hover:bg-blue-50/70 focus:bg-blue-50 focus:outline-none transition-colors"
+                              title="Double-click or press Enter to inspect source document"
                             >
-                              {e.isAcknowledged ? '✓ Received' : 'Pending'}
-                            </span>
-                          ) : (
-                            <span style={{ color: '#94a3b8', fontSize: '11px' }}>—</span>
-                          )}
-                        </td>
+                              {isFirst && (
+                                <>
+                                  {/* # */}
+                                  <td
+                                    rowSpan={rowSpanCount}
+                                    style={{
+                                      padding: '8px 10px',
+                                      color: '#94a3b8',
+                                      fontFamily: 'monospace',
+                                      textAlign: 'center',
+                                      verticalAlign: 'top',
+                                      borderBottom: '1.5px solid #cbd5e1',
+                                    }}
+                                  >
+                                    {idx + 1}
+                                  </td>
 
-                        {/* Product Name (Internal product codes hidden from display; still searchable) */}
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
-                          {itemsToRender.map((it, i) => (
-                            <div
-                              key={i}
-                              style={{
-                                padding: '2px 0',
-                                borderBottom: i < itemsToRender.length - 1 ? '1px dashed #e2e8f0' : 'none',
-                                fontWeight: 600,
-                                color: e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT') || e.entryType === 'PR_ALLOCATION' ? '#047857' : '#0f172a',
-                              }}
-                            >
-                              {stripEntityCode(it.productName)}
-                            </div>
-                          ))}
-                        </td>
+                                  {/* Date */}
+                                  <td
+                                    rowSpan={rowSpanCount}
+                                    style={{
+                                      padding: '8px 10px',
+                                      color: '#334155',
+                                      fontWeight: 500,
+                                      whiteSpace: 'nowrap',
+                                      verticalAlign: 'top',
+                                      borderBottom: '1.5px solid #cbd5e1',
+                                    }}
+                                  >
+                                    {new Date(e.entryDate).toLocaleDateString('en-GB', {
+                                      day: '2-digit',
+                                      month: 'short',
+                                      year: 'numeric',
+                                    })}
+                                  </td>
 
-                        {/* Description */}
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
-                          {itemsToRender.map((it, i) => (
-                            <div
-                              key={i}
-                              style={{
-                                padding: '2px 0',
-                                borderBottom: i < itemsToRender.length - 1 ? '1px dashed #e2e8f0' : 'none',
-                                color: '#475569',
-                                fontSize: '11.5px',
-                              }}
-                            >
-                              {it.description || '—'}
-                            </div>
-                          ))}
-                        </td>
+                                  {/* Voucher / Ref # as Small Code */}
+                                  <td
+                                    rowSpan={rowSpanCount}
+                                    style={{
+                                      padding: '8px 10px',
+                                      fontWeight: 700,
+                                      fontFamily: 'monospace',
+                                      verticalAlign: 'top',
+                                      borderBottom: '1.5px solid #cbd5e1',
+                                    }}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={(ev) => {
+                                        ev.stopPropagation();
+                                        handleOpenSource(e);
+                                      }}
+                                      className="text-blue-700 hover:text-blue-900 hover:underline text-left font-bold"
+                                      title={`Original Voucher: ${e.voucherNumber || '—'}`}
+                                    >
+                                      {formatSmallVoucherCode(e.voucherNumber)}
+                                    </button>
+                                  </td>
 
-                        {/* Pack Size */}
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
-                          {itemsToRender.map((it, i) => (
-                            <div
-                              key={i}
-                              style={{
-                                padding: '2px 0',
-                                borderBottom: i < itemsToRender.length - 1 ? '1px dashed #e2e8f0' : 'none',
-                                fontFamily: 'monospace',
-                                color: '#334155',
-                              }}
-                            >
-                              {it.packSize || '—'}
-                            </div>
-                          ))}
-                        </td>
+                                  {/* Type */}
+                                  <td
+                                    rowSpan={rowSpanCount}
+                                    style={{
+                                      padding: '8px 10px',
+                                      verticalAlign: 'top',
+                                      borderBottom: '1.5px solid #cbd5e1',
+                                    }}
+                                  >
+                                    <span
+                                      style={{
+                                        display: 'inline-block',
+                                        padding: '2px 6px',
+                                        borderRadius: '4px',
+                                        fontSize: '10px',
+                                        fontWeight: 700,
+                                        whiteSpace: 'nowrap',
+                                        backgroundColor:
+                                          e.entryType?.includes('REVERSAL') || e.isReversed
+                                            ? '#fef2f2'
+                                            : e.entryType?.includes('RETURN')
+                                            ? '#fef3c7'
+                                            : (e.entryType?.includes('SALE') && !e.entryType?.includes('RETURN')) || e.entryType === 'DEBIT'
+                                            ? '#eff6ff'
+                                            : e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT') || e.entryType === 'CREDIT'
+                                            ? '#ecfdf5'
+                                            : '#f1f5f9',
+                                        color:
+                                          e.entryType?.includes('REVERSAL') || e.isReversed
+                                            ? '#b91c1c'
+                                            : e.entryType?.includes('RETURN')
+                                            ? '#b45309'
+                                            : (e.entryType?.includes('SALE') && !e.entryType?.includes('RETURN')) || e.entryType === 'DEBIT'
+                                            ? '#1d4ed8'
+                                            : e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT') || e.entryType === 'CREDIT'
+                                            ? '#047857'
+                                            : '#475569',
+                                      }}
+                                    >
+                                      {e.entryType?.replace(/_/g, ' ')}
+                                    </span>
+                                    {(e as any).postingMode === 'HISTORICAL' && (
+                                      <span
+                                        style={{
+                                          display: 'inline-block',
+                                          marginLeft: '4px',
+                                          padding: '2px 5px',
+                                          borderRadius: '4px',
+                                          fontSize: '9px',
+                                          fontWeight: 700,
+                                          backgroundColor: '#ede9fe',
+                                          color: '#6d28d9',
+                                        }}
+                                        title={(e as any).migrationRef || 'Historical financial posting'}
+                                      >
+                                        HIST
+                                      </span>
+                                    )}
+                                  </td>
 
-                        {/* CTN */}
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'center' }}>
-                          {itemsToRender.map((it, i) => (
-                            <div
-                              key={i}
-                              style={{
-                                padding: '2px 0',
-                                borderBottom: i < itemsToRender.length - 1 ? '1px dashed #e2e8f0' : 'none',
-                                fontFamily: 'monospace',
-                                fontWeight: it.ctn && it.ctn !== '—' ? 700 : 400,
-                                color: it.ctn && it.ctn !== '—' ? '#0f172a' : '#94a3b8',
-                              }}
-                            >
-                              {it.ctn !== undefined && it.ctn !== null && it.ctn !== '—' ? Number(it.ctn).toLocaleString() : '—'}
-                            </div>
-                          ))}
-                        </td>
+                                  {/* Acknowledgement Status */}
+                                  <td
+                                    rowSpan={rowSpanCount}
+                                    style={{
+                                      padding: '8px 10px',
+                                      verticalAlign: 'top',
+                                      textAlign: 'center',
+                                      borderBottom: '1.5px solid #cbd5e1',
+                                    }}
+                                  >
+                                    {(e.entryType === 'SALE_INVOICE' || e.entryType === 'SALES_INVOICE' || (e.salesInvoiceId && !e.entryType?.includes('RETURN') && !e.entryType?.includes('REVERSAL'))) ? (
+                                      <span
+                                        style={{
+                                          display: 'inline-block',
+                                          padding: '2px 8px',
+                                          borderRadius: '4px',
+                                          fontSize: '10px',
+                                          fontWeight: 700,
+                                          backgroundColor: e.isAcknowledged ? '#dcfce7' : '#fef3c7',
+                                          color: e.isAcknowledged ? '#15803d' : '#b45309',
+                                          border: `1px solid ${e.isAcknowledged ? '#86efac' : '#fde68a'}`,
+                                          whiteSpace: 'nowrap',
+                                        }}
+                                      >
+                                        {e.isAcknowledged ? '✓ Received' : 'Pending'}
+                                      </span>
+                                    ) : (
+                                      <span style={{ color: '#94a3b8', fontSize: '11px' }}>—</span>
+                                    )}
+                                  </td>
+                                </>
+                              )}
 
-                        {/* Batch */}
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
-                          {itemsToRender.map((it, i) => (
-                            <div
-                              key={i}
-                              style={{
-                                padding: '2px 0',
-                                borderBottom: i < itemsToRender.length - 1 ? '1px dashed #e2e8f0' : 'none',
-                                fontFamily: 'monospace',
-                                fontSize: '11px',
-                                fontWeight: 600,
-                                color: it.batchNumber && it.batchNumber !== '—' ? '#0284c7' : '#94a3b8',
-                              }}
-                            >
-                              {it.batchNumber || '—'}
-                            </div>
-                          ))}
-                        </td>
-
-                        {/* Quantity */}
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'center' }}>
-                          {itemsToRender.map((it, i) => (
-                            <div
-                              key={i}
-                              style={{
-                                padding: '2px 0',
-                                borderBottom: i < itemsToRender.length - 1 ? '1px dashed #e2e8f0' : 'none',
-                                fontFamily: 'monospace',
-                                fontWeight: it.quantity && it.quantity !== '—' ? 700 : 400,
-                                color: it.quantity && it.quantity !== '—' ? '#0f172a' : '#94a3b8',
-                              }}
-                            >
-                              {it.quantity !== undefined && it.quantity !== null && it.quantity !== '—' && !isNaN(Number(it.quantity))
-                                ? Number(it.quantity).toLocaleString()
-                                : (it.quantity || '—')}
-                            </div>
-                          ))}
-                        </td>
-
-                        {/* Price (PKR) */}
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right' }}>
-                          {itemsToRender.map((it, i) => (
-                            <div
-                              key={i}
-                              style={{
-                                padding: '2px 0',
-                                borderBottom: i < itemsToRender.length - 1 ? '1px dashed #e2e8f0' : 'none',
-                                fontFamily: 'monospace',
-                                fontWeight: 600,
-                                color: Number(it.price) > 0 ? '#334155' : '#94a3b8',
-                              }}
-                            >
-                              {Number(it.price) > 0 ? Number(it.price).toLocaleString() : '—'}
-                            </div>
-                          ))}
-                        </td>
-
-                        {/* Scheme: code, discount in %, discount in rupees */}
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
-                          {itemsToRender.map((it, i) => {
-                            const hasCode = it.schemeCode && it.schemeCode !== '—';
-                            const hasPct = Number(it.discountPercent || 0) > 0;
-                            const hasRs = Number(it.discountRupees || 0) > 0;
-
-                            return (
-                              <div
-                                key={i}
+                              {/* Product Name (own row per item so long wrapping names stay aligned with every column!) */}
+                              <td
                                 style={{
-                                  padding: '2px 0',
-                                  borderBottom: i < itemsToRender.length - 1 ? '1px dashed #e2e8f0' : 'none',
+                                  padding: '6px 10px',
+                                  verticalAlign: 'top',
+                                  fontWeight: 600,
+                                  color: isPaymentRow ? '#047857' : '#0f172a',
+                                  wordBreak: 'break-word',
                                 }}
                               >
+                                {stripEntityCode(it.productName)}
+                              </td>
+
+                              {/* Description (clean formatted remarks — never raw JSON!) */}
+                              <td
+                                style={{
+                                  padding: '6px 10px',
+                                  verticalAlign: 'top',
+                                  color: '#475569',
+                                  fontSize: '11.5px',
+                                  wordBreak: 'break-word',
+                                  maxWidth: '220px',
+                                }}
+                              >
+                                {cleanDesc}
+                              </td>
+
+                              {/* Pack Size */}
+                              <td
+                                style={{
+                                  padding: '6px 10px',
+                                  verticalAlign: 'top',
+                                  fontFamily: 'monospace',
+                                  color: '#334155',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {it.packSize || '—'}
+                              </td>
+
+                              {/* CTN */}
+                              <td
+                                style={{
+                                  padding: '6px 10px',
+                                  verticalAlign: 'top',
+                                  textAlign: 'center',
+                                  fontFamily: 'monospace',
+                                  fontWeight: it.ctn && it.ctn !== '—' ? 700 : 400,
+                                  color: it.ctn && it.ctn !== '—' ? '#0f172a' : '#94a3b8',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {it.ctn !== undefined && it.ctn !== null && it.ctn !== '—' ? Number(it.ctn).toLocaleString() : '—'}
+                              </td>
+
+                              {/* Batch */}
+                              <td
+                                style={{
+                                  padding: '6px 10px',
+                                  verticalAlign: 'top',
+                                  fontFamily: 'monospace',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  color: it.batchNumber && it.batchNumber !== '—' ? '#0284c7' : '#94a3b8',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {it.batchNumber || '—'}
+                              </td>
+
+                              {/* Quantity */}
+                              <td
+                                style={{
+                                  padding: '6px 10px',
+                                  verticalAlign: 'top',
+                                  textAlign: 'center',
+                                  fontFamily: 'monospace',
+                                  fontWeight: it.quantity && it.quantity !== '—' ? 700 : 400,
+                                  color: it.quantity && it.quantity !== '—' ? '#0f172a' : '#94a3b8',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {it.quantity !== undefined && it.quantity !== null && it.quantity !== '—' && !isNaN(Number(it.quantity))
+                                  ? Number(it.quantity).toLocaleString()
+                                  : (it.quantity || '—')}
+                              </td>
+
+                              {/* Price (PKR) */}
+                              <td
+                                style={{
+                                  padding: '6px 10px',
+                                  verticalAlign: 'top',
+                                  textAlign: 'right',
+                                  fontFamily: 'monospace',
+                                  fontWeight: 600,
+                                  color: Number(it.price) > 0 ? '#334155' : '#94a3b8',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {Number(it.price) > 0 ? Number(it.price).toLocaleString() : '—'}
+                              </td>
+
+                              {/* Scheme: code, discount in %, discount in rupees */}
+                              <td style={{ padding: '6px 10px', verticalAlign: 'top' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
                                   {hasCode && (
                                     <span
@@ -1129,106 +1158,130 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                                     <span style={{ color: '#94a3b8', fontSize: '11px' }}>—</span>
                                   )}
                                 </div>
-                              </div>
-                            );
-                          })}
-                        </td>
+                              </td>
 
-                        {/* Debit */}
-                        <td
-                          style={{
-                            padding: '8px 10px',
-                            textAlign: 'right',
-                            fontFamily: 'monospace',
-                            fontWeight: debitNum > 0 ? 700 : 400,
-                            color: debitNum > 0 ? '#0f172a' : '#94a3b8',
-                            verticalAlign: 'top',
-                          }}
-                        >
-                          {debitNum > 0 ? debitNum.toLocaleString() : '—'}
-                        </td>
+                              {isFirst && (
+                                <>
+                                  {/* Debit */}
+                                  <td
+                                    rowSpan={rowSpanCount}
+                                    style={{
+                                      padding: '8px 10px',
+                                      textAlign: 'right',
+                                      fontFamily: 'monospace',
+                                      fontWeight: debitNum > 0 ? 700 : 400,
+                                      color: debitNum > 0 ? '#0f172a' : '#94a3b8',
+                                      verticalAlign: 'top',
+                                      borderBottom: '1.5px solid #cbd5e1',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                  >
+                                    {debitNum > 0 ? debitNum.toLocaleString() : '—'}
+                                  </td>
 
-                        {/* Credit */}
-                        <td
-                          style={{
-                            padding: '8px 10px',
-                            textAlign: 'right',
-                            fontFamily: 'monospace',
-                            fontWeight: creditNum > 0 ? 700 : 400,
-                            color: creditNum > 0 ? '#047857' : '#94a3b8',
-                            verticalAlign: 'top',
-                          }}
-                        >
-                          {creditNum > 0 ? creditNum.toLocaleString() : '—'}
-                        </td>
+                                  {/* Credit */}
+                                  <td
+                                    rowSpan={rowSpanCount}
+                                    style={{
+                                      padding: '8px 10px',
+                                      textAlign: 'right',
+                                      fontFamily: 'monospace',
+                                      fontWeight: creditNum > 0 ? 700 : 400,
+                                      color: creditNum > 0 ? '#047857' : '#94a3b8',
+                                      verticalAlign: 'top',
+                                      borderBottom: '1.5px solid #cbd5e1',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                  >
+                                    {creditNum > 0 ? creditNum.toLocaleString() : '—'}
+                                  </td>
 
-                        {/* Collection (Informational classification of eligible cash/bank/PR collections — clickable to open source voucher) */}
-                        <td
-                          style={{
-                            padding: '8px 10px',
-                            textAlign: 'right',
-                            fontFamily: 'monospace',
-                            fontWeight: collectionNum > 0 ? 800 : 400,
-                            color: collectionNum > 0 ? '#059669' : '#94a3b8',
-                            backgroundColor: collectionNum > 0 ? '#f0fdf4' : undefined,
-                            verticalAlign: 'top',
-                          }}
-                          title={
-                            collectionNum > 0
-                              ? 'Click to open source PR / Cash Receipt voucher'
-                              : e.collectionClassification === 'EXPENSE_ONLY_PR'
-                              ? 'Expense-only PR (not counted as cash collection)'
-                              : e.collectionClassification === 'ADJUSTMENT_PR'
-                              ? 'PR Adjustment (OTHER payment method)'
-                              : e.collectionClassification === 'REVERSED'
-                              ? 'Reversed payment/PR'
-                              : undefined
-                          }
-                        >
-                          {collectionNum > 0 ? (
-                            <button
-                              type="button"
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                handleOpenSource(e);
-                              }}
-                              className="text-emerald-700 hover:text-emerald-900 hover:underline font-extrabold"
-                            >
-                              {collectionNum.toLocaleString()}
-                            </button>
-                          ) : (
-                            '—'
-                          )}
-                        </td>
+                                  {/* Collection */}
+                                  <td
+                                    rowSpan={rowSpanCount}
+                                    style={{
+                                      padding: '8px 10px',
+                                      textAlign: 'right',
+                                      fontFamily: 'monospace',
+                                      fontWeight: collectionNum > 0 ? 800 : 400,
+                                      color: collectionNum > 0 ? '#059669' : '#94a3b8',
+                                      backgroundColor: collectionNum > 0 ? '#f0fdf4' : undefined,
+                                      verticalAlign: 'top',
+                                      borderBottom: '1.5px solid #cbd5e1',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                    title={
+                                      collectionNum > 0
+                                        ? 'Click to open source PR / Cash Receipt voucher'
+                                        : e.collectionClassification === 'EXPENSE_ONLY_PR'
+                                        ? 'Expense-only PR (not counted as cash collection)'
+                                        : e.collectionClassification === 'ADJUSTMENT_PR'
+                                        ? 'PR Adjustment (OTHER payment method)'
+                                        : e.collectionClassification === 'REVERSED'
+                                        ? 'Reversed payment/PR'
+                                        : undefined
+                                    }
+                                  >
+                                    {collectionNum > 0 ? (
+                                      <button
+                                        type="button"
+                                        onClick={(ev) => {
+                                          ev.stopPropagation();
+                                          handleOpenSource(e);
+                                        }}
+                                        className="text-emerald-700 hover:text-emerald-900 hover:underline font-extrabold"
+                                      >
+                                        {collectionNum.toLocaleString()}
+                                      </button>
+                                    ) : (
+                                      '—'
+                                    )}
+                                  </td>
 
-                        {/* Running Balance */}
-                        <td
-                          style={{
-                            padding: '8px 10px',
-                            textAlign: 'right',
-                            fontFamily: 'monospace',
-                            fontWeight: 800,
-                            color: balNum > 0 ? '#0f172a' : '#047857',
-                            verticalAlign: 'top',
-                          }}
-                        >
-                          {balNum.toLocaleString()} {balNum > 0 ? 'Dr' : 'Cr'}
-                        </td>
+                                  {/* Running Balance */}
+                                  <td
+                                    rowSpan={rowSpanCount}
+                                    style={{
+                                      padding: '8px 10px',
+                                      textAlign: 'right',
+                                      fontFamily: 'monospace',
+                                      fontWeight: 800,
+                                      color: balNum > 0 ? '#0f172a' : '#047857',
+                                      verticalAlign: 'top',
+                                      borderBottom: '1.5px solid #cbd5e1',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                  >
+                                    {balNum.toLocaleString()} {balNum > 0 ? 'Dr' : 'Cr'}
+                                  </td>
 
-                        {/* Trace */}
-                        <td style={{ padding: '8px 10px', textAlign: 'center', verticalAlign: 'top' }}>
-                          <button
-                            type="button"
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              handleOpenSource(e);
-                            }}
-                            className="px-2.5 py-1 text-[11px] font-semibold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded transition-colors"
-                          >
-                            View
-                          </button>
-                        </td>
-                      </tr>
+                                  {/* Trace */}
+                                  <td
+                                    rowSpan={rowSpanCount}
+                                    style={{
+                                      padding: '8px 10px',
+                                      textAlign: 'center',
+                                      verticalAlign: 'top',
+                                      borderBottom: '1.5px solid #cbd5e1',
+                                    }}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={(ev) => {
+                                        ev.stopPropagation();
+                                        handleOpenSource(e);
+                                      }}
+                                      className="px-2.5 py-1 text-[11px] font-semibold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded transition-colors"
+                                    >
+                                      View
+                                    </button>
+                                  </td>
+                                </>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>

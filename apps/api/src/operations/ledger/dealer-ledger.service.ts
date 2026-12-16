@@ -610,7 +610,10 @@ export class DealerLedgerService {
           return {
             productName: cleanName || 'Finished Product',
             productCode: fp?.productCode || '',
-            description: fp?.productType || fp?.grade || fp?.brand || e.salesInvoice?.commercialCondition || fp?.description || 'Finished Goods',
+            description: formatHistoricalRemark(
+              fp?.productType || fp?.grade || fp?.brand || e.salesInvoice?.commercialCondition || fp?.description,
+              'Finished Goods',
+            ),
             packSize: packRaw ? String(packRaw).trim() : '—',
             ppc,
             ctn,
@@ -636,7 +639,7 @@ export class DealerLedgerService {
                 return {
                   productName: stripInternalEntityCode(it.productName || 'Intercompany Product') || 'Intercompany Product',
                   productCode: it.productCode || '',
-                  description: it.description || 'Inter Company Sale',
+                  description: formatHistoricalRemark(it.description, 'Inter Company Sale'),
                   packSize: it.packSize || '—',
                   ppc,
                   ctn: Math.ceil(qty / ppc),
@@ -663,7 +666,7 @@ export class DealerLedgerService {
           return {
             productName: stripInternalEntityCode(it.productName || fp?.productName || 'Returned Product') || 'Returned Product',
             productCode: fp?.productCode || '',
-            description: it.reason || e.salesReturn?.reason || 'Sales Return',
+            description: formatHistoricalRemark(it.reason || e.salesReturn?.reason, 'Sales Return'),
             packSize: fp?.packSize?.name || it.packing || '—',
             ppc,
             ctn: Math.ceil(qty / ppc),

@@ -6,6 +6,7 @@ import { IconRefresh, IconDownload, IconFileText, IconEye } from '../icons';
 import { useToast } from '../../context/toast-context';
 import { ApiClient } from '../../lib/api-client';
 import { exportVendorLedgerToPdf, generateVendorLedgerHtml } from '../../lib/pdf-export';
+import { formatDisplayRemarks } from '../../lib/display-cleanup';
 import { SourceDocumentDrillDownModal } from '../operations/SourceDocumentDrillDownModal';
 
 export interface VendorLedgerModalProps {
@@ -560,7 +561,7 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
                           </button>
                         </td>
                         <td style={{ padding: '8px 12px', color: '#334155' }}>
-                          {e.description || 'Commercial Transaction'}
+                          {formatDisplayRemarks(e.description, 'Commercial Transaction')}
                         </td>
                         <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: debit > 0 ? '#16a34a' : '#94a3b8' }}>
                           {debit > 0 ? `PKR ${debit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
@@ -761,7 +762,7 @@ export const VendorLedgerModal: React.FC<VendorLedgerModalProps> = ({
               <div style={{ gridColumn: 'span 2', padding: '10px 12px', background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '6px' }}>
                 <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>Description / Remarks</div>
                 <div style={{ fontSize: '12.5px', color: '#1e293b', marginTop: '4px', lineHeight: 1.5 }}>
-                  {selectedPreviewEntry.description || 'Commercial Transaction Recorded in Accounts Payable Ledger'}
+                  {formatDisplayRemarks(selectedPreviewEntry.description, 'Commercial Transaction Recorded in Accounts Payable Ledger')}
                 </div>
               </div>
             </div>

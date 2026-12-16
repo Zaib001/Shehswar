@@ -101,23 +101,27 @@ export function formatDisplayRemarks(raw?: string | null, fallback = ''): string
   const text = String(raw).trim();
   if (!text) return fallback;
 
-  if (/^\[LEGACY-[^\]]+\]/i.test(text)) {
+  const isLegacyTagged = /^\[LEGACY-[^\]]+\]/i.test(text);
+  const looksLikeRawJson = text.startsWith('{') && text.endsWith('}');
+
+  if (isLegacyTagged || looksLikeRawJson) {
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
       try {
         const parsed = JSON.parse(jsonMatch[0]);
         const parts: string[] = [];
+        const isCreditNote = /^\[LEGACY-CNT/i.test(text) || fallback.toLowerCase().includes('return');
         const region = parsed?.invoice?.sourceRegion || parsed?.sourceRegion || parsed?.region;
-        const source = parsed?.source;
-        const periodStart = parsed?.periodStart;
-        const periodEnd = parsed?.periodEnd;
-        parts.push(region ? `Historical Import (${region})` : 'Historical Import');
+        const source = parsed?.source || parsed?.invoice?.sourceFile;
+        const label = isCreditNote ? 'Historical Sales Return' : 'Historical Import';
+        parts.push(region ? `${label} (${region})` : label);
         if (source) parts.push(`Source: ${source}`);
-        if (periodStart && periodEnd) parts.push(`Period: ${periodStart} to ${periodEnd}`);
         return stripEntityCode(parts.join(' • '), fallback);
       } catch {
         const prefixFree = text.replace(/^\[LEGACY-[^\]]+\]\s*/i, '').trim();
-        return prefixFree.startsWith('{') ? (fallback || 'Historical Import Record') : stripEntityCode(prefixFree, fallback);
+        return prefixFree.startsWith('{')
+          ? (fallback || 'Historical Import Record')
+          : stripEntityCode(prefixFree, fallback);
       }
     }
     return fallback || 'Historical Import Record';

@@ -1790,8 +1790,10 @@ export const exportSalesInvoiceToPdf = (
     }
     .items-table tbody td {
       padding: 6px 8px;
-      vertical-align: middle;
+      vertical-align: top;
       border-right: 1px solid #e2e8f0;
+      word-break: break-word;
+      overflow-wrap: break-word;
     }
     .items-table tbody td:last-child {
       border-right: none;
@@ -2851,8 +2853,10 @@ export const generatePurchaseInvoiceHtml = (invoice: PurchaseInvoiceExportData):
     }
     .items-table tbody td {
       padding: 6px 8px;
-      vertical-align: middle;
+      vertical-align: top;
       border-right: 1px solid #e2e8f0;
+      word-break: break-word;
+      overflow-wrap: break-word;
     }
     .items-table tbody td:last-child {
       border-right: none;
@@ -3578,15 +3582,21 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
       text-align: right;
     }
     .ledger-table tbody tr {
-      border-bottom: 1px solid #e2e8f0;
+      border-bottom: 1px dashed #cbd5e1;
+      page-break-inside: avoid;
     }
-    .ledger-table tbody tr:nth-child(even) {
-      background: #f8fafc;
+    .ledger-table tbody tr.voucher-end {
+      border-bottom: 1.5px solid #94a3b8;
     }
     .ledger-table tbody td {
-      padding: 6px 8px;
-      vertical-align: middle;
+      padding: 5px 6px;
+      vertical-align: top;
       border-right: 1px solid #e2e8f0;
+      word-break: break-word;
+      overflow-wrap: break-word;
+    }
+    .ledger-table tbody td.voucher-cell {
+      border-bottom: 1.5px solid #94a3b8;
     }
     .ledger-table tbody td:last-child {
       border-right: none;
@@ -3770,7 +3780,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
                 No ledger transactions found for the specified period.
               </td>
             </tr>
-          ` : entries.map((entry) => {
+          ` : entries.map((entry, entryIdx) => {
     const dateStr = new Date(entry.entryDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
     const debitNum = Number(entry.debit || 0);
     const creditNum = Number(entry.credit || 0);
@@ -3778,6 +3788,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
     const balNum = Number(entry.runningBalance || 0);
     const balType = balNum >= 0 ? 'Dr' : 'Cr';
     const smallVoucher = formatSmallPdfVoucher(entry.voucherNumber);
+    const rowBg = entryIdx % 2 === 0 ? '#ffffff' : '#f8fafc';
 
     const itemsToRender = (Array.isArray(entry.items) && entry.items.length > 0)
       ? entry.items
@@ -3794,47 +3805,50 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
           discountRupees: entry.discountRupees || 0,
         }];
 
-    const prodNamesHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-weight: 600;">${stripEntityCode(it.productName)}</div>`).join('');
-    const descHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-size: 7.2pt; color: #475569;">${stripEntityCode(it.description || '—')}</div>`).join('');
-    const packHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-family: monospace;">${it.packSize || '—'}</div>`).join('');
-    const ctnHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-family: monospace; font-weight: 700; text-align: center;">${it.ctn !== undefined && it.ctn !== null && it.ctn !== '—' ? Number(it.ctn).toLocaleString() : '—'}</div>`).join('');
-    const batchHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-family: monospace; font-size: 7pt; color: #0284c7;">${it.batchNumber || '—'}</div>`).join('');
-    const qtyHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-family: monospace; font-weight: 700; text-align: center;">${it.quantity !== undefined && it.quantity !== null && it.quantity !== '—' && !isNaN(Number(it.quantity)) ? Number(it.quantity).toLocaleString() : (it.quantity || '—')}</div>`).join('');
-    const priceHtml = itemsToRender.map((it, i) => `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}; font-family: monospace; text-align: right;">${Number(it.price) > 0 ? Number(it.price).toLocaleString() : '—'}</div>`).join('');
-    const schemeHtml = itemsToRender.map((it, i) => {
+    const rowSpanCount = itemsToRender.length;
+    const ackHtml = (entry as any).isAcknowledged
+      ? '<span style="color: #15803d; font-weight: 700; background: #dcfce7; padding: 1px 4px; border-radius: 3px; font-size: 6.5pt;">✓ Received</span>'
+      : (entry.entryType === 'SALE_INVOICE' || entry.entryType === 'SALES_INVOICE'
+        ? '<span style="color: #b45309; font-weight: 700; background: #fef3c7; padding: 1px 4px; border-radius: 3px; font-size: 6.5pt;">Pending</span>'
+        : '<span style="color: #94a3b8; font-size: 7pt;">—</span>');
+
+    return itemsToRender.map((it, i) => {
+      const isFirst = i === 0;
+      const isLast = i === rowSpanCount - 1;
       const codePart = it.schemeCode && it.schemeCode !== '—' ? `<span style="font-weight: 700; color: #1d4ed8; background: #eff6ff; padding: 1px 4px; border-radius: 3px; font-size: 6.8pt;">${it.schemeCode}</span>` : '';
       const pctPart = Number(it.discountPercent || 0) > 0 ? `<span style="font-weight: 700; color: #047857; font-size: 7pt;">${it.discountPercent}%</span>` : '';
       const rsPart = Number(it.discountRupees || 0) > 0 ? `<span style="font-size: 6.8pt; color: #059669;">Rs.${Number(it.discountRupees).toLocaleString()}</span>` : '';
-      const content = [codePart, pctPart, rsPart].filter(Boolean).join(' ') || '<span style="color: #94a3b8;">—</span>';
-      return `<div style="${i < itemsToRender.length - 1 ? 'border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px; margin-bottom: 2px;' : ''}">${content}</div>`;
-    }).join('');
+      const schemeContent = [codePart, pctPart, rsPart].filter(Boolean).join(' ') || '<span style="color: #94a3b8;">—</span>';
+      const cleanDesc = formatDisplayRemarks(it.description, '—');
+      const ctnText = it.ctn !== undefined && it.ctn !== null && it.ctn !== '—' ? Number(it.ctn).toLocaleString() : '—';
+      const qtyText = it.quantity !== undefined && it.quantity !== null && it.quantity !== '—' && !isNaN(Number(it.quantity)) ? Number(it.quantity).toLocaleString() : (it.quantity || '—');
+      const priceText = Number(it.price) > 0 ? Number(it.price).toLocaleString() : '—';
 
-    return `
-              <tr>
-                <td class="text-center mono" style="color: #475569; vertical-align: top;">${dateStr}</td>
-                <td class="mono" style="font-weight: 700; color: #1d4ed8; vertical-align: top;" title="${entry.voucherNumber || ''}">${smallVoucher}</td>
-                <td style="vertical-align: top;"><span style="font-weight: 600; font-size: 7.2pt;">${entry.entryType}</span></td>
-                <td style="vertical-align: top;" class="text-center">
-                  ${(entry as any).isAcknowledged
-                    ? '<span style="color: #15803d; font-weight: 700; background: #dcfce7; padding: 1px 4px; border-radius: 3px; font-size: 6.5pt;">✓ Received</span>'
-                    : (entry.entryType?.includes('SALE')
-                      ? '<span style="color: #b45309; font-weight: 700; background: #fef3c7; padding: 1px 4px; border-radius: 3px; font-size: 6.5pt;">Pending</span>'
-                      : '<span style="color: #94a3b8; font-size: 7pt;">—</span>')}
-                </td>
-                <td style="vertical-align: top;">${prodNamesHtml}</td>
-                <td style="vertical-align: top;">${descHtml}</td>
-                <td style="vertical-align: top;">${packHtml}</td>
-                <td style="vertical-align: top;" class="text-center">${ctnHtml}</td>
-                <td style="vertical-align: top;">${batchHtml}</td>
-                <td style="vertical-align: top;" class="text-center">${qtyHtml}</td>
-                <td style="vertical-align: top;" class="text-right">${priceHtml}</td>
-                <td style="vertical-align: top;">${schemeHtml}</td>
-                <td class="text-right mono" style="vertical-align: top;">${debitNum > 0 ? debitNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
-                <td class="text-right mono" style="vertical-align: top;">${creditNum > 0 ? creditNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
-                <td class="text-right mono" style="vertical-align: top; color: #047857; font-weight: 700;">${collectionNum > 0 ? collectionNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
-                <td class="text-right mono" style="font-weight: 700; vertical-align: top;">${Math.abs(balNum).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${balType}</td>
+      return `
+              <tr class="${isLast ? 'voucher-end' : ''}" style="background: ${rowBg};">
+                ${isFirst ? `
+                <td rowspan="${rowSpanCount}" class="text-center mono voucher-cell" style="color: #475569; white-space: nowrap;">${dateStr}</td>
+                <td rowspan="${rowSpanCount}" class="mono voucher-cell" style="font-weight: 700; color: #1d4ed8; white-space: nowrap;" title="${entry.voucherNumber || ''}">${smallVoucher}</td>
+                <td rowspan="${rowSpanCount}" class="voucher-cell"><span style="font-weight: 600; font-size: 7.2pt;">${entry.entryType.replace(/_/g, ' ')}</span></td>
+                <td rowspan="${rowSpanCount}" class="text-center voucher-cell">${ackHtml}</td>
+                ` : ''}
+                <td style="font-weight: 600; color: #0f172a;">${stripEntityCode(it.productName)}</td>
+                <td style="font-size: 7.2pt; color: #475569;">${cleanDesc}</td>
+                <td class="mono" style="white-space: nowrap;">${it.packSize || '—'}</td>
+                <td class="text-center mono" style="font-weight: 700; white-space: nowrap;">${ctnText}</td>
+                <td class="mono" style="font-size: 7pt; color: #0284c7; white-space: nowrap;">${it.batchNumber || '—'}</td>
+                <td class="text-center mono" style="font-weight: 700; white-space: nowrap;">${qtyText}</td>
+                <td class="text-right mono" style="white-space: nowrap;">${priceText}</td>
+                <td>${schemeContent}</td>
+                ${isFirst ? `
+                <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="white-space: nowrap;">${debitNum > 0 ? debitNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
+                <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="white-space: nowrap;">${creditNum > 0 ? creditNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
+                <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="color: #047857; font-weight: 700; white-space: nowrap;">${collectionNum > 0 ? collectionNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
+                <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="font-weight: 700; white-space: nowrap;">${Math.abs(balNum).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${balType}</td>
+                ` : ''}
               </tr>
             `;
+    }).join('');
   }).join('')}
         </tbody>
         <tfoot>
@@ -4222,15 +4236,21 @@ export const generateVendorLedgerHtml = (data: VendorLedgerExportData): string =
       border-right: none;
     }
     .ledger-table tbody tr {
-      border-bottom: 1px solid #e2e8f0;
+      border-bottom: 1px dashed #cbd5e1;
+      page-break-inside: avoid;
     }
-    .ledger-table tbody tr:nth-child(even) {
-      background: #f8fafc;
+    .ledger-table tbody tr.voucher-end {
+      border-bottom: 1.5px solid #94a3b8;
     }
     .ledger-table tbody td {
-      padding: 6px 8px;
-      vertical-align: middle;
+      padding: 5px 6px;
+      vertical-align: top;
       border-right: 1px solid #e2e8f0;
+      word-break: break-word;
+      overflow-wrap: break-word;
+    }
+    .ledger-table tbody td.voucher-cell {
+      border-bottom: 1.5px solid #94a3b8;
     }
     .ledger-table tbody td:last-child {
       border-right: none;
@@ -4431,7 +4451,7 @@ export const generateVendorLedgerHtml = (data: VendorLedgerExportData): string =
                 <td class="text-center mono" style="color: #475569;">${dateStr}</td>
                 <td><span style="font-weight: 600;">${entry.entryType.replace(/_/g, ' ')}</span></td>
                 <td class="mono" style="font-weight: 600;">${entry.voucherNumber || '—'}</td>
-                <td style="color: #334155; font-size: 7.5pt;">${entry.description || 'Commercial Procurement Transaction'}</td>
+                <td style="color: #334155; font-size: 7.5pt;">${formatDisplayRemarks(entry.description, 'Commercial Procurement Transaction')}</td>
                 <td class="text-right mono">${debitNum > 0 ? debitNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
                 <td class="text-right mono">${creditNum > 0 ? creditNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
                 <td class="text-right mono" style="font-weight: 700;">${Math.abs(balNum).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${balType}</td>
