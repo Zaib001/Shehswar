@@ -1,5 +1,5 @@
 import { resolveCompanyBranding } from './company-branding';
-import { stripEntityCode } from './display-cleanup';
+import { stripEntityCode, formatDisplayRemarks } from './display-cleanup';
 
 export interface BomExportData {
   formulaCode: string;
@@ -2104,7 +2104,7 @@ export const exportSalesInvoiceToPdf = (
             <div class="words-label">DISPATCH & RECEIPT VERIFICATION:</div>
             <div class="words-val">All goods described above are dispatched in good condition with factory seals intact. Dispatched without commercial valuation on this slip.</div>
           </div>
-          ${invoice.notes ? `<div style="margin-top: 6px; padding-top: 4px; border-top: 1px dashed #cbd5e1; color: #475569; font-size: 7.2pt;"><strong>Notes:</strong> ${invoice.notes}</div>` : ''}
+          ${invoice.notes ? `<div style="margin-top: 6px; padding-top: 4px; border-top: 1px dashed #cbd5e1; color: #475569; font-size: 7.2pt;"><strong>Notes:</strong> ${formatDisplayRemarks(invoice.notes)}</div>` : ''}
         </div>
         <div class="totals-box">
           <div class="totals-row">
@@ -2129,7 +2129,7 @@ export const exportSalesInvoiceToPdf = (
             <div class="words-label">AMOUNT IN WORDS:</div>
             <div class="words-val">${amountInWords}</div>
           </div>
-          ${invoice.notes ? `<div style="margin-top: 6px; padding-top: 4px; border-top: 1px dashed #cbd5e1; color: #475569; font-size: 7.2pt;"><strong>Notes:</strong> ${invoice.notes}</div>` : ''}
+          ${invoice.notes ? `<div style="margin-top: 6px; padding-top: 4px; border-top: 1px dashed #cbd5e1; color: #475569; font-size: 7.2pt;"><strong>Notes:</strong> ${formatDisplayRemarks(invoice.notes)}</div>` : ''}
         </div>
 
         <div class="totals-box">
@@ -3104,7 +3104,7 @@ export const generatePurchaseInvoiceHtml = (invoice: PurchaseInvoiceExportData):
             <div class="words-label">AMOUNT IN WORDS:</div>
             <div class="words-val">${amountInWords}</div>
           </div>
-          ${invoice.notes ? `<div style="margin-top: 6px; padding-top: 4px; border-top: 1px dashed #cbd5e1; color: #475569; font-size: 7.2pt;"><strong>Notes:</strong> ${invoice.notes}</div>` : ''}
+          ${invoice.notes ? `<div style="margin-top: 6px; padding-top: 4px; border-top: 1px dashed #cbd5e1; color: #475569; font-size: 7.2pt;"><strong>Notes:</strong> ${formatDisplayRemarks(invoice.notes)}</div>` : ''}
         </div>
 
         <div class="totals-box">
@@ -7012,7 +7012,7 @@ export const exportSourceDocumentToPdf = (doc: SourceDocumentExportData) => {
         <div class="meta-row"><span class="meta-label">Document Date:</span><span class="meta-value">${formattedDate}</span></div>
         <div class="meta-row"><span class="meta-label">Reference / Bill #:</span><span class="meta-value">${doc.reference || doc.sourceNumber}</span></div>
         <div class="meta-row"><span class="meta-label">Printed On:</span><span class="meta-value">${printDate}</span></div>
-        ${doc.notes ? `<div class="meta-row"><span class="meta-label">Remarks:</span><span class="meta-value">${doc.notes}</span></div>` : ''}
+        ${doc.notes ? `<div class="meta-row"><span class="meta-label">Remarks:</span><span class="meta-value">${formatDisplayRemarks(doc.notes)}</span></div>` : ''}
       </div>
     </div>
 

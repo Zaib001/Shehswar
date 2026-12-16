@@ -15,6 +15,7 @@ import { IconFileText, IconPrinter } from '../icons';
 import { useCompany } from '../../context/company-context';
 import { resolveCompanyBranding } from '../../lib/company-branding';
 import { exportSalesInvoiceToPdf, exportMultiFormatSalesInvoicesToPdf, SalesInvoiceExportData, convertNumberToWordsPKR } from '../../lib/pdf-export';
+import { formatDisplayRemarks } from '../../lib/display-cleanup';
 
 interface SalesInvoiceModalProps {
   isOpen: boolean;
@@ -323,6 +324,12 @@ export const SalesInvoiceModal: React.FC<SalesInvoiceModalProps> = ({
               </div>
               <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
                 Date: {formattedDate} • Status: <strong style={{ color: '#0f172a' }}>{invoice.postingStatus}</strong>
+                {((invoice as any).financialPostingStatus || (invoice as any).inventoryPostingStatus) && (
+                  <span>
+                    {' '}• Fin: <strong>{(invoice as any).financialPostingStatus || 'PENDING'}</strong> • Inv:{' '}
+                    <strong>{(invoice as any).inventoryPostingStatus || 'PENDING'}</strong>
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -630,7 +637,7 @@ export const SalesInvoiceModal: React.FC<SalesInvoiceModalProps> = ({
                 </div>
                 {invoice.notes && (
                   <div style={{ marginTop: '8px', paddingTop: '6px', borderTop: '1px dashed #cbd5e1', color: '#475569', fontSize: '11px' }}>
-                    <strong>Notes:</strong> {invoice.notes}
+                    <strong>Notes:</strong> {formatDisplayRemarks(invoice.notes)}
                   </div>
                 )}
               </div>
@@ -692,7 +699,7 @@ export const SalesInvoiceModal: React.FC<SalesInvoiceModalProps> = ({
                 </div>
                 {invoice.notes && (
                   <div style={{ marginTop: '8px', paddingTop: '6px', borderTop: '1px dashed #cbd5e1', color: '#475569', fontSize: '11px' }}>
-                    <strong>Notes:</strong> {invoice.notes}
+                    <strong>Notes:</strong> {formatDisplayRemarks(invoice.notes)}
                   </div>
                 )}
               </div>

@@ -109,11 +109,17 @@ export class EmployeeCostService {
     if (filters?.endDate) dateFilter.lte = filters.endDate;
 
     const invoiceWhere: any = {
-      postingStatus: 'POSTED',
-      OR: [
-        { salesOfficerId: { in: userIds } },
-        ...(userIds.length > 0 ? [{ salesOrder: { salesOfficerId: { in: userIds } } }] : []),
+      AND: [
+        { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+        { financialPostingStatus: { not: 'REVERSED' } },
+        {
+          OR: [
+            { salesOfficerId: { in: userIds } },
+            ...(userIds.length > 0 ? [{ salesOrder: { salesOfficerId: { in: userIds } } }] : []),
+          ],
+        },
       ],
+      isDeliveryChallan: { not: true },
     };
     if (filters?.companyId) invoiceWhere.companyId = filters.companyId;
     if (filters?.startDate || filters?.endDate) invoiceWhere.invoiceDate = dateFilter;
@@ -135,7 +141,10 @@ export class EmployeeCostService {
     if (invoiceIds.length > 0) {
       const returns = await this.prisma.salesReturn.findMany({
         where: {
-          postingStatus: 'POSTED',
+          AND: [
+            { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+            { financialPostingStatus: { not: 'REVERSED' } },
+          ],
           salesInvoiceId: { in: invoiceIds },
           ...(filters?.companyId ? { companyId: filters.companyId } : {}),
           ...(filters?.startDate || filters?.endDate ? { returnDate: dateFilter } : {}),
@@ -569,7 +578,10 @@ export class EmployeeCostService {
             where: {
               companyId,
               dealerId: { in: assignedDealerIds },
-              postingStatus: 'POSTED',
+              AND: [
+                { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+                { financialPostingStatus: { not: 'REVERSED' } },
+              ],
               isDeliveryChallan: { not: true },
               ...(hasDateRange ? { invoiceDate: dateFilterObj } : {}),
             },
@@ -581,7 +593,10 @@ export class EmployeeCostService {
             where: {
               companyId,
               dealerId: { in: assignedDealerIds },
-              postingStatus: 'POSTED',
+              AND: [
+                { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+                { financialPostingStatus: { not: 'REVERSED' } },
+              ],
               ...(hasDateRange ? { returnDate: dateFilterObj } : {}),
             },
             select: { dealerId: true, netAmount: true },

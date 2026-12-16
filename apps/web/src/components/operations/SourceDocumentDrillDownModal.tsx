@@ -8,6 +8,7 @@ import { useAuth } from '../../context/auth-context';
 import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { exportSourceDocumentToPdf } from '../../lib/pdf-export';
+import { formatDisplayRemarks } from '../../lib/display-cleanup';
 
 export interface SourceDocumentDrillDownModalProps {
   isOpen: boolean;
@@ -997,7 +998,7 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
                   />
                 ) : (
                   <p style={{ margin: 0, fontSize: '12px', color: '#475569', fontStyle: doc.notes ? 'normal' : 'italic' }}>
-                    {doc.notes || 'No remarks provided for this transaction.'}
+                    {formatDisplayRemarks(doc.notes, 'No remarks provided for this transaction.')}
                   </p>
                 )}
               </div>

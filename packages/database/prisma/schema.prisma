@@ -2410,14 +2410,30 @@ model SalesInvoice {
   dealerId       String    @db.Uuid
   warehouseId    String    @db.Uuid
   invoiceDate    DateTime  @db.Timestamptz(6)
-  postingStatus  String    @default("DRAFT") @db.VarChar(50) // DRAFT, POSTED, CANCELLED
-  grossAmount    Decimal   @default(0) @db.Decimal(18, 4)
-  discountAmount Decimal   @default(0) @db.Decimal(18, 4)
-  taxAmount      Decimal   @default(0) @db.Decimal(18, 4)
-  netAmount      Decimal   @default(0) @db.Decimal(18, 4)
-  notes          String?   @db.Text
-  createdById    String?   @db.VarChar(100)
-  postedAt       DateTime? @db.Timestamptz(6)
+  postingStatus           String    @default("DRAFT") @db.VarChar(50) // DRAFT, POSTED, CANCELLED
+  financialPostingStatus  String    @default("PENDING") @db.VarChar(50) // PENDING, POSTED, REVERSED
+  inventoryPostingStatus  String    @default("PENDING") @db.VarChar(50) // PENDING, POSTED, REVERSED
+  grossAmount             Decimal   @default(0) @db.Decimal(18, 4)
+  discountAmount          Decimal   @default(0) @db.Decimal(18, 4)
+  taxAmount               Decimal   @default(0) @db.Decimal(18, 4)
+  netAmount               Decimal   @default(0) @db.Decimal(18, 4)
+  notes                   String?   @db.Text
+  createdById             String?   @db.VarChar(100)
+  postedAt                DateTime? @db.Timestamptz(6)
+  financialPostedAt       DateTime? @db.Timestamptz(6)
+  financialPostedById     String?   @db.VarChar(100)
+  inventoryPostedAt       DateTime? @db.Timestamptz(6)
+  inventoryPostedById     String?   @db.VarChar(100)
+  financialReversedAt     DateTime? @db.Timestamptz(6)
+  financialReversedById   String?   @db.VarChar(100)
+  financialReversalReason String?   @db.Text
+  inventoryReversedAt     DateTime? @db.Timestamptz(6)
+  inventoryReversedById   String?   @db.VarChar(100)
+  inventoryReversalReason String?   @db.Text
+  postingMode             String?   @db.VarChar(50) // NORMAL, HISTORICAL
+  migrationRef            String?   @db.VarChar(150)
+  postingInconsistent     Boolean   @default(false)
+  postingAuditNotes       String?   @db.Text
 
   // ─────────────────────────────────────────────────────────
   // IMMUTABLE MARKET ATTRIBUTION SNAPSHOT AT TIME OF POSTING
@@ -2462,6 +2478,9 @@ model SalesInvoice {
   @@unique([companyId, invoiceNumber])
   @@index([organizationId])
   @@index([companyId, postingStatus])
+  @@index([companyId, financialPostingStatus])
+  @@index([companyId, inventoryPostingStatus])
+  @@index([migrationRef])
   @@index([dealerId])
   @@index([salesOfficerId])
   @@index([territoryId])
@@ -2507,12 +2526,29 @@ model SalesReturn {
   dealerId       String    @db.Uuid
   warehouseId    String    @db.Uuid
   returnDate     DateTime  @db.Timestamptz(6)
-  postingStatus  String    @default("DRAFT") @db.VarChar(50) // DRAFT, POSTED
-  netAmount      Decimal   @default(0) @db.Decimal(18, 4)
-  reason         String?   @db.Text
-  postedAt       DateTime? @db.Timestamptz(6)
-  createdAt      DateTime  @default(now()) @db.Timestamptz(6)
-  updatedAt      DateTime  @updatedAt @db.Timestamptz(6)
+  postingStatus           String    @default("DRAFT") @db.VarChar(50) // DRAFT, POSTED
+  financialPostingStatus  String    @default("PENDING") @db.VarChar(50) // PENDING, POSTED, REVERSED
+  inventoryPostingStatus  String    @default("PENDING") @db.VarChar(50) // PENDING, POSTED, REVERSED
+  netAmount               Decimal   @default(0) @db.Decimal(18, 4)
+  reason                  String?   @db.Text
+  createdById             String?   @db.VarChar(100)
+  postedAt                DateTime? @db.Timestamptz(6)
+  financialPostedAt       DateTime? @db.Timestamptz(6)
+  financialPostedById     String?   @db.VarChar(100)
+  inventoryPostedAt       DateTime? @db.Timestamptz(6)
+  inventoryPostedById     String?   @db.VarChar(100)
+  financialReversedAt     DateTime? @db.Timestamptz(6)
+  financialReversedById   String?   @db.VarChar(100)
+  financialReversalReason String?   @db.Text
+  inventoryReversedAt     DateTime? @db.Timestamptz(6)
+  inventoryReversedById   String?   @db.VarChar(100)
+  inventoryReversalReason String?   @db.Text
+  postingMode             String?   @db.VarChar(50) // NORMAL, HISTORICAL
+  migrationRef            String?   @db.VarChar(150)
+  postingInconsistent     Boolean   @default(false)
+  postingAuditNotes       String?   @db.Text
+  createdAt               DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt               DateTime  @updatedAt @db.Timestamptz(6)
 
   organization        Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   company             Company             @relation(fields: [companyId], references: [id], onDelete: Restrict)
@@ -2526,6 +2562,9 @@ model SalesReturn {
   @@unique([companyId, voucherNumber])
   @@index([organizationId])
   @@index([companyId])
+  @@index([companyId, financialPostingStatus])
+  @@index([companyId, inventoryPostingStatus])
+  @@index([migrationRef])
   @@map("sales_returns")
 }
 
@@ -2661,11 +2700,16 @@ model StockLedgerEntry {
   salesInvoiceId    String?          @db.Uuid
   salesReturn       SalesReturn?     @relation(fields: [salesReturnId], references: [id], onDelete: SetNull)
   salesReturnId     String?          @db.Uuid
+  isReversed        Boolean          @default(false)
+  reversedAt        DateTime?        @db.Timestamptz(6)
+  reversedById      String?          @db.VarChar(100)
+  reversedEntryId   String?          @db.Uuid
 
   @@index([organizationId])
   @@index([companyId])
   @@index([warehouseId])
   @@index([referenceId])
+  @@index([companyId, referenceId, transactionType, isReversed])
   @@map("stock_ledger_entries")
 }
 
@@ -2697,12 +2741,21 @@ model DealerLedgerEntry {
   sourceType                     String?               @db.VarChar(50)
   sourceId                       String?               @db.VarChar(100)
   sourceNumber                   String?               @db.VarChar(100)
+  postingMode                    String?               @db.VarChar(50) // NORMAL, HISTORICAL
+  migrationRef                   String?               @db.VarChar(150)
+  isReversed                     Boolean               @default(false)
+  reversedAt                     DateTime?             @db.Timestamptz(6)
+  reversedById                   String?               @db.VarChar(100)
+  reversedEntryId                String?               @db.Uuid
 
   @@index([organizationId])
   @@index([companyId])
   @@index([dealerId])
+  @@index([dealerId, entryDate, createdAt, id])
   @@index([sourceId])
   @@index([sourceNumber])
+  @@index([migrationRef])
+  @@index([isReversed])
   @@map("dealer_ledger_entries")
 }
 
@@ -3123,10 +3176,17 @@ model JournalEntry {
   totalDebit      Decimal  @default(0) @db.Decimal(18, 4)
   totalCredit     Decimal  @default(0) @db.Decimal(18, 4)
   isBalanced      Boolean  @default(true)
-  status          String   @default("POSTED") @db.VarChar(50) // DRAFT, POSTED, REVERSED
-  createdById     String?  @db.VarChar(100)
-  createdAt       DateTime @default(now()) @db.Timestamptz(6)
-  updatedAt       DateTime @updatedAt @db.Timestamptz(6)
+  status          String    @default("POSTED") @db.VarChar(50) // DRAFT, POSTED, REVERSED
+  createdById     String?   @db.VarChar(100)
+  postingMode     String?   @db.VarChar(50) // NORMAL, HISTORICAL
+  migrationRef    String?   @db.VarChar(150)
+  isReversal      Boolean   @default(false)
+  isReversed      Boolean   @default(false)
+  reversedAt      DateTime? @db.Timestamptz(6)
+  reversedById    String?   @db.VarChar(100)
+  reversedEntryId String?   @db.Uuid
+  createdAt       DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @db.Timestamptz(6)
 
   organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   company      Company            @relation(fields: [companyId], references: [id], onDelete: Restrict)
@@ -3135,7 +3195,9 @@ model JournalEntry {
   @@unique([companyId, entryNumber])
   @@index([organizationId])
   @@index([companyId, entryDate])
+  @@index([companyId, sourceType, sourceId])
   @@index([sourceType, sourceId])
+  @@index([migrationRef])
   @@map("journal_entries")
 }
 
@@ -3805,4 +3867,32 @@ model ExpenseItem {
   @@index([subCategoryId])
   @@index([companyId, isActive])
   @@map("expense_items")
+}
+
+model DocumentPostingAudit {
+  id                        String   @id @default(uuid()) @db.Uuid
+  organizationId            String   @db.Uuid
+  companyId                 String   @db.Uuid
+  documentType              String   @db.VarChar(50) // SALES_INVOICE, SALES_RETURN
+  documentId                String   @db.Uuid
+  documentNumber            String   @db.VarChar(100)
+  action                    String   @db.VarChar(60) // FINANCE_POST, INVENTORY_POST, COMPLETE_POST, FINANCE_REVERSE, INVENTORY_REVERSE, HISTORICAL_POST, RECONCILIATION_FLAG
+  postingMode               String   @default("NORMAL") @db.VarChar(50) // NORMAL, HISTORICAL
+  previousPostingStatus     String?  @db.VarChar(50)
+  newPostingStatus          String?  @db.VarChar(50)
+  previousFinancialStatus   String?  @db.VarChar(50)
+  newFinancialStatus        String?  @db.VarChar(50)
+  previousInventoryStatus   String?  @db.VarChar(50)
+  newInventoryStatus        String?  @db.VarChar(50)
+  actorId                   String?  @db.VarChar(100)
+  actorEmail                String?  @db.VarChar(255)
+  migrationRef              String?  @db.VarChar(150)
+  reason                    String?  @db.Text
+  metadata                  Json?
+  createdAt                 DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([organizationId, companyId])
+  @@index([documentType, documentId, createdAt])
+  @@index([migrationRef])
+  @@map("document_posting_audits")
 }

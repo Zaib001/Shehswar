@@ -156,7 +156,10 @@ export class MarketPerformanceService {
    */
   private baseWhere(companyId: string, start: Date, end: Date, isAllTime: boolean = false) {
     const where: any = {
-      postingStatus: 'POSTED',
+      AND: [
+        { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+        { financialPostingStatus: { not: 'REVERSED' } },
+      ],
       isDeliveryChallan: { not: true },
       ...this.companyWhere(companyId),
     };
@@ -168,7 +171,10 @@ export class MarketPerformanceService {
 
   private baseReturnWhere(companyId: string, start: Date, end: Date, isAllTime: boolean = false) {
     const where: any = {
-      postingStatus: 'POSTED',
+      AND: [
+        { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+        { financialPostingStatus: { not: 'REVERSED' } },
+      ],
       ...this.companyWhere(companyId),
     };
     if (!isAllTime) {

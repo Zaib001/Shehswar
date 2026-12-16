@@ -15,7 +15,6 @@ import {
   Button,
   Input,
   Select,
-  StatusBadge,
   KpiCard,
   TableSkeleton,
   EmptyState,
@@ -26,7 +25,18 @@ import {
 } from '../ui';
 import { IconPlus, IconRefresh, IconClose } from '../icons';
 import { useToast } from '../../context/toast-context';
+import { useAuth } from '../../context/auth-context';
+import { isSuperOrCompanyAdmin } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
+import { formatDisplayRemarks } from '../../lib/display-cleanup';
+import {
+  PostingStatusSummaryCell,
+  PostingActionButtons,
+  PostingConfirmModal,
+  PostingHistoryModal,
+  PostingActionKind,
+  PostingLifecycleDoc,
+} from './PostingLifecycleComponents';
 
 export interface SalesReturnRecord {
   id: string;
@@ -36,12 +46,24 @@ export interface SalesReturnRecord {
   warehouse?: { id: string; name: string };
   netAmount: number;
   postingStatus: string;
+  financialPostingStatus?: string;
+  inventoryPostingStatus?: string;
+  financialPostedAt?: string | null;
+  inventoryPostedAt?: string | null;
+  postingMode?: string | null;
+  migrationRef?: string | null;
+  postingInconsistent?: boolean;
   reason?: string;
   items: Array<{ productName: string; quantity: number; rate: number; netAmount: number }>;
 }
 
 export const SalesReturnsView: React.FC = () => {
   const { showToast } = useToast();
+  const { user } = useAuth();
+  const isAdminUser = isSuperOrCompanyAdmin(user);
+  const [confirmDoc, setConfirmDoc] = useState<PostingLifecycleDoc | null>(null);
+  const [confirmAction, setConfirmAction] = useState<PostingActionKind | null>(null);
+  const [historyDoc, setHistoryDoc] = useState<PostingLifecycleDoc | null>(null);
 
   const [returns, setReturns] = useState<SalesReturnRecord[]>([]);
   const [dealers, setDealers] = useState<any[]>([]);
@@ -226,8 +248,25 @@ export const SalesReturnsView: React.FC = () => {
     { key: 'dealer', header: 'Dealer', render: (r) => r.dealer?.name || '-' },
     { key: 'warehouse', header: 'Receiving Warehouse', render: (r) => r.warehouse?.name || '-' },
     { key: 'netAmount', header: 'Credit Amount', render: (r) => `PKR ${Number(r.netAmount || 0).toLocaleString()}` },
-    { key: 'postingStatus', header: 'Status', render: (r) => <StatusBadge status={r.postingStatus} variant="success" /> },
-    { key: 'reason', header: 'Reason', render: (r) => r.reason || '-' },
+    { key: 'postingStatus', header: 'Financial & Inventory Status', render: (r) => <PostingStatusSummaryCell doc={r} /> },
+    { key: 'reason', header: 'Reason', render: (r) => formatDisplayRemarks(r.reason, '-') },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (r) => (
+        <PostingActionButtons
+          doc={r}
+          docKind="SALES_RETURN"
+          isAdmin={isAdminUser}
+          onTriggerAction={(doc, action) => {
+            setConfirmDoc(doc);
+            setConfirmAction(action);
+          }}
+          onOpenHistory={(doc) => setHistoryDoc(doc)}
+        />
+      ),
+    },
   ];
 
   if (mode === 'create') {
@@ -430,6 +469,25 @@ export const SalesReturnsView: React.FC = () => {
       ) : (
         <DataTable columns={columns} data={returns} keyExtractor={(r) => r.id} />
       )}
+
+      <PostingConfirmModal
+        isOpen={Boolean(confirmDoc && confirmAction)}
+        doc={confirmDoc}
+        docKind="SALES_RETURN"
+        action={confirmAction}
+        onClose={() => {
+          setConfirmDoc(null);
+          setConfirmAction(null);
+        }}
+        onCompleted={loadData}
+      />
+
+      <PostingHistoryModal
+        isOpen={Boolean(historyDoc)}
+        doc={historyDoc}
+        docKind="SALES_RETURN"
+        onClose={() => setHistoryDoc(null)}
+      />
     </ListPageTemplate>
   );
 };

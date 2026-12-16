@@ -6,12 +6,13 @@
  * - General Ledger, Balance Sheet, Profit & Loss directly derived from posted transactions
  * - Reconciles with Dealer Ledger, Vendor Ledger, and Stock Ledger
  */
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
 import { Prisma } from '@shehswar/database';
 import { DocumentNumberingService } from '../../platform/document-numbering/document-numbering.service';
 import { v7 as uuidv7 } from 'uuid';
 import { AuthUser } from '@shehswar/types';
+import Decimal from 'decimal.js';
 
 export interface JournalLineInput {
   accountId?: string;
@@ -30,7 +31,15 @@ export interface JournalLineInput {
 export interface PostJournalInput {
   organizationId: string;
   companyId: string;
-  sourceType?: 'SALES_INVOICE' | 'PURCHASE_INVOICE' | 'DEALER_PAYMENT' | 'VENDOR_PAYMENT' | 'EXPENSE' | 'MANUAL_JOURNAL';
+  sourceType?:
+    | 'SALES_INVOICE'
+    | 'SALES_RETURN'
+    | 'PURCHASE_INVOICE'
+    | 'DEALER_PAYMENT'
+    | 'VENDOR_PAYMENT'
+    | 'EXPENSE'
+    | 'MANUAL_JOURNAL'
+    | string;
   sourceId?: string;
   entryType?: string;
   referenceType?: string;
@@ -41,6 +50,12 @@ export interface PostJournalInput {
   entryDate?: Date;
   lines: JournalLineInput[];
   createdById?: string;
+  strictAccountResolution?: boolean;
+  postingMode?: 'NORMAL' | 'HISTORICAL' | string;
+  migrationRef?: string;
+  isReversal?: boolean;
+  reversedEntryId?: string;
+  idempotent?: boolean;
 }
 
 export interface CreateExpenseDto {
@@ -79,6 +94,7 @@ export class FinanceService {
     { code: '302000', name: 'Retained Earnings', type: 'EQUITY', category: 'EQUITY', isSystem: true },
     { code: '401000', name: 'Sales Revenue - Commercial Goods', type: 'REVENUE', category: 'OPERATING_REVENUE', isSystem: true },
     { code: '402000', name: 'Sales Discounts & Trade Rebates', type: 'REVENUE', category: 'OPERATING_REVENUE', isSystem: true },
+    { code: '403000', name: 'Sales Returns & Allowances', type: 'REVENUE', category: 'CONTRA_REVENUE', isSystem: true },
     { code: '501000', name: 'Cost of Goods Sold (COGS)', type: 'EXPENSE', category: 'COGS', isSystem: true },
     { code: '601000', name: 'General & Administrative Expenses', type: 'EXPENSE', category: 'OPERATING_EXPENSE', isSystem: true },
     { code: '602000', name: 'Selling & Distribution Expenses', type: 'EXPENSE', category: 'OPERATING_EXPENSE', isSystem: true },
@@ -128,8 +144,251 @@ export class FinanceService {
     }
   }
 
+  public static readonly CODE_ALIASES: Record<string, string> = {
+    '1000': '101000',
+    '1010': '102000',
+    '1100': '103000',
+    '1200': '104000',
+    '2000': '201000',
+    '2100': '202000',
+    '3000': '301000',
+    '4000': '401000',
+    '4020': '402000',
+    '4030': '403000',
+    '4100': '403000',
+    '5000': '501000',
+    '6000': '601000',
+    '6090': '609000',
+  };
+
   /**
-   * Resolves an account by code or ID
+   * Look up an existing account without auto-creating it.
+   * Respects both organization-level unique constraints and company-level preferences.
+   */
+  async findConfiguredAccount(
+    tx: Prisma.TransactionClient | PrismaService,
+    organizationId: string,
+    companyId: string | undefined,
+    codeOrId: string,
+  ): Promise<any | null> {
+    const targetCode = FinanceService.CODE_ALIASES[codeOrId] || codeOrId;
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(codeOrId);
+
+    const candidates = await (tx as any).account.findMany({
+      where: {
+        organizationId,
+        isActive: true,
+        OR: isUuid
+          ? [{ id: codeOrId }, { accountCode: codeOrId }, { accountCode: targetCode }]
+          : [
+              { accountCode: codeOrId },
+              { accountCode: targetCode },
+              { accountCode: { endsWith: `-${targetCode}` } },
+              { accountCode: { endsWith: `-${codeOrId}` } },
+            ],
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    if (!candidates || candidates.length === 0) return null;
+
+    if (companyId) {
+      const exactCompanyMatch = candidates.find(
+        (c: any) => c.companyId === companyId && (c.accountCode === codeOrId || c.accountCode === targetCode || c.accountCode.endsWith(`-${targetCode}`)),
+      );
+      if (exactCompanyMatch) return exactCompanyMatch;
+    }
+
+    const orgSharedMatch = candidates.find((c: any) => !c.companyId && (c.accountCode === targetCode || c.accountCode === codeOrId));
+    if (orgSharedMatch) return orgSharedMatch;
+
+    const exactOrgCode = candidates.find((c: any) => c.accountCode === targetCode || c.accountCode === codeOrId);
+    return exactOrgCode || candidates[0];
+  }
+
+  /**
+   * Strict account resolution without auto-creating fallback accounts.
+   * Used for historical financial posting and strict accounting verification.
+   */
+  async resolveAccountStrict(
+    tx: Prisma.TransactionClient | PrismaService,
+    organizationId: string,
+    companyId: string | undefined,
+    codeOrId: string,
+  ): Promise<any> {
+    const account = await this.findConfiguredAccount(tx, organizationId, companyId, codeOrId);
+    if (!account) {
+      const targetCode = FinanceService.CODE_ALIASES[codeOrId] || codeOrId;
+      throw new BadRequestException(
+        `Missing configured financial account '${codeOrId}' (canonical '${targetCode}') for organization ${organizationId}. Configure or initialize Chart of Accounts before financial posting.`,
+      );
+    }
+    return account;
+  }
+
+  /**
+   * Read-only Chart of Accounts readiness check.
+   */
+  async verifyChartOfAccounts(
+    organizationId: string,
+    companyId?: string,
+    requiredCodes: string[] = ['103000', '401000', '202000', '403000'],
+    tx?: Prisma.TransactionClient | PrismaService,
+  ) {
+    const client = tx || this.prisma;
+    const resolvedAccounts: Record<string, any> = {};
+    const missingCodes: string[] = [];
+    const blockers: string[] = [];
+
+    for (const rawCode of requiredCodes) {
+      const canonical = FinanceService.CODE_ALIASES[rawCode] || rawCode;
+      const acct = await this.findConfiguredAccount(client, organizationId, companyId, rawCode);
+      if (acct) {
+        resolvedAccounts[rawCode] = {
+          id: acct.id,
+          accountCode: acct.accountCode,
+          accountName: acct.accountName,
+          accountType: acct.accountType,
+          category: acct.category,
+          companyId: acct.companyId,
+        };
+      } else {
+        missingCodes.push(canonical);
+        const def = FinanceService.DEFAULT_ACCOUNTS.find((d) => d.code === canonical);
+        blockers.push(
+          `Missing Chart of Accounts entry '${canonical}' (${def?.name || rawCode}) for org ${organizationId}${companyId ? ` / company ${companyId}` : ''}`,
+        );
+      }
+    }
+
+    return {
+      configured: missingCodes.length === 0,
+      organizationId,
+      companyId: companyId || null,
+      requiredCodes: requiredCodes.map((c) => FinanceService.CODE_ALIASES[c] || c),
+      missingCodes: Array.from(new Set(missingCodes)),
+      blockers,
+      resolvedAccounts,
+    };
+  }
+
+  /**
+   * Idempotent Chart of Accounts initialization respecting organization uniqueness & company constraints.
+   * Never overwrites or deletes existing accounts. Supports dryRun preview.
+   */
+  async initializeChartOfAccounts(
+    organizationId: string,
+    companyId: string,
+    options?: { dryRun?: boolean; codes?: string[]; useCompanyPrefixOnConflict?: boolean },
+  ) {
+    const defsToCheck =
+      options?.codes && options.codes.length > 0
+        ? FinanceService.DEFAULT_ACCOUNTS.filter((d) =>
+            options.codes!.some((c) => c === d.code || FinanceService.CODE_ALIASES[c] === d.code),
+          )
+        : FinanceService.DEFAULT_ACCOUNTS;
+
+    const company = companyId
+      ? await this.prisma.company.findUnique({ where: { id: companyId }, select: { id: true, code: true, name: true } })
+      : null;
+
+    const plannedCreates: any[] = [];
+    const existingAccounts: any[] = [];
+
+    for (const def of defsToCheck) {
+      const existing = await this.findConfiguredAccount(this.prisma, organizationId, companyId, def.code);
+      if (existing) {
+        existingAccounts.push({
+          id: existing.id,
+          accountCode: existing.accountCode,
+          accountName: existing.accountName,
+          companyId: existing.companyId,
+        });
+        continue;
+      }
+
+      const orgCodeTaken = await this.prisma.account.findFirst({
+        where: { organizationId, accountCode: def.code },
+      });
+
+      const targetCode =
+        orgCodeTaken && options?.useCompanyPrefixOnConflict && company?.code
+          ? `${company.code.toUpperCase()}-${def.code}`
+          : def.code;
+
+      if (orgCodeTaken && !options?.useCompanyPrefixOnConflict) {
+        existingAccounts.push({
+          id: orgCodeTaken.id,
+          accountCode: orgCodeTaken.accountCode,
+          accountName: orgCodeTaken.accountName,
+          companyId: orgCodeTaken.companyId,
+        });
+        continue;
+      }
+
+      plannedCreates.push({
+        id: uuidv7(),
+        organizationId,
+        companyId: companyId || null,
+        accountCode: targetCode,
+        accountName: def.name,
+        accountType: def.type,
+        category: def.category,
+        isSystem: def.isSystem,
+        isActive: true,
+        currentBalance: 0,
+      });
+    }
+
+    if (options?.dryRun) {
+      return {
+        dryRun: true,
+        organizationId,
+        companyId,
+        existingCount: existingAccounts.length,
+        plannedCreateCount: plannedCreates.length,
+        plannedCreates: plannedCreates.map((p) => ({
+          accountCode: p.accountCode,
+          accountName: p.accountName,
+          accountType: p.accountType,
+          category: p.category,
+        })),
+        existingAccounts,
+      };
+    }
+
+    const createdAccounts: any[] = [];
+    if (plannedCreates.length > 0) {
+      await this.prisma.$transaction(async (tx) => {
+        for (const item of plannedCreates) {
+          const dup = await tx.account.findFirst({
+            where: { organizationId: item.organizationId, accountCode: item.accountCode },
+          });
+          if (!dup) {
+            const created = await tx.account.create({ data: item });
+            createdAccounts.push(created);
+          }
+        }
+      });
+    }
+
+    return {
+      dryRun: false,
+      organizationId,
+      companyId,
+      existingCount: existingAccounts.length,
+      createdCount: createdAccounts.length,
+      createdAccounts: createdAccounts.map((a) => ({
+        id: a.id,
+        accountCode: a.accountCode,
+        accountName: a.accountName,
+        accountType: a.accountType,
+      })),
+    };
+  }
+
+  /**
+   * Resolves an account by code or ID (auto-provisions defaults during normal runtime if permitted)
    */
   async resolveAccount(
     tx: Prisma.TransactionClient,
@@ -137,30 +396,8 @@ export class FinanceService {
     companyId: string,
     codeOrId: string,
   ): Promise<any> {
-    const CODE_ALIASES: Record<string, string> = {
-      '1000': '101000',
-      '1010': '102000',
-      '1100': '103000',
-      '1200': '104000',
-      '2000': '201000',
-      '2100': '202000',
-      '3000': '301000',
-      '4000': '401000',
-      '5000': '501000',
-      '6000': '601000',
-      '6090': '609000',
-    };
-    const targetCode = CODE_ALIASES[codeOrId] || codeOrId;
-
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(codeOrId);
-    let account = await tx.account.findFirst({
-      where: {
-        organizationId,
-        OR: isUuid
-          ? [{ id: codeOrId }, { accountCode: codeOrId }, { accountCode: targetCode }]
-          : [{ accountCode: codeOrId }, { accountCode: targetCode }],
-      },
-    });
+    const targetCode = FinanceService.CODE_ALIASES[codeOrId] || codeOrId;
+    let account = await this.findConfiguredAccount(tx, organizationId, companyId, codeOrId);
 
     if (!account) {
       // Find matching default
@@ -231,13 +468,13 @@ export class FinanceService {
   ): Promise<any> {
     const entryDate = input.entryDate ? new Date(input.entryDate) : new Date();
 
-    let totalDebit = 0;
-    let totalCredit = 0;
+    let totalDebitDec = new Decimal(0);
+    let totalCreditDec = new Decimal(0);
     const resolvedLines: Array<{
       id: string;
       accountId: string;
-      debit: number;
-      credit: number;
+      debit: Prisma.Decimal;
+      credit: Prisma.Decimal;
       description?: string;
       dealerId?: string;
       vendorId?: string;
@@ -248,26 +485,28 @@ export class FinanceService {
     }> = [];
 
     for (const line of input.lines) {
-      const debit = Math.round(Number(line.debit || 0) * 100) / 100;
-      const credit = Math.round(Number(line.credit || 0) * 100) / 100;
+      const debitDec = new Decimal(line.debit || 0).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      const creditDec = new Decimal(line.credit || 0).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
-      if (debit === 0 && credit === 0) continue;
+      if (debitDec.isZero() && creditDec.isZero()) continue;
 
-      totalDebit += debit;
-      totalCredit += credit;
+      totalDebitDec = totalDebitDec.plus(debitDec);
+      totalCreditDec = totalCreditDec.plus(creditDec);
 
       const accountIdentifier = line.accountId || line.accountCode;
       if (!accountIdentifier) {
         throw new BadRequestException('Each journal line must specify accountId or accountCode');
       }
 
-      const account = await this.resolveAccount(tx, input.organizationId, input.companyId, accountIdentifier);
+      const account = input.strictAccountResolution
+        ? await this.resolveAccountStrict(tx, input.organizationId, input.companyId, accountIdentifier)
+        : await this.resolveAccount(tx, input.organizationId, input.companyId, accountIdentifier);
 
       resolvedLines.push({
         id: uuidv7(),
         accountId: account.id,
-        debit,
-        credit,
+        debit: new Prisma.Decimal(debitDec.toFixed(2)),
+        credit: new Prisma.Decimal(creditDec.toFixed(2)),
         description: line.description || input.description,
         dealerId: line.dealerId,
         vendorId: line.vendorId,
@@ -277,31 +516,31 @@ export class FinanceService {
         territoryId: line.territoryId,
       });
 
-      // Update denormalized balance on account
-      // For ASSETS and EXPENSES: Debit increases (+), Credit decreases (-)
-      // For LIABILITIES, EQUITY, REVENUE: Credit increases (+), Debit decreases (-)
       const isNormalDebit = account.accountType === 'ASSET' || account.accountType === 'EXPENSE';
-      const balanceDelta = isNormalDebit ? (debit - credit) : (credit - debit);
+      const balanceDeltaDec = isNormalDebit ? debitDec.minus(creditDec) : creditDec.minus(debitDec);
 
       await tx.account.update({
         where: { id: account.id },
         data: {
           currentBalance: {
-            increment: balanceDelta,
+            increment: new Prisma.Decimal(balanceDeltaDec.toFixed(4)),
           },
         },
       });
     }
 
-    totalDebit = Math.round(totalDebit * 100) / 100;
-    totalCredit = Math.round(totalCredit * 100) / 100;
+    totalDebitDec = totalDebitDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    totalCreditDec = totalCreditDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
-    const diff = Math.abs(totalDebit - totalCredit);
-    if (diff > 0.05) {
+    const diffDec = totalDebitDec.minus(totalCreditDec).abs();
+    if (diffDec.greaterThan(new Decimal('0.01'))) {
       throw new BadRequestException(
-        `Journal entry is unbalanced! Total Debit (PKR ${totalDebit}) does not equal Total Credit (PKR ${totalCredit}). Difference: ${diff}`,
+        `Journal entry is unbalanced! Total Debit (PKR ${totalDebitDec.toFixed(2)}) does not equal Total Credit (PKR ${totalCreditDec.toFixed(2)}). Difference: ${diffDec.toFixed(2)}`,
       );
     }
+
+    const totalDebit = new Prisma.Decimal(totalDebitDec.toFixed(4));
+    const totalCredit = new Prisma.Decimal(totalCreditDec.toFixed(4));
 
     const sourceType = (input.sourceType || input.entryType || 'MANUAL_JOURNAL') as any;
     const rawSourceId = input.sourceId || input.referenceId || null;
@@ -321,9 +560,50 @@ export class FinanceService {
       }
     }
 
+    const effectiveOrgId = organizationId || input.organizationId;
+    const effectiveCompanyId = companyId || input.companyId;
+
+    const effectiveIsReversal = Boolean(
+      input.isReversal ||
+        (input.referenceType && String(input.referenceType).toUpperCase().includes('REVERSAL')),
+    );
+
+    // Duplicate protection: block duplicate active (non-reversed, non-reversal) journal for commercial source documents
+    const guardSourceTypes = [
+      'SALES_INVOICE',
+      'SALES_RETURN',
+      'PURCHASE_INVOICE',
+      'DEALER_PAYMENT',
+      'PAYMENT_RECEIPT',
+      'VENDOR_PAYMENT',
+    ];
+    if (!effectiveIsReversal && sourceId && guardSourceTypes.includes(String(sourceType))) {
+      const existingActive = await tx.journalEntry.findFirst({
+        where: {
+          companyId: effectiveCompanyId,
+          sourceType,
+          sourceId,
+          isReversed: false,
+          isReversal: false,
+          status: 'POSTED',
+        },
+        include: { lines: { include: { account: true } } },
+      });
+      if (existingActive) {
+        if (input.idempotent) {
+          return existingActive;
+        }
+        throw new ConflictException(
+          `Active journal entry ${existingActive.entryNumber} already exists for ${sourceType} ${sourceId}. Reverse it first before reposting.`,
+        );
+      }
+    }
+
     const docPrefix =
       sourceType === 'SALES_INVOICE'
         ? 'SJ'
+        : sourceType === 'SALES_RETURN'
+        ? 'SR'
         : sourceType === 'PURCHASE_INVOICE'
         ? 'PJ'
         : sourceType === 'DEALER_PAYMENT'
@@ -337,17 +617,25 @@ export class FinanceService {
     let entryNumber = input.entryNumber;
     if (!entryNumber) {
       entryNumber = await this.documentNumbering.getNextDocumentNumber({
-        organizationId: organizationId || input.organizationId,
-        companyId: companyId || input.companyId,
+        organizationId: effectiveOrgId,
+        companyId: effectiveCompanyId,
         documentType: docPrefix as any,
       });
+    } else if (!effectiveIsReversal) {
+      // If a document was previously reversed and is now re-posted, ensure entryNumber stays unique per [companyId, entryNumber]
+      const dupNumber = await tx.journalEntry.findFirst({
+        where: { companyId: effectiveCompanyId, entryNumber },
+      });
+      if (dupNumber) {
+        entryNumber = `${entryNumber}-R${Date.now().toString().slice(-4)}`;
+      }
     }
 
     const journalEntry = await tx.journalEntry.create({
       data: {
         id: uuidv7(),
-        organizationId: organizationId || input.organizationId,
-        companyId: companyId || input.companyId,
+        organizationId: effectiveOrgId,
+        companyId: effectiveCompanyId,
         entryNumber,
         entryDate,
         sourceType,
@@ -359,6 +647,11 @@ export class FinanceService {
         isBalanced: true,
         status: 'POSTED',
         createdById: input.createdById ?? null,
+        postingMode: input.postingMode ?? 'NORMAL',
+        migrationRef: input.migrationRef ?? null,
+        isReversal: effectiveIsReversal,
+        isReversed: false,
+        reversedEntryId: input.reversedEntryId ?? null,
         lines: {
           create: resolvedLines,
         },
@@ -373,10 +666,103 @@ export class FinanceService {
     });
 
     this.logger.log(
-      `Financial Journal posted: ${entryNumber} (${input.sourceType}) | Dr: PKR ${totalDebit} = Cr: PKR ${totalCredit}`,
+      `Financial Journal posted: ${entryNumber} (${input.sourceType}) | Dr: PKR ${totalDebitDec.toFixed(2)} = Cr: PKR ${totalCreditDec.toFixed(2)}`,
     );
 
     return journalEntry;
+  }
+
+  /**
+   * Reverse an active POSTED JournalEntry via an auditable compensating reversal journal entry.
+   * Swaps debit <-> credit across all original lines without deleting the original record.
+   */
+  async reverseJournalEntry(
+    tx: Prisma.TransactionClient,
+    params: {
+      organizationId: string;
+      companyId: string;
+      sourceType: string;
+      sourceId: string;
+      reversalDate?: Date;
+      reversedById: string;
+      reason?: string;
+      postingMode?: string;
+      migrationRef?: string;
+    },
+  ): Promise<any | null> {
+    const activeEntries = await tx.journalEntry.findMany({
+      where: {
+        companyId: params.companyId,
+        sourceType: params.sourceType,
+        sourceId: params.sourceId,
+        status: 'POSTED',
+        isReversed: false,
+        isReversal: false,
+      },
+      include: {
+        lines: { include: { account: true } },
+      },
+    });
+
+    if (activeEntries.length === 0) {
+      return null;
+    }
+
+    const reversalDate = params.reversalDate ?? new Date();
+    const createdReversals: any[] = [];
+
+    for (const orig of activeEntries) {
+      let revNumber = `REV-${orig.entryNumber}`.slice(0, 50);
+      const dupRev = await tx.journalEntry.findFirst({
+        where: { companyId: orig.companyId, entryNumber: revNumber },
+      });
+      if (dupRev) {
+        revNumber = `REV-${Date.now().toString().slice(-6)}-${orig.entryNumber}`.slice(0, 50);
+      }
+
+      const reversal = await this.postJournalEntry(tx, {
+        organizationId: params.organizationId,
+        companyId: params.companyId,
+        entryNumber: revNumber,
+        entryDate: reversalDate,
+        sourceType: orig.sourceType,
+        sourceId: orig.sourceId ?? undefined,
+        referenceNumber: orig.referenceNumber ?? undefined,
+        description: `REVERSAL of ${orig.entryNumber}${params.reason ? `: ${params.reason}` : ''}`,
+        createdById: params.reversedById,
+        postingMode: params.postingMode || orig.postingMode || 'NORMAL',
+        migrationRef: params.migrationRef ?? orig.migrationRef ?? undefined,
+        isReversal: true,
+        reversedEntryId: orig.id,
+        lines: orig.lines.map((l: any) => ({
+          accountId: l.accountId,
+          debit: Number(l.credit || 0),
+          credit: Number(l.debit || 0),
+          description: `Reversal: ${l.description || orig.description || orig.entryNumber}`,
+          dealerId: l.dealerId ?? undefined,
+          vendorId: l.vendorId ?? undefined,
+          salesOfficerId: l.salesOfficerId ?? undefined,
+          regionId: l.regionId ?? undefined,
+          zoneId: l.zoneId ?? undefined,
+          territoryId: l.territoryId ?? undefined,
+        })),
+      });
+
+      await tx.journalEntry.update({
+        where: { id: orig.id },
+        data: {
+          status: 'REVERSED',
+          isReversed: true,
+          reversedAt: reversalDate,
+          reversedById: params.reversedById,
+          reversedEntryId: reversal.id,
+        },
+      });
+
+      createdReversals.push(reversal);
+    }
+
+    return createdReversals.length === 1 ? createdReversals[0] : createdReversals;
   }
 
   /**
@@ -564,7 +950,9 @@ export class FinanceService {
     for (const [code, item] of accountBalances.entries()) {
       if (item.account.accountType === 'REVENUE') {
         if (code === '402000') {
-          totalRevenue -= item.net; // Contra revenue
+          totalRevenue -= item.net; // Legacy contra revenue sign convention
+        } else if (code === '403000') {
+          totalRevenue += item.net; // Credit - Debit is already negative on sales return debits
         } else {
           totalRevenue += item.net;
         }
@@ -659,9 +1047,9 @@ export class FinanceService {
       const debit = Number(line.debit || 0);
       const credit = Number(line.credit || 0);
 
-      if (code === '401000' || (line.account.accountType === 'REVENUE' && code !== '402000')) {
+      if (code === '401000' || (line.account.accountType === 'REVENUE' && code !== '402000' && code !== '403000')) {
         grossSales += (credit - debit);
-      } else if (code === '402000') {
+      } else if (code === '402000' || code === '403000') {
         salesDiscounts += (debit - credit);
       } else if (code === '501000' || line.account.category === 'COGS') {
         cogs += (debit - credit);

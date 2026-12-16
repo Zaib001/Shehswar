@@ -250,35 +250,40 @@ export class CreditControlService {
    * Calculate authoritative Net Sales for an entity to support percentage-based credit control
    */
   async calculateEntitySales(level: CreditLevel, entityId: string, companyId: string): Promise<number> {
+    const activeSalesFilter = {
+      OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }],
+      financialPostingStatus: { not: 'REVERSED' },
+      isDeliveryChallan: false,
+    };
     let invoices: { netAmount: any }[] = [];
     if (level === 'DEALER') {
       invoices = await this.prisma.salesInvoice.findMany({
-        where: { companyId, dealerId: entityId, postingStatus: 'POSTED' },
+        where: { companyId, dealerId: entityId, ...activeSalesFilter },
         select: { netAmount: true },
       });
     } else if (level === 'SALES_OFFICER') {
       invoices = await this.prisma.salesInvoice.findMany({
-        where: { companyId, salesOfficerId: entityId, postingStatus: 'POSTED' },
+        where: { companyId, salesOfficerId: entityId, ...activeSalesFilter },
         select: { netAmount: true },
       });
     } else if (level === 'TERRITORY') {
       invoices = await this.prisma.salesInvoice.findMany({
-        where: { companyId, territoryId: entityId, postingStatus: 'POSTED' },
+        where: { companyId, territoryId: entityId, ...activeSalesFilter },
         select: { netAmount: true },
       });
     } else if (level === 'ZONE') {
       invoices = await this.prisma.salesInvoice.findMany({
-        where: { companyId, zoneId: entityId, postingStatus: 'POSTED' },
+        where: { companyId, zoneId: entityId, ...activeSalesFilter },
         select: { netAmount: true },
       });
     } else if (level === 'REGION') {
       invoices = await this.prisma.salesInvoice.findMany({
-        where: { companyId, regionId: entityId, postingStatus: 'POSTED' },
+        where: { companyId, regionId: entityId, ...activeSalesFilter },
         select: { netAmount: true },
       });
     } else if (level === 'COMPANY') {
       invoices = await this.prisma.salesInvoice.findMany({
-        where: { companyId, postingStatus: 'POSTED' },
+        where: { companyId, ...activeSalesFilter },
         select: { netAmount: true },
       });
     }
@@ -1060,11 +1065,17 @@ export class CreditControlService {
         const limitConfig = await this.getEffectiveLimit(companyId, 'DEALER', d.id);
         const maxCreditPercent = limitConfig.maxCreditPercentage || 20.0;
 
-        // Sales for this dealer
+        // Sales for this dealer (includes normal & historical financially posted documents, excludes reversed)
+        const activeFinancialFilter = {
+          AND: [
+            { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+            { financialPostingStatus: { not: 'REVERSED' } },
+          ],
+        };
         const salesWhere: any = {
           companyId,
           dealerId: d.id,
-          postingStatus: 'POSTED',
+          ...activeFinancialFilter,
           isDeliveryChallan: { not: true },
           ...(params.startDate || params.endDate ? { invoiceDate: dateFilter } : {}),
         };
@@ -1079,7 +1090,7 @@ export class CreditControlService {
           where: {
             companyId,
             dealerId: d.id,
-            postingStatus: 'POSTED',
+            ...activeFinancialFilter,
             ...(params.startDate || params.endDate ? { returnDate: dateFilter } : {}),
           },
           select: { netAmount: true },

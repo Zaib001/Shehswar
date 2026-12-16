@@ -206,7 +206,10 @@ export class ConsolidatedReportingService {
       this.prisma.salesInvoice.findMany({
         where: {
           companyId,
-          postingStatus: 'POSTED',
+          AND: [
+            { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+            { financialPostingStatus: { not: 'REVERSED' } },
+          ],
           isDeliveryChallan: { not: true },
           invoiceDate: { gte: start, lte: end },
         },
@@ -215,7 +218,10 @@ export class ConsolidatedReportingService {
       this.prisma.salesReturn.findMany({
         where: {
           companyId,
-          postingStatus: 'POSTED',
+          AND: [
+            { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+            { financialPostingStatus: { not: 'REVERSED' } },
+          ],
           returnDate: { gte: start, lte: end },
         },
         select: { netAmount: true, dealerId: true },
@@ -368,10 +374,13 @@ export class ConsolidatedReportingService {
       this.prisma.salesInvoice.findMany({
         where: {
           companyId,
-          postingStatus: 'POSTED',
+          AND: [
+            { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+            { financialPostingStatus: { not: 'REVERSED' } },
+            { OR: [{ regionId }, ...(dealerIds.length > 0 ? [{ dealerId: { in: dealerIds } }] : [])] },
+          ],
           isDeliveryChallan: { not: true },
           invoiceDate: { gte: start, lte: end },
-          OR: [{ regionId }, ...(dealerIds.length > 0 ? [{ dealerId: { in: dealerIds } }] : [])],
         },
         select: { netAmount: true, dealerId: true, zoneId: true },
       }),
@@ -379,7 +388,10 @@ export class ConsolidatedReportingService {
         ? this.prisma.salesReturn.findMany({
             where: {
               companyId,
-              postingStatus: 'POSTED',
+              AND: [
+                { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+                { financialPostingStatus: { not: 'REVERSED' } },
+              ],
               dealerId: { in: dealerIds },
               returnDate: { gte: start, lte: end },
             },
@@ -469,10 +481,13 @@ export class ConsolidatedReportingService {
       this.prisma.salesInvoice.findMany({
         where: {
           companyId,
-          postingStatus: 'POSTED',
+          AND: [
+            { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+            { financialPostingStatus: { not: 'REVERSED' } },
+            { OR: [{ zoneId }, ...(dealerIds.length > 0 ? [{ dealerId: { in: dealerIds } }] : [])] },
+          ],
           isDeliveryChallan: { not: true },
           invoiceDate: { gte: start, lte: end },
-          OR: [{ zoneId }, ...(dealerIds.length > 0 ? [{ dealerId: { in: dealerIds } }] : [])],
         },
         select: { netAmount: true },
       }),
@@ -480,7 +495,10 @@ export class ConsolidatedReportingService {
         ? this.prisma.salesReturn.findMany({
             where: {
               companyId,
-              postingStatus: 'POSTED',
+              AND: [
+                { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+                { financialPostingStatus: { not: 'REVERSED' } },
+              ],
               dealerId: { in: dealerIds },
               returnDate: { gte: start, lte: end },
             },
@@ -563,10 +581,13 @@ export class ConsolidatedReportingService {
       this.prisma.salesInvoice.findMany({
         where: {
           companyId,
-          postingStatus: 'POSTED',
+          AND: [
+            { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+            { financialPostingStatus: { not: 'REVERSED' } },
+            { OR: [{ territoryId }, ...(dealerIds.length > 0 ? [{ dealerId: { in: dealerIds } }] : [])] },
+          ],
           isDeliveryChallan: { not: true },
           invoiceDate: { gte: start, lte: end },
-          OR: [{ territoryId }, ...(dealerIds.length > 0 ? [{ dealerId: { in: dealerIds } }] : [])],
         },
         select: { netAmount: true, dealerId: true },
       }),
@@ -574,7 +595,10 @@ export class ConsolidatedReportingService {
         ? this.prisma.salesReturn.findMany({
             where: {
               companyId,
-              postingStatus: 'POSTED',
+              AND: [
+                { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+                { financialPostingStatus: { not: 'REVERSED' } },
+              ],
               dealerId: { in: dealerIds },
               returnDate: { gte: start, lte: end },
             },

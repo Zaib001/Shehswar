@@ -91,3 +91,48 @@ export function formatCollectionPercent(collection: number, netSales: number): s
   }
   return `${((collection / netSales) * 100).toFixed(1)}%`;
 }
+
+/**
+ * Formats historical import / intercompany structured remarks into concise, human-readable text
+ * for invoices, sales returns, ledgers, drilldown views, and PDFs without mutating stored DB records.
+ */
+export function formatDisplayRemarks(raw?: string | null, fallback = ''): string {
+  if (!raw) return fallback;
+  const text = String(raw).trim();
+  if (!text) return fallback;
+
+  if (/^\[LEGACY-[^\]]+\]/i.test(text)) {
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]);
+        const parts: string[] = [];
+        const region = parsed?.invoice?.sourceRegion || parsed?.sourceRegion || parsed?.region;
+        const source = parsed?.source;
+        const periodStart = parsed?.periodStart;
+        const periodEnd = parsed?.periodEnd;
+        parts.push(region ? `Historical Import (${region})` : 'Historical Import');
+        if (source) parts.push(`Source: ${source}`);
+        if (periodStart && periodEnd) parts.push(`Period: ${periodStart} to ${periodEnd}`);
+        return stripEntityCode(parts.join(' • '), fallback);
+      } catch {
+        const prefixFree = text.replace(/^\[LEGACY-[^\]]+\]\s*/i, '').trim();
+        return prefixFree.startsWith('{') ? (fallback || 'Historical Import Record') : stripEntityCode(prefixFree, fallback);
+      }
+    }
+    return fallback || 'Historical Import Record';
+  }
+
+  if (text.includes('[INTERCOMPANY_TRANSFER]')) {
+    const pipeIdx = text.lastIndexOf('|');
+    if (pipeIdx !== -1) {
+      const trailing = text.slice(pipeIdx + 1).trim();
+      if (trailing && !trailing.startsWith('{')) {
+        return `Intercompany Transfer — ${stripEntityCode(trailing)}`;
+      }
+    }
+    return 'Intercompany Transfer';
+  }
+
+  return stripEntityCode(text, fallback);
+}

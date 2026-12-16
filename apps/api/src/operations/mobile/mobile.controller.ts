@@ -161,7 +161,10 @@ export class MobileController {
           where: {
             companyId: user.companyId,
             dealerId: { in: dealerIds },
-            postingStatus: 'POSTED',
+            AND: [
+              { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+              { financialPostingStatus: { not: 'REVERSED' } },
+            ],
             isDeliveryChallan: { not: true },
             ...(start || end ? { invoiceDate: dateFilter } : {}),
           },
@@ -173,7 +176,10 @@ export class MobileController {
           where: {
             companyId: user.companyId,
             dealerId: { in: dealerIds },
-            postingStatus: 'POSTED',
+            AND: [
+              { OR: [{ financialPostingStatus: 'POSTED' }, { postingStatus: 'POSTED' }] },
+              { financialPostingStatus: { not: 'REVERSED' } },
+            ],
             ...(start || end ? { returnDate: dateFilter } : {}),
           },
           select: { dealerId: true, netAmount: true },

@@ -4,7 +4,16 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { ApiClient } from '../../lib/api-client';
 import { useToast } from '../../context/toast-context';
 import { useAuth } from '../../context/auth-context';
-import { hasPermission } from '../../lib/rbac';
+import { hasPermission, isSuperOrCompanyAdmin } from '../../lib/rbac';
+import {
+  PostingStatusSummaryCell,
+  PostingActionButtons,
+  PostingConfirmModal,
+  PostingHistoryModal,
+  HistoricalPreviewModal,
+  PostingActionKind,
+  PostingLifecycleDoc,
+} from './PostingLifecycleComponents';
 import {
   Card,
   CardHeader,
@@ -13,7 +22,6 @@ import {
   Button,
   Input,
   Select,
-  StatusBadge,
   DataTable,
   ColumnDef,
   Modal,
@@ -42,7 +50,12 @@ export const SalesInvoicesView: React.FC<SalesInvoicesViewProps> = ({ onNavigate
   const { user } = useAuth();
   const canCreateInvoice = hasPermission(user, 'invoice:create');
   const canDeleteInvoice = hasPermission(user, 'invoice:delete');
+  const isAdminUser = isSuperOrCompanyAdmin(user);
   const [invoices, setInvoices] = useState<any[]>([]);
+  const [confirmDoc, setConfirmDoc] = useState<PostingLifecycleDoc | null>(null);
+  const [confirmAction, setConfirmAction] = useState<PostingActionKind | null>(null);
+  const [historyDoc, setHistoryDoc] = useState<PostingLifecycleDoc | null>(null);
+  const [isHistoricalPreviewOpen, setIsHistoricalPreviewOpen] = useState(false);
   const [dealers, setDealers] = useState<any[]>([]);
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
@@ -368,7 +381,12 @@ export const SalesInvoicesView: React.FC<SalesInvoicesViewProps> = ({ onNavigate
           .toLowerCase()
           .includes(searchQuery.toLowerCase()));
 
-    const matchesStatus = statusFilter === 'ALL' || inv.postingStatus === statusFilter;
+    const matchesStatus =
+      statusFilter === 'ALL' ||
+      inv.postingStatus === statusFilter ||
+      (statusFilter === 'FIN_PENDING' && inv.financialPostingStatus !== 'POSTED') ||
+      (statusFilter === 'INV_PENDING' && inv.inventoryPostingStatus !== 'POSTED') ||
+      (statusFilter === 'HISTORICAL' && inv.postingMode === 'HISTORICAL');
     return matchesSearch && matchesStatus;
   });
 
@@ -483,77 +501,91 @@ export const SalesInvoicesView: React.FC<SalesInvoicesViewProps> = ({ onNavigate
     },
     {
       key: 'postingStatus',
-      header: 'Status',
-      render: (inv) => (
-        <StatusBadge
-          status={inv.postingStatus || 'POSTED'}
-          variant={inv.postingStatus === 'POSTED' ? 'success' : 'default'}
-        />
-      ),
+      header: 'Financial & Inventory Status',
+      render: (inv) => <PostingStatusSummaryCell doc={inv} />,
     },
     {
       key: 'actions',
       header: 'Actions',
       align: 'right',
-      render: (inv) => (
-        <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => handleOpenInvoice(inv)}
-            style={{
-              background: 'linear-gradient(135deg, #1e3a8a 0%, #2563eb 100%)',
-              boxShadow: '0 2px 8px rgba(37, 99, 235, 0.25)',
-              fontWeight: 600,
-              fontSize: '12px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-            }}
-          >
-            <IconFileText size={14} />
-            View
-          </Button>
-          {canCreateInvoice && (
+      render: (inv) => {
+        const isDraftOnly =
+          inv.postingStatus === 'DRAFT' &&
+          inv.financialPostingStatus !== 'POSTED' &&
+          inv.inventoryPostingStatus !== 'POSTED' &&
+          inv.financialPostingStatus !== 'REVERSED' &&
+          inv.inventoryPostingStatus !== 'REVERSED';
+
+        return (
+          <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
             <Button
-              variant="secondary"
+              variant="primary"
               size="sm"
-              onClick={() => openReturnModal(inv)}
+              onClick={() => handleOpenInvoice(inv)}
               style={{
+                background: 'linear-gradient(135deg, #1e3a8a 0%, #2563eb 100%)',
+                boxShadow: '0 2px 8px rgba(37, 99, 235, 0.25)',
                 fontWeight: 600,
                 fontSize: '12px',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '6px',
               }}
-              title="Return items from this sales invoice"
             >
-              <IconRotateCcw size={14} />
-              Return
+              <IconFileText size={14} />
+              View
             </Button>
-          )}
-          {canDeleteInvoice && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => handleDeleteInvoice(inv)}
-              style={{
-                fontWeight: 600,
-                fontSize: '12px',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                color: '#ef4444',
-                borderColor: '#fca5a5',
+            {canCreateInvoice && (inv.postingStatus === 'POSTED' || inv.financialPostingStatus === 'POSTED') && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => openReturnModal(inv)}
+                style={{
+                  fontWeight: 600,
+                  fontSize: '12px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+                title="Return items from this sales invoice"
+              >
+                <IconRotateCcw size={14} />
+                Return
+              </Button>
+            )}
+            <PostingActionButtons
+              doc={inv}
+              docKind="SALES_INVOICE"
+              isAdmin={isAdminUser}
+              onTriggerAction={(doc, action) => {
+                setConfirmDoc(doc);
+                setConfirmAction(action);
               }}
-              title="Delete this sales invoice"
-            >
-              <IconTrash size={14} />
-              Delete
-            </Button>
-          )}
-        </div>
-      ),
+              onOpenHistory={(doc) => setHistoryDoc(doc)}
+            />
+            {canDeleteInvoice && isDraftOnly && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleDeleteInvoice(inv)}
+                style={{
+                  fontWeight: 600,
+                  fontSize: '12px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  color: '#ef4444',
+                  borderColor: '#fca5a5',
+                }}
+                title="Delete this unposted draft invoice"
+              >
+                <IconTrash size={14} />
+                Delete
+              </Button>
+            )}
+          </div>
+        );
+      },
     },
   ];
 
@@ -613,6 +645,21 @@ export const SalesInvoicesView: React.FC<SalesInvoicesViewProps> = ({ onNavigate
               }}
             >
               ← Back to Sales Orders
+            </Button>
+          )}
+
+          {isAdminUser && (
+            <Button
+              variant="secondary"
+              onClick={() => setIsHistoricalPreviewOpen(true)}
+              style={{
+                backgroundColor: 'rgba(139, 92, 246, 0.25)',
+                color: '#ffffff',
+                borderColor: 'rgba(196, 181, 253, 0.5)',
+                fontWeight: 600,
+              }}
+            >
+              Preview Historical Financial Posting
             </Button>
           )}
 
@@ -697,14 +744,19 @@ export const SalesInvoicesView: React.FC<SalesInvoicesViewProps> = ({ onNavigate
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
               </div>
-              <div style={{ width: '160px' }}>
+              <div style={{ width: '210px' }}>
                 <Select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
                   options={[
                     { label: 'All Statuses', value: 'ALL' },
                     { label: 'POSTED', value: 'POSTED' },
+                    { label: 'PARTIALLY POSTED', value: 'PARTIALLY_POSTED' },
                     { label: 'DRAFT', value: 'DRAFT' },
+                    { label: 'REVERSED', value: 'REVERSED' },
+                    { label: 'FINANCE PENDING', value: 'FIN_PENDING' },
+                    { label: 'INVENTORY PENDING', value: 'INV_PENDING' },
+                    { label: 'HISTORICAL MIGRATED', value: 'HISTORICAL' },
                   ]}
                 />
               </div>
@@ -1101,6 +1153,30 @@ export const SalesInvoicesView: React.FC<SalesInvoicesViewProps> = ({ onNavigate
           </div>
         </div>
       </Modal>
+
+      <PostingConfirmModal
+        isOpen={Boolean(confirmDoc && confirmAction)}
+        doc={confirmDoc}
+        docKind="SALES_INVOICE"
+        action={confirmAction}
+        onClose={() => {
+          setConfirmDoc(null);
+          setConfirmAction(null);
+        }}
+        onCompleted={loadInvoices}
+      />
+
+      <PostingHistoryModal
+        isOpen={Boolean(historyDoc)}
+        doc={historyDoc}
+        docKind="SALES_INVOICE"
+        onClose={() => setHistoryDoc(null)}
+      />
+
+      <HistoricalPreviewModal
+        isOpen={isHistoricalPreviewOpen}
+        onClose={() => setIsHistoricalPreviewOpen(false)}
+      />
     </div>
   );
 };

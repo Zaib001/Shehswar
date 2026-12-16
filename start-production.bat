@@ -25,7 +25,15 @@ if %ERRORLEVEL% NEQ 0 (
     call npm install -g pm2
 )
 
-echo [3/3] Starting Shehswar API and Web via PM2...
+echo [3/4] Executing Controlled Schema Migration Gate...
+call node scripts\deploy-migrate-gate.cjs
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] Schema migration gate failed! Refusing to start incompatible API release.
+    pause
+    exit /b 1
+)
+
+echo [4/4] Starting Shehswar API and Web via PM2...
 call pm2 start ecosystem.config.js
 call pm2 save
 

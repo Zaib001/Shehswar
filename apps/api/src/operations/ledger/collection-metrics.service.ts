@@ -134,6 +134,51 @@ export function stripInternalEntityCode(raw?: string | null): string {
   return text;
 }
 
+/**
+ * Formats historical import / intercompany structured remarks into concise human-readable text
+ * without modifying underlying database values.
+ */
+export function formatHistoricalRemark(raw?: string | null, fallback = ''): string {
+  if (!raw) return fallback;
+  const text = String(raw).trim();
+  if (!text) return fallback;
+
+  if (/^\[LEGACY-[^\]]+\]/i.test(text)) {
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]);
+        const parts: string[] = [];
+        const region = parsed?.invoice?.sourceRegion || parsed?.sourceRegion || parsed?.region;
+        const source = parsed?.source;
+        const periodStart = parsed?.periodStart;
+        const periodEnd = parsed?.periodEnd;
+        parts.push(region ? `Historical Import (${region})` : 'Historical Import');
+        if (source) parts.push(`Source: ${source}`);
+        if (periodStart && periodEnd) parts.push(`Period: ${periodStart} to ${periodEnd}`);
+        return stripInternalEntityCode(parts.join(' • ')) || fallback;
+      } catch {
+        const prefixFree = text.replace(/^\[LEGACY-[^\]]+\]\s*/i, '').trim();
+        return prefixFree.startsWith('{') ? (fallback || 'Historical Import Record') : (stripInternalEntityCode(prefixFree) || fallback);
+      }
+    }
+    return fallback || 'Historical Import Record';
+  }
+
+  if (text.includes('[INTERCOMPANY_TRANSFER]')) {
+    const pipeIdx = text.lastIndexOf('|');
+    if (pipeIdx !== -1) {
+      const trailing = text.slice(pipeIdx + 1).trim();
+      if (trailing && !trailing.startsWith('{')) {
+        return `Intercompany Transfer — ${stripInternalEntityCode(trailing)}`;
+      }
+    }
+    return 'Intercompany Transfer';
+  }
+
+  return stripInternalEntityCode(text) || fallback;
+}
+
 @Injectable()
 export class CollectionMetricsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -338,7 +383,7 @@ export class CollectionMetricsService {
 
       if (entryType === 'PAYMENT_RECEIPT') {
         const receiptStatus = (e.dealerPayment?.status || '').toUpperCase();
-        if (['DRAFT', 'CANCELLED', 'REVERSED'].includes(receiptStatus)) {
+        if (Boolean((e as any).isReversed) || ['DRAFT', 'CANCELLED', 'REVERSED'].includes(receiptStatus)) {
           if (e.dealerPaymentId) excludedPaymentIds.add(e.dealerPaymentId);
           byLedgerEntryId.set(e.id, {
             ledgerEntryId: e.id,
@@ -394,6 +439,7 @@ export class CollectionMetricsService {
         const pr = resolvedPrId ? prMap.get(resolvedPrId) : undefined;
 
         const isPrReversed =
+          Boolean((e as any).isReversed) ||
           (pr && ['DRAFT', 'PENDING_ALLOCATION', 'CANCELLED', 'REVERSED'].includes(pr.status)) ||
           allocMeta?.status === 'REVERSED' ||
           (resolvedPrId ? reversedPrRefIds.has(resolvedPrId) : false);
