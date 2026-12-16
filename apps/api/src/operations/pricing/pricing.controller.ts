@@ -367,7 +367,12 @@ export class PricingController {
   async resolvePrice(
     @Body() dto: ResolvePriceDto,
     @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
   ) {
-    return this.pricingService.resolvePrice(dto, user);
+    const effectiveCompanyId =
+      (dto.companyId && dto.companyId !== 'ALL' ? dto.companyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.pricingService.resolvePrice({ ...dto, companyId: effectiveCompanyId }, user);
   }
 }

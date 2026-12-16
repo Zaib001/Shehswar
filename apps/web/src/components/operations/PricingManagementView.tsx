@@ -1081,11 +1081,11 @@ export const PricingManagementView: React.FC = () => {
             : typeCode === 'ABC'
               ? 'ADVANCE_BOOKING'
               : 'SEASONAL',
-        effectiveFrom: (scheme.startDate
-          ? new Date(scheme.startDate).toISOString().split('T')[0]
+        effectiveFrom: ((scheme.startDate || scheme.collectionStartDate || scheme.invoiceStartDate || scheme.effectiveFrom)
+          ? new Date(scheme.startDate || scheme.collectionStartDate || scheme.invoiceStartDate || scheme.effectiveFrom).toISOString().split('T')[0]
           : prev.effectiveFrom) || '',
-        effectiveTo: (scheme.endDate
-          ? new Date(scheme.endDate).toISOString().split('T')[0]
+        effectiveTo: ((scheme.invoiceEndDate || scheme.effectiveTo || scheme.endDate)
+          ? new Date(scheme.invoiceEndDate || scheme.effectiveTo || scheme.endDate).toISOString().split('T')[0]
           : prev.effectiveTo) || '',
       }));
 

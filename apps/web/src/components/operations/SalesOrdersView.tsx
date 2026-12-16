@@ -268,9 +268,13 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
   }, [menuAnchor]);
 
   // Create Order Form State
+  const getLocalTodayIso = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
   const [formData, setFormData] = useState({
     dealerId: '',
-    orderDate: new Date().toISOString().split('T')[0],
+    orderDate: getLocalTodayIso(),
     warehouseId: '',
     paymentTerm: 'CASH',
     rateListId: '',
@@ -576,12 +580,14 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
 
     try {
       const targetRateListId = overrideRateListId !== undefined ? overrideRateListId : (formData.rateListId || undefined);
+      const effectiveCompanyId = activeCompanyId && activeCompanyId !== 'ALL' ? activeCompanyId : undefined;
       const res = await ApiClient.post<any>('/api/v1/pricing/resolve', {
-        companyId: activeCompanyId || undefined,
+        companyId: effectiveCompanyId,
         dealerId: formData.dealerId || undefined,
         finishedProductId: prodId,
         quantity: qty,
         paymentTerm: formData.paymentTerm || 'CASH',
+        pricingPhase: 'INVOICE',
         requestedSchemeId: effectiveSchemeId,
         requestedRateListId: targetRateListId,
         rateListId: targetRateListId,
@@ -725,8 +731,8 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       if (newSchemeId) {
         const sc = companySchemes.find((s) => s.id === newSchemeId);
         if (sc) {
-          linkedRlId = sc.baseRateListId || sc.baseRateList?.id || '';
-          if (!linkedRlId && Array.isArray(sc.rateLists) && sc.rateLists.length > 0) {
+          // Prefer a dedicated active rate list directly linked via schemeId first
+          if (Array.isArray(sc.rateLists) && sc.rateLists.length > 0) {
             const activeRl = sc.rateLists.find((rl: any) => rl.status === 'ACTIVE') || sc.rateLists[0];
             linkedRlId = activeRl?.id || '';
           }
@@ -734,10 +740,15 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
             const matchedRl = rateLists.find(
               (rl) =>
                 rl.status === 'ACTIVE' &&
-                (!activeCompanyId || rl.companyId === activeCompanyId) &&
-                (rl.schemeId === sc.id || (sc.shortCode && rl.schemeShortCode === sc.shortCode)),
+                (!activeCompanyId || activeCompanyId === 'ALL' || rl.companyId === activeCompanyId) &&
+                (rl.schemeId === sc.id ||
+                  (sc.shortCode && rl.schemeShortCode && rl.schemeShortCode.toLowerCase() === sc.shortCode.toLowerCase()) ||
+                  (sc.code && rl.schemeShortCode && rl.schemeShortCode.toLowerCase() === sc.code.toLowerCase())),
             );
             if (matchedRl) linkedRlId = matchedRl.id;
+          }
+          if (!linkedRlId) {
+            linkedRlId = sc.baseRateListId || sc.baseRateList?.id || '';
           }
         }
       }
@@ -1079,7 +1090,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       // Reset transaction-specific fields: clear dealer, notes, product lines, quantities, rates
       setFormData({
         dealerId: '',
-        orderDate: new Date().toISOString().split('T')[0],
+        orderDate: getLocalTodayIso(),
         warehouseId: warehouseIdToUse || companyWarehouses[0]?.id || '',
         paymentTerm: 'CASH',
         rateListId: '',

@@ -674,7 +674,9 @@ export class PricingService {
       throw new BadRequestException(`Rate list with code '${dto.code}' already exists in this company`);
     }
 
-    const effectiveFrom = dto.effectiveFrom ? new Date(dto.effectiveFrom) : new Date();
+    const defaultTodayStart = new Date();
+    defaultTodayStart.setUTCHours(0, 0, 0, 0);
+    const effectiveFrom = dto.effectiveFrom ? new Date(dto.effectiveFrom) : defaultTodayStart;
     const effectiveTo = dto.effectiveTo ? new Date(dto.effectiveTo) : null;
 
     let schemeName = dto.schemeName || null;
@@ -2357,8 +2359,8 @@ export class PricingService {
         paymentTerm: paymentType,
         paymentType,
         paymentTypes: paymentTypes as any,
-        startDate: colStart,
-        endDate: colEnd || invEnd,
+        startDate: colStart && invStart ? (colStart < invStart ? colStart : invStart) : (colStart || invStart),
+        endDate: invEnd && colEnd ? (invEnd > colEnd ? invEnd : colEnd) : (invEnd || colEnd),
         collectionStartDate: colStart,
         collectionEndDate: colEnd,
         invoiceStartDate: invStart,
@@ -2453,8 +2455,8 @@ export class PricingService {
         paymentTerm: paymentType,
         paymentType,
         paymentTypes: paymentTypes as any,
-        startDate: colStart,
-        endDate: colEnd || invEnd,
+        startDate: colStart && invStart ? (colStart < invStart ? colStart : invStart) : (colStart || invStart),
+        endDate: invEnd && colEnd ? (invEnd > colEnd ? invEnd : colEnd) : (invEnd || colEnd),
         collectionStartDate: colStart,
         collectionEndDate: colEnd,
         invoiceStartDate: invStart,
@@ -2521,12 +2523,22 @@ export class PricingService {
    * Resolves: Selected Scheme + Selected Finished Product + Valid Date = Applicable Product Rate (Requirement 16)
    */
   async resolvePrice(dto: ResolvePriceDto, actor?: AuthUser): Promise<ResolvedPriceResult> {
-    const companyId = dto.companyId || actor?.companyId;
+    let companyId =
+      (dto.companyId && dto.companyId !== 'ALL' ? dto.companyId : undefined) ||
+      (actor?.companyId && actor.companyId !== 'ALL' ? actor.companyId : undefined);
+    if (!companyId && dto.dealerId) {
+      const d = await this.prisma.dealer.findUnique({ where: { id: dto.dealerId }, select: { companyId: true } });
+      if (d?.companyId) companyId = d.companyId;
+    }
     if (!companyId) throw new BadRequestException('Company ID is required for price resolution');
 
     const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
     const quantity = Number(dto.quantity || 1);
     const orderDate = dto.orderDate ? new Date(dto.orderDate) : new Date();
+    const toUtcDayStart = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0, 0));
+    const toUtcDayEnd = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 23, 59, 59, 999));
+    const orderDayStart = toUtcDayStart(orderDate);
+    const orderDayEnd = toUtcDayEnd(orderDate);
     const paymentTerm = (dto.paymentTerm || 'CASH').toUpperCase();
     const allowedCompanyIds = await this.resolveAllowedCompanyIds(companyId);
 
@@ -2608,36 +2620,69 @@ export class PricingService {
         where: {
           id: dto.requestedSchemeId,
           companyId,
-          status: 'ACTIVE',
+          status: { in: ['ACTIVE', 'SCHEDULED'] },
         },
         include: { schemeTypeRef: true },
       });
 
       if (!schemeRecord) {
+        this.logger.warn(
+          `[resolvePrice] Scheme not found or inactive in company=${companyId} schemeId=${dto.requestedSchemeId} productId=${product.id}`,
+        );
         return buildNotFoundResponse('No applicable rate found for this product under the selected scheme.');
       }
 
-      // Validate scheme validity window for orderDate / invoiceDate
-      const isInvoice = dto.pricingPhase === 'INVOICE';
-      const validStart = isInvoice
-        ? (schemeRecord.invoiceStartDate || schemeRecord.startDate || schemeRecord.effectiveFrom)
-        : (schemeRecord.collectionStartDate || schemeRecord.startDate || schemeRecord.effectiveFrom);
-      const validEnd = isInvoice
-        ? (schemeRecord.invoiceEndDate || schemeRecord.endDate || schemeRecord.effectiveTo)
-        : (schemeRecord.collectionEndDate || schemeRecord.endDate || schemeRecord.effectiveTo);
+      // Validate scheme validity window for orderDate / invoiceDate.
+      // Sale Orders default to invoice/overall active validity; only COLLECTION phase restricts strictly to collection dates.
+      const isCollectionPhase = (dto.pricingPhase || '').toUpperCase() === 'COLLECTION';
+      let validStart: Date | null = null;
+      let validEnd: Date | null = null;
 
-      // Compare by date (start of day for start, end of day for end) so same-day orders are valid
+      if (isCollectionPhase) {
+        validStart = schemeRecord.collectionStartDate || schemeRecord.startDate || schemeRecord.effectiveFrom || null;
+        validEnd = schemeRecord.collectionEndDate || schemeRecord.endDate || schemeRecord.effectiveTo || null;
+      } else {
+        const startCandidates = [
+          schemeRecord.invoiceStartDate,
+          schemeRecord.collectionStartDate,
+          schemeRecord.startDate,
+          schemeRecord.effectiveFrom,
+        ].filter((d): d is Date => Boolean(d));
+        if (startCandidates.length > 0) {
+          validStart = new Date(Math.min(...startCandidates.map((d) => new Date(d).getTime())));
+        }
+        // Only treat end date as bounded if invoiceEndDate/effectiveTo/endDate is set; use the latest end boundary
+        const hasOpenEnd =
+          !schemeRecord.invoiceEndDate && !schemeRecord.effectiveTo && !schemeRecord.endDate;
+        if (!hasOpenEnd) {
+          const endCandidates = [
+            schemeRecord.invoiceEndDate,
+            schemeRecord.effectiveTo,
+            schemeRecord.endDate,
+            schemeRecord.collectionEndDate,
+          ].filter((d): d is Date => Boolean(d));
+          if (endCandidates.length > 0) {
+            validEnd = new Date(Math.max(...endCandidates.map((d) => new Date(d).getTime())));
+          }
+        }
+      }
+
+      // Compare by UTC calendar day so same-day orders and timezone offsets never falsely reject valid schemes
       if (validStart) {
-        const startDay = new Date(validStart);
-        startDay.setHours(0, 0, 0, 0);
-        if (orderDate < startDay) {
+        const startDay = toUtcDayStart(new Date(validStart));
+        if (orderDayEnd < startDay) {
+          this.logger.warn(
+            `[resolvePrice] Order date ${orderDayStart.toISOString()} before scheme start ${startDay.toISOString()} (scheme=${schemeRecord.code})`,
+          );
           return buildNotFoundResponse('No applicable rate found for this product under the selected scheme.', schemeRecord);
         }
       }
       if (validEnd) {
-        const endDay = new Date(validEnd);
-        endDay.setHours(23, 59, 59, 999);
-        if (orderDate > endDay) {
+        const endDay = toUtcDayEnd(new Date(validEnd));
+        if (orderDayStart > endDay) {
+          this.logger.warn(
+            `[resolvePrice] Order date ${orderDayStart.toISOString()} after scheme end ${endDay.toISOString()} (scheme=${schemeRecord.code})`,
+          );
           return buildNotFoundResponse('No applicable rate found for this product under the selected scheme.', schemeRecord);
         }
       }
@@ -2648,12 +2693,15 @@ export class PricingService {
     // 3b. Resolve Applicable Rate Lists strictly scoped to active company & selected scheme
     const rlOrConditions: any[] = [];
     if (resolvedScheme) {
+      rlOrConditions.push({ schemeId: resolvedScheme.id });
       if (resolvedScheme.baseRateListId) {
         rlOrConditions.push({ id: resolvedScheme.baseRateListId });
       }
-      rlOrConditions.push({ schemeId: resolvedScheme.id });
       if (resolvedScheme.shortCode) {
-        rlOrConditions.push({ schemeShortCode: resolvedScheme.shortCode });
+        rlOrConditions.push({ schemeShortCode: { equals: resolvedScheme.shortCode, mode: 'insensitive' } });
+      }
+      if (resolvedScheme.code && resolvedScheme.code !== resolvedScheme.shortCode) {
+        rlOrConditions.push({ schemeShortCode: { equals: resolvedScheme.code, mode: 'insensitive' } });
       }
       if (targetRateListId) {
         rlOrConditions.push({ id: targetRateListId });
@@ -2676,8 +2724,7 @@ export class PricingService {
           versions: {
             where: {
               status: 'ACTIVE',
-              effectiveFrom: { lte: orderDate },
-              OR: [{ effectiveTo: null }, { effectiveTo: { gte: orderDate } }],
+              effectiveFrom: { lte: orderDayEnd },
             },
             orderBy: { versionNumber: 'desc' },
             include: {
@@ -2690,30 +2737,33 @@ export class PricingService {
         },
       });
 
+      const matchesShortCode = (rl: any, sc: any) => {
+        if (!rl?.schemeShortCode || !sc) return false;
+        const rlSc = String(rl.schemeShortCode).trim().toLowerCase();
+        return (
+          (sc.shortCode && rlSc === String(sc.shortCode).trim().toLowerCase()) ||
+          (sc.code && rlSc === String(sc.code).trim().toLowerCase())
+        );
+      };
+
       // Deterministic preference:
-      // 1) Rate list explicitly matching requested scheme (baseRateListId / schemeId / schemeShortCode)
-      // 2) Explicitly requested rateListId
-      // Ordered by priority DESC, versionNumber DESC
+      // 3) Dedicated Rate List directly linked via rl.schemeId === resolvedScheme.id
+      // 2) Scheme's configured baseRateListId
+      // 1) Scheme shortCode match
+      // 0) Explicitly requested compatible rateListId
+      // Tie-break by priority DESC, versionNumber DESC
+      const scoreRateList = (rl: any) => {
+        if (resolvedScheme) {
+          if (rl.schemeId === resolvedScheme.id) return 3;
+          if (resolvedScheme.baseRateListId && rl.id === resolvedScheme.baseRateListId) return 2;
+          if (matchesShortCode(rl, resolvedScheme)) return 1;
+        }
+        return targetRateListId && rl.id === targetRateListId ? 0 : -1;
+      };
+
       const prioritizedLists = [...candidateRateLists].sort((a, b) => {
-        const aDirectScheme =
-          resolvedScheme &&
-          (a.id === resolvedScheme.baseRateListId ||
-            a.schemeId === resolvedScheme.id ||
-            (resolvedScheme.shortCode && a.schemeShortCode === resolvedScheme.shortCode))
-            ? 2
-            : targetRateListId && a.id === targetRateListId
-              ? 1
-              : 0;
-        const bDirectScheme =
-          resolvedScheme &&
-          (b.id === resolvedScheme.baseRateListId ||
-            b.schemeId === resolvedScheme.id ||
-            (resolvedScheme.shortCode && b.schemeShortCode === resolvedScheme.shortCode))
-            ? 2
-            : targetRateListId && b.id === targetRateListId
-              ? 1
-              : 0;
-        if (bDirectScheme !== aDirectScheme) return bDirectScheme - aDirectScheme;
+        const diff = scoreRateList(b) - scoreRateList(a);
+        if (diff !== 0) return diff;
         return (b.priority || 0) - (a.priority || 0);
       });
 
@@ -2724,12 +2774,40 @@ export class PricingService {
           rl.schemeId &&
           rl.schemeId !== resolvedScheme.id &&
           rl.id !== resolvedScheme.baseRateListId &&
-          (!resolvedScheme.shortCode || rl.schemeShortCode !== resolvedScheme.shortCode)
+          !matchesShortCode(rl, resolvedScheme)
         ) {
           continue;
         }
 
-        const validVersion = rl.versions.find((v) => v.items && v.items.length > 0);
+        const isDirectlyLinkedToScheme = Boolean(
+          resolvedScheme &&
+          (rl.schemeId === resolvedScheme.id ||
+            rl.id === resolvedScheme.baseRateListId ||
+            matchesShortCode(rl, resolvedScheme)),
+        );
+
+        const validVersion = rl.versions.find((v) => {
+          if (!v.items || v.items.length === 0) return false;
+          if (!v.effectiveTo) return true;
+          const verEndDay = toUtcDayEnd(new Date(v.effectiveTo));
+          if (orderDayStart <= verEndDay) return true;
+
+          // Backward-compatibility safeguard: older rate lists auto-filled effectiveTo from scheme.endDate (= collectionEndDate)
+          // while scheme.invoiceEndDate extends further. Respect scheme.invoiceEndDate if directly linked.
+          if (
+            isDirectlyLinkedToScheme &&
+            resolvedScheme?.invoiceEndDate &&
+            resolvedScheme?.collectionEndDate
+          ) {
+            const colEndDay = toUtcDayEnd(new Date(resolvedScheme.collectionEndDate));
+            const invEndDay = toUtcDayEnd(new Date(resolvedScheme.invoiceEndDate));
+            if (verEndDay.getTime() === colEndDay.getTime() && orderDayStart <= invEndDay) {
+              return true;
+            }
+          }
+          return false;
+        });
+
         if (validVersion) {
           // Pick slab matching quantity if quantity slabs exist, else highest matching active item
           const slabItem =
@@ -2739,11 +2817,20 @@ export class PricingService {
               return quantity >= qFrom && quantity <= qTo;
             }) || validVersion.items[0];
 
-          if (slabItem && Number(slabItem.baseRate || 0) > 0) {
+          const effectiveBase =
+            slabItem && Number(slabItem.baseRate || 0) > 0
+              ? Number(slabItem.baseRate)
+              : slabItem && Number(slabItem.fixedNetRate || 0) > 0
+                ? Number(slabItem.fixedNetRate)
+                : slabItem && Number(slabItem.schemeRate || 0) > 0
+                  ? Number(slabItem.schemeRate)
+                  : 0;
+
+          if (slabItem && effectiveBase > 0) {
             resolvedRateList = rl;
             resolvedVersion = validVersion;
             resolvedItem = slabItem;
-            resolvedBaseRate = round2(Number(slabItem.baseRate));
+            resolvedBaseRate = round2(effectiveBase);
             if (!resolvedScheme && rl.scheme) {
               resolvedScheme = rl.scheme;
             }
@@ -2756,6 +2843,9 @@ export class PricingService {
     // If no valid Rate List pricing exists for this company + scheme + product + date,
     // DO NOT silently use Product Master / Product Costing / hardcoded 1200 / unrelated Rate List!
     if (!resolvedItem || resolvedBaseRate <= 0) {
+      this.logger.warn(
+        `[resolvePrice] No applicable rate item found: companyId=${companyId}, schemeId=${resolvedScheme?.id || dto.requestedSchemeId || 'none'}, productId=${product.id} (${product.productName}), orderDate=${orderDayStart.toISOString()}`,
+      );
       return buildNotFoundResponse(
         'No applicable rate found for this product under the selected scheme.',
         resolvedScheme,
