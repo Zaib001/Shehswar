@@ -3766,24 +3766,23 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
             <th style="width: 6.5%;">Reference</th>
             <th style="width: 6.5%;">Scheme</th>
             <th style="width: 5.5%;" class="text-center">Ack</th>
-            <th style="width: 12.5%;">Product Name</th>
-            <th style="width: 10%;">Description</th>
+            <th style="width: 14%;">Product Name</th>
+            <th style="width: 11%;">Description</th>
             <th style="width: 5.5%;">Pack Size</th>
             <th style="width: 3.5%;" class="text-center">CTN</th>
             <th style="width: 5.5%;">Batch</th>
             <th style="width: 3.5%;" class="text-center">Qty</th>
-            <th style="width: 5.5%;" class="text-right">Price</th>
+            <th style="width: 6%;" class="text-right">Price</th>
             <th style="width: 7%;" class="text-right">Discount (%)</th>
-            <th style="width: 5.5%;" class="text-right">Debit</th>
-            <th style="width: 5.5%;" class="text-right">Credit</th>
-            <th style="width: 5.5%;" class="text-right">Collection</th>
-            <th style="width: 5.5%;" class="text-right">Running Bal.</th>
+            <th style="width: 6.5%;" class="text-right">Debit</th>
+            <th style="width: 6.5%;" class="text-right">Credit</th>
+            <th style="width: 7%;" class="text-right">Running Bal.</th>
           </tr>
         </thead>
         <tbody>
           ${entries.length === 0 ? `
             <tr>
-              <td colspan="16" class="text-center" style="padding: 20px; color: #64748b;">
+              <td colspan="15" class="text-center" style="padding: 20px; color: #64748b;">
                 No ledger transactions found for the specified period.
               </td>
             </tr>
@@ -3791,7 +3790,6 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
     const dateStr = new Date(entry.entryDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
     const debitNum = Number(entry.debit || 0);
     const creditNum = Number(entry.credit || 0);
-    const collectionNum = Number(entry.collection || 0);
     const balNum = Number(entry.runningBalance || 0);
     const balType = balNum >= 0 ? 'Dr' : 'Cr';
     const smallVoucher = formatSmallPdfVoucher(entry.voucherNumber);
@@ -3894,8 +3892,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
                 <td class="text-right mono" style="white-space: nowrap;">${discountPctHtml}</td>
                 ${isFirst ? `
                 <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="white-space: nowrap;">${debitNum > 0 ? debitNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
-                <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="white-space: nowrap;">${creditNum > 0 ? creditNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
-                <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="color: #047857; font-weight: 700; white-space: nowrap;">${collectionNum > 0 ? collectionNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
+                <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="color: #047857; font-weight: 700; white-space: nowrap;">${creditNum > 0 ? creditNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
                 <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="font-weight: 700; white-space: nowrap;">${Math.abs(balNum).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${balType}</td>
                 ` : ''}
               </tr>
@@ -3907,8 +3904,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
           <tr>
             <td colspan="12" class="text-right" style="text-transform: uppercase;">PERIOD TOTALS:</td>
             <td class="text-right mono">PKR ${totalDebits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-            <td class="text-right mono">PKR ${totalCredits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-            <td class="text-right mono" style="color: #047857; font-weight: 800;">PKR ${totalCollectionNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+            <td class="text-right mono" style="color: #047857; font-weight: 800;">PKR ${totalCredits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
             <td class="text-right mono" style="font-weight: 800;">PKR ${closingBalFormatted} ${closingBalSuffix}</td>
           </tr>
         </tfoot>

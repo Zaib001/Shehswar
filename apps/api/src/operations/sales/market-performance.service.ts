@@ -649,8 +649,15 @@ export class MarketPerformanceService {
       totalQty += invQty;
 
       const { regionId } = this.getEffectiveAttribution(inv);
-      if (regionId && regionMap.has(regionId)) {
-        const rData = regionMap.get(regionId)!;
+      const dealerRegionId = (inv.dealer as any)?.territory?.zone?.regionId;
+      const effectiveRegionId =
+        regionId && regionMap.has(regionId)
+          ? regionId
+          : dealerRegionId && regionMap.has(dealerRegionId)
+          ? dealerRegionId
+          : null;
+      if (effectiveRegionId) {
+        const rData = regionMap.get(effectiveRegionId)!;
         rData.grossSales += net;
         rData.qty += invQty;
         rData.orderCount += 1;
@@ -854,8 +861,15 @@ export class MarketPerformanceService {
       totalQty += invQty;
 
       const { zoneId } = this.getEffectiveAttribution(inv);
-      if (zoneId && zoneMap.has(zoneId)) {
-        const zData = zoneMap.get(zoneId)!;
+      const dealerZoneId = (inv.dealer as any)?.territory?.zoneId;
+      const effectiveZoneId =
+        zoneId && zoneMap.has(zoneId)
+          ? zoneId
+          : dealerZoneId && zoneMap.has(dealerZoneId)
+          ? dealerZoneId
+          : null;
+      if (effectiveZoneId) {
+        const zData = zoneMap.get(effectiveZoneId)!;
         zData.grossSales += net;
         zData.qty += invQty;
         zData.orderCount += 1;
@@ -1065,8 +1079,15 @@ export class MarketPerformanceService {
       totalQty += invQty;
 
       const { territoryId } = this.getEffectiveAttribution(inv);
-      if (territoryId && terrMap.has(territoryId)) {
-        const tData = terrMap.get(territoryId)!;
+      const dealerTerritoryId = (inv.dealer as any)?.territoryId;
+      const effectiveTerritoryId =
+        territoryId && terrMap.has(territoryId)
+          ? territoryId
+          : dealerTerritoryId && terrMap.has(dealerTerritoryId)
+          ? dealerTerritoryId
+          : null;
+      if (effectiveTerritoryId) {
+        const tData = terrMap.get(effectiveTerritoryId)!;
         tData.grossSales += net;
         tData.qty += invQty;
         tData.orderCount += 1;

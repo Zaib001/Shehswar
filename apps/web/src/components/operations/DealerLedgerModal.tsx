@@ -831,9 +831,8 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '80px', textAlign: 'right' }}>Price (PKR)</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '95px', textAlign: 'right' }}>Discount (%)</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '90px', textAlign: 'right' }}>Debit (PKR)</th>
-                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '90px', textAlign: 'right' }}>Credit (PKR)</th>
-                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '95px', textAlign: 'right', color: '#6ee7b7' }}>Collection (PKR)</th>
-                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '100px', textAlign: 'right' }}>Running Balance</th>
+                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '95px', textAlign: 'right' }}>Credit (PKR)</th>
+                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '105px', textAlign: 'right' }}>Running Balance</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '55px', textAlign: 'center' }}>Trace</th>
                   </tr>
                 </thead>
@@ -841,7 +840,6 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                   {filteredEntries.map((e, idx) => {
                     const debitNum = Number(e.debit || 0);
                     const creditNum = Number(e.credit || 0);
-                    const collectionNum = Number(e.collection || 0);
                     const balNum = Number(e.runningBalance || 0);
                     const itemsToRender: LedgerEntryItem[] = (Array.isArray(e.items) && e.items.length > 0)
                       ? e.items
@@ -1251,46 +1249,18 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                                       borderBottom: '1.5px solid #cbd5e1',
                                       whiteSpace: 'nowrap',
                                     }}
+                                    title={creditNum > 0 ? 'Click to open source voucher (PR / Payment / Return)' : undefined}
                                   >
-                                    {creditNum > 0 ? creditNum.toLocaleString() : '—'}
-                                  </td>
-
-                                  {/* Collection */}
-                                  <td
-                                    rowSpan={rowSpanCount}
-                                    style={{
-                                      padding: '8px 10px',
-                                      textAlign: 'right',
-                                      fontFamily: 'monospace',
-                                      fontWeight: collectionNum > 0 ? 800 : 400,
-                                      color: collectionNum > 0 ? '#059669' : '#94a3b8',
-                                      backgroundColor: collectionNum > 0 ? '#f0fdf4' : undefined,
-                                      verticalAlign: 'top',
-                                      borderBottom: '1.5px solid #cbd5e1',
-                                      whiteSpace: 'nowrap',
-                                    }}
-                                    title={
-                                      collectionNum > 0
-                                        ? 'Click to open source PR / Cash Receipt voucher'
-                                        : e.collectionClassification === 'EXPENSE_ONLY_PR'
-                                        ? 'Expense-only PR (not counted as cash collection)'
-                                        : e.collectionClassification === 'ADJUSTMENT_PR'
-                                        ? 'PR Adjustment (OTHER payment method)'
-                                        : e.collectionClassification === 'REVERSED'
-                                        ? 'Reversed payment/PR'
-                                        : undefined
-                                    }
-                                  >
-                                    {collectionNum > 0 ? (
+                                    {creditNum > 0 ? (
                                       <button
                                         type="button"
                                         onClick={(ev) => {
                                           ev.stopPropagation();
                                           handleOpenSource(e);
                                         }}
-                                        className="text-emerald-700 hover:text-emerald-900 hover:underline font-extrabold"
+                                        className="text-emerald-700 hover:text-emerald-900 hover:underline font-bold"
                                       >
-                                        {collectionNum.toLocaleString()}
+                                        {creditNum.toLocaleString()}
                                       </button>
                                     ) : (
                                       '—'
@@ -1354,9 +1324,6 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                     </td>
                     <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', color: '#047857' }}>
                       PKR {totalCredits.toLocaleString()}
-                    </td>
-                    <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', color: '#059669' }}>
-                      PKR {totalCollections.toLocaleString()}
                     </td>
                     <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: currentBalance > 0 ? '#b91c1c' : '#047857' }}>
                       PKR {currentBalance.toLocaleString()} {currentBalance > 0 ? 'Dr' : 'Cr'}

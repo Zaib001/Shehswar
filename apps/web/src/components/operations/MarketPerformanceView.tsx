@@ -75,9 +75,9 @@ export const MarketPerformanceView: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Period state
+  // Period state (Default to ALL_TIME so Sales, Collection, and Outstanding reconcile across full history)
   const now = new Date();
-  const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('THIS_MONTH');
+  const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('ALL_TIME');
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1);
   const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
 
