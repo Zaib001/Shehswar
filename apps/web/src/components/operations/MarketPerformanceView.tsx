@@ -36,6 +36,7 @@ import {
 } from '../ui';
 import { SalesInvoiceModal } from './SalesInvoiceModal';
 import { DealerLedgerModal } from './DealerLedgerModal';
+import { AreaReportingWorkspace } from './AreaReportingWorkspace';
 import {
   SalesInvoiceExportData,
   exportMarketPerformancePdf,
@@ -112,8 +113,10 @@ export const MarketPerformanceView: React.FC = () => {
   const [dealerLedgerViewMode, setDealerLedgerViewMode] = useState<'ALL' | 'SCHEME_ONLY'>('ALL');
   const [dealerLedgerInitialScheme, setDealerLedgerInitialScheme] = useState<string>('ALL');
 
-  // Separate top-level Market Performance View Mode: Hierarchy vs Scheme-Wise Ledger
-  const [activeMainTab, setActiveMainTab] = useState<'HIERARCHY' | 'SCHEME_LEDGER'>('HIERARCHY');
+  // Separate top-level Market Performance View Mode: Hierarchy vs Area Accounts & Reports (38) vs Scheme-Wise Ledger
+  const [activeMainTab, setActiveMainTab] = useState<'HIERARCHY' | 'AREA_REPORTS' | 'SCHEME_LEDGER'>('HIERARCHY');
+  const [areaReportInitialCat, setAreaReportInitialCat] = useState<'COLLECTION' | 'SALES' | 'LEDGERS' | 'OTHERS'>('COLLECTION');
+  const [areaReportInitialKey, setAreaReportInitialKey] = useState<string | null>(null);
   const [schemeLedgerData, setSchemeLedgerData] = useState<any | null>(null);
   const [schemeLedgerLoading, setSchemeLedgerLoading] = useState<boolean>(false);
   const [selectedSchemeCode, setSelectedSchemeCode] = useState<string>('ALL');
@@ -1016,6 +1019,25 @@ export const MarketPerformanceView: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  setAreaReportInitialKey(null);
+                  setActiveMainTab('AREA_REPORTS');
+                }}
+                style={{
+                  border: 'none',
+                  borderRadius: '6px',
+                  padding: '6px 12px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  background: activeMainTab === 'AREA_REPORTS' ? '#059669' : 'transparent',
+                  color: activeMainTab === 'AREA_REPORTS' ? '#ffffff' : '#047857',
+                }}
+              >
+                Area Accounts &amp; Reports (38)
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveMainTab('SCHEME_LEDGER')}
                 style={{
                   border: 'none',
@@ -1154,9 +1176,20 @@ export const MarketPerformanceView: React.FC = () => {
       </div>
 
       {/* ───────────────────────────────────────────────────────── */}
-      {/* DEDICATED SCHEME-WISE LEDGER VIEW (SEPARATE OPTION)       */}
+      {/* DEDICATED AREA ACCOUNTS & 38-REPORT WORKSPACE             */}
       {/* ───────────────────────────────────────────────────────── */}
-      {activeMainTab === 'SCHEME_LEDGER' ? (
+      {activeMainTab === 'AREA_REPORTS' ? (
+        <AreaReportingWorkspace
+          initialGeoContext={{
+            regionId: selectedRegionId,
+            zoneId: selectedZoneId,
+            territoryId: selectedTerritoryId,
+            dealerId: selectedDealerId,
+          }}
+          initialCategory={areaReportInitialCat}
+          initialReportKey={areaReportInitialKey}
+        />
+      ) : activeMainTab === 'SCHEME_LEDGER' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           {/* Scheme Filter & Quick-Switch Pills Bar */}
           <Card style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '16px 20px' }}>
@@ -1708,10 +1741,45 @@ export const MarketPerformanceView: React.FC = () => {
           })}
         </div>
 
-        {/* Current Drill-down Badge */}
-        <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <IconMapPin size={13} style={{ color: 'var(--brand-primary)' }} />
-          <span>Viewing: <strong style={{ color: 'var(--text-primary)' }}>{breadcrumbs[breadcrumbs.length - 1]?.name || 'Market Scope'}</strong></span>
+        {/* Current Drill-down Badge + Direct Geo-Inherited Area Reports Shortcuts */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '5px' }}>
+            <IconMapPin size={13} style={{ color: 'var(--brand-primary)' }} />
+            <span>Viewing: <strong style={{ color: 'var(--text-primary)' }}>{breadcrumbs[breadcrumbs.length - 1]?.name || 'Market Scope'}</strong></span>
+          </div>
+          <div style={{ display: 'inline-flex', gap: '4px', alignItems: 'center', flexWrap: 'wrap' }}>
+            {(
+              [
+                { cat: 'COLLECTION', label: 'Collection', key: 'COLL_PR_LIST', bg: '#ecfdf5', color: '#047857', border: '#a7f3d0' },
+                { cat: 'SALES', label: 'Sales', key: 'SALES_SUMMARY_AREAWISE', bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe' },
+                { cat: 'LEDGERS', label: 'Ledgers', key: 'LEDGER_AREA_POSITION_DETAIL', bg: '#f5f3ff', color: '#6d28d9', border: '#ddd6fe' },
+                { cat: 'OTHERS', label: 'Others', key: 'OTHER_DEALERS_LIST', bg: '#f8fafc', color: '#334155', border: '#cbd5e1' },
+              ] as const
+            ).map((btn) => (
+              <button
+                key={btn.cat}
+                type="button"
+                onClick={() => {
+                  setAreaReportInitialCat(btn.cat);
+                  setAreaReportInitialKey(btn.key);
+                  setActiveMainTab('AREA_REPORTS');
+                }}
+                style={{
+                  background: btn.bg,
+                  color: btn.color,
+                  border: `1px solid ${btn.border}`,
+                  borderRadius: '6px',
+                  padding: '3px 8px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+                title={`Open ${btn.label} Reports scoped to ${breadcrumbs[breadcrumbs.length - 1]?.name || 'current area'}`}
+              >
+                {btn.label} Reports
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

@@ -37,6 +37,7 @@ import { FinanceController } from './finance/finance.controller';
 import { CreditControlController } from './credit/credit-control.controller';
 import { ControlAuditController } from './audit-control/control-audit.controller';
 import { ConsolidatedReportingController } from './reporting/consolidated-reporting.controller';
+import { AreaReportingController } from './reporting/area-reporting.controller';
 import { VehiclesController } from './vehicles/vehicles.controller';
 import { FinancialTransactionsController } from './finance/financial-transactions.controller';
 import { ProvisionalReceiptsController } from './provisional-receipts/provisional-receipts.controller';
@@ -65,6 +66,7 @@ import { FinanceService } from './finance/finance.service';
 import { CreditControlService } from './credit/credit-control.service';
 import { ControlAuditService } from './audit-control/control-audit.service';
 import { ConsolidatedReportingService } from './reporting/consolidated-reporting.service';
+import { AreaReportingService } from './reporting/area-reporting.service';
 import { VehiclesService } from './vehicles/vehicles.service';
 import { FinancialTransactionsService } from './finance/financial-transactions.service';
 import { ProvisionalReceiptsService } from './provisional-receipts/provisional-receipts.service';
@@ -97,6 +99,7 @@ import { SalesOfficerReconciliationService } from './finance/sales-officer-recon
     CreditControlController,
     ControlAuditController,
     ConsolidatedReportingController,
+    AreaReportingController,
     VehiclesController,
     FinancialTransactionsController,
     ProvisionalReceiptsController,
@@ -125,6 +128,7 @@ import { SalesOfficerReconciliationService } from './finance/sales-officer-recon
     CreditControlService,
     ControlAuditService,
     ConsolidatedReportingService,
+    AreaReportingService,
     VehiclesService,
     FinancialTransactionsService,
     ProvisionalReceiptsService,
@@ -153,6 +157,7 @@ import { SalesOfficerReconciliationService } from './finance/sales-officer-recon
     CreditControlService,
     ControlAuditService,
     ConsolidatedReportingService,
+    AreaReportingService,
     VehiclesService,
     FinancialTransactionsService,
     ProvisionalReceiptsService,
