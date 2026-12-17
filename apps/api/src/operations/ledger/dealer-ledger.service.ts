@@ -624,6 +624,10 @@ export class DealerLedgerService {
         );
       };
 
+      let returnCommissionPercent = 0;
+      let returnCommissionAmount = 0;
+      let grossBeforeCommission = 0;
+
       if (e.salesInvoice?.items && e.salesInvoice.items.length > 0) {
         const legacyInvItems = parseLegacyItems(e.salesInvoice.notes);
         mappedItems = e.salesInvoice.items.map((it: any, idx: number) => {
@@ -722,27 +726,89 @@ export class DealerLedgerService {
         }
       } else if (e.salesReturn?.items && e.salesReturn.items.length > 0) {
         const legacyRetItems = parseLegacyItems(e.salesReturn.reason || (e.salesReturn as any).notes);
+
+        // Parse Return Commission percentage & deducted amount recorded in reason/description
+        // Format: "Return Commission: 12.5% (-PKR 1,250)"
+        const commTextSource = `${e.salesReturn.reason || ''} ${e.description || ''}`;
+        const commMatch = commTextSource.match(
+          /Return\s+Commission\s*:\s*([\d.]+)\s*%(?:\s*\(\s*-?\s*(?:PKR|Rs\.?)?\s*([\d,]+(?:\.\d+)?)\s*\))?/i,
+        );
+        const parsedCommPct = commMatch && commMatch[1] ? Number(commMatch[1]) : 0;
+        const parsedCommTotal =
+          commMatch && commMatch[2] ? Number(commMatch[2].replace(/,/g, '')) : 0;
+
+        const totalReturnNetAbs = e.salesReturn.items.reduce(
+          (sum: number, it: any) => sum + Math.abs(Number(it.netAmount || 0)),
+          0,
+        );
+
+        let computedTotalComm = 0;
+        let computedTotalGrossBeforeComm = 0;
+
+        if (parsedCommPct > 0 && parsedCommPct < 100) {
+          returnCommissionPercent = Math.round(parsedCommPct * 100) / 100;
+          if (parsedCommTotal > 0) {
+            computedTotalComm = roundMoney(parsedCommTotal);
+            computedTotalGrossBeforeComm = roundMoney(totalReturnNetAbs + computedTotalComm);
+          } else if (totalReturnNetAbs > 0) {
+            computedTotalGrossBeforeComm = roundMoney(totalReturnNetAbs / (1 - parsedCommPct / 100));
+            computedTotalComm = roundMoney(computedTotalGrossBeforeComm - totalReturnNetAbs);
+          }
+          returnCommissionAmount = computedTotalComm;
+          grossBeforeCommission = computedTotalGrossBeforeComm;
+        }
+
+        let allocatedCommSoFar = 0;
+        const itemsCount = e.salesReturn.items.length;
+
         mappedItems = e.salesReturn.items.map((it: any, idx: number) => {
           const fp = it.finishedProduct;
           const legacyIt = matchLegacyItem(legacyRetItems, it, idx);
           const qty = Number(it.quantity || 0);
           const ppc = Number(fp?.ppc || 1);
-          const rate = Number(it.rate || 0);
+          const storedRate = Number(it.rate || 0);
           const netAmt = Number(it.netAmount || 0);
-          const grossAmt = Math.abs(Number(legacyIt?.grossAmount || qty * rate || netAmt));
-          const discAmt = Math.abs(
-            Number(
-              legacyIt?.discountAmount !== undefined && legacyIt?.discountAmount !== null
-                ? legacyIt.discountAmount
-                : Math.max(0, grossAmt - Math.abs(netAmt)),
-            ),
-          );
+          const netAmtAbs = Math.abs(netAmt);
+
+          // Reconstruct per-item pre-commission gross, rate & commission deduction when commission was deducted
+          let itemCommPct = 0;
+          let itemCommAmt = 0;
+          let displayPrice = storedRate;
+          let grossAmt = Math.abs(Number(legacyIt?.grossAmount || qty * storedRate || netAmtAbs));
+
+          if (returnCommissionPercent > 0 && returnCommissionAmount > 0 && totalReturnNetAbs > 0) {
+            itemCommPct = returnCommissionPercent;
+            if (idx === itemsCount - 1) {
+              itemCommAmt = roundMoney(Math.max(0, returnCommissionAmount - allocatedCommSoFar));
+            } else {
+              itemCommAmt = roundMoney((netAmtAbs / totalReturnNetAbs) * returnCommissionAmount);
+              allocatedCommSoFar = roundMoney(allocatedCommSoFar + itemCommAmt);
+            }
+            const preCommGross = roundMoney(netAmtAbs + itemCommAmt);
+            grossAmt = preCommGross;
+            if (qty > 0) {
+              displayPrice = roundMoney(preCommGross / qty);
+            }
+          }
+
+          const discAmt =
+            itemCommAmt > 0
+              ? itemCommAmt
+              : Math.abs(
+                  Number(
+                    legacyIt?.discountAmount !== undefined && legacyIt?.discountAmount !== null
+                      ? legacyIt.discountAmount
+                      : Math.max(0, grossAmt - netAmtAbs),
+                  ),
+                );
           const discPct =
-            Number(legacyIt?.sourceDiscountPercent || 0) > 0
-              ? Number(legacyIt.sourceDiscountPercent)
-              : grossAmt > 0 && discAmt > 0
-                ? Math.round((discAmt / grossAmt) * 10000) / 100
-                : 0;
+            itemCommPct > 0
+              ? itemCommPct
+              : Number(legacyIt?.sourceDiscountPercent || 0) > 0
+                ? Number(legacyIt.sourceDiscountPercent)
+                : grossAmt > 0 && discAmt > 0
+                  ? Math.round((discAmt / grossAmt) * 10000) / 100
+                  : 0;
           const schemeCode = legacyIt?.scheme ? String(legacyIt.scheme).trim() : 'RETURN';
 
           return {
@@ -754,10 +820,12 @@ export class DealerLedgerService {
             ctn: Math.ceil(qty / ppc),
             batchNumber: it.batchNumber || '—',
             quantity: qty,
-            price: rate,
+            price: displayPrice,
             grossAmount: grossAmt,
             discountPercent: discPct,
             discountRupees: discAmt,
+            returnCommissionPercent: itemCommPct,
+            returnCommissionAmount: itemCommAmt,
             netAmount: netAmt,
             schemeCode,
           };
@@ -815,6 +883,9 @@ export class DealerLedgerService {
         schemeCode: firstItem?.schemeCode || e.salesInvoice?.pricingPhase || '—',
         discountPercent: firstItem?.discountPercent || 0,
         discountRupees: firstItem?.discountRupees || 0,
+        returnCommissionPercent,
+        returnCommissionAmount,
+        grossBeforeCommission,
         // Historical financial posting & reversal audit metadata
         postingMode: e.postingMode || 'NORMAL',
         migrationRef: e.migrationRef || null,

@@ -41,6 +41,8 @@ export interface LedgerEntryItem {
   grossAmount?: number;
   discountPercent?: number;
   discountRupees?: number;
+  returnCommissionPercent?: number;
+  returnCommissionAmount?: number;
   netAmount?: number;
   schemeCode?: string;
 }
@@ -79,6 +81,9 @@ export interface LedgerEntryRecord {
   schemeCode?: string;
   discountPercent?: number;
   discountRupees?: number;
+  returnCommissionPercent?: number;
+  returnCommissionAmount?: number;
+  grossBeforeCommission?: number;
   postingMode?: string;
   migrationRef?: string | null;
   isReversed?: boolean;
@@ -829,7 +834,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '75px' }}>Batch</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '60px', textAlign: 'center' }}>Qty</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '80px', textAlign: 'right' }}>Price (PKR)</th>
-                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '95px', textAlign: 'right' }}>Discount (%)</th>
+                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '115px', textAlign: 'right' }}>Disc / Comm (%)</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '90px', textAlign: 'right' }}>Debit (PKR)</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '95px', textAlign: 'right' }}>Credit (PKR)</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '105px', textAlign: 'right' }}>Running Balance</th>
@@ -886,8 +891,14 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                             : '—';
                           const discountPctNum = Number(it.discountPercent || 0);
                           const discountRsNum = Number(it.discountRupees || 0);
+                          const retCommPctNum = Number(it.returnCommissionPercent || 0);
+                          const retCommAmtNum = Number(it.returnCommissionAmount || 0);
+                          const isReturnCommLine = retCommPctNum > 0;
                           const hasPct = discountPctNum > 0;
                           const hasRs = discountRsNum > 0;
+                          const entryCommPct = Number(e.returnCommissionPercent || 0);
+                          const entryCommAmt = Number(e.returnCommissionAmount || 0);
+                          const entryGrossBeforeComm = Number(e.grossBeforeCommission || 0);
                           const isProductLine = Number(it.price || 0) > 0 || (!isPaymentRow && e.entryType !== 'OPENING_BALANCE');
                           const cleanDesc = formatDisplayRemarks(it.description, '—');
 
@@ -1178,7 +1189,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                                 {Number(it.price) > 0 ? Number(it.price).toLocaleString() : '—'}
                               </td>
 
-                              {/* Discount (%) per line item */}
+                              {/* Discount (%) / Return Commission (%) per line item */}
                               <td
                                 style={{
                                   padding: '6px 10px',
@@ -1188,14 +1199,38 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                                   whiteSpace: 'nowrap',
                                 }}
                                 title={
-                                  hasPct && hasRs
-                                    ? `Discount: ${discountPctNum}% (Rs. ${discountRsNum.toLocaleString()})`
+                                  isReturnCommLine
+                                    ? `Return Commission: ${retCommPctNum}% (-PKR ${retCommAmtNum.toLocaleString()} deducted)`
+                                    : hasPct && hasRs
+                                    ? `Discount: ${discountPctNum}% (PKR ${discountRsNum.toLocaleString()})`
                                     : hasPct
                                     ? `Discount: ${discountPctNum}%`
                                     : undefined
                                 }
                               >
-                                {hasPct ? (
+                                {isReturnCommLine ? (
+                                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px' }}>
+                                    <span
+                                      style={{
+                                        display: 'inline-block',
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        color: '#b45309',
+                                        backgroundColor: '#fef3c7',
+                                        border: '1px solid #fcd34d',
+                                        padding: '1px 6px',
+                                        borderRadius: '4px',
+                                      }}
+                                    >
+                                      Comm. {retCommPctNum}%
+                                    </span>
+                                    {retCommAmtNum > 0 && (
+                                      <span style={{ fontSize: '10px', fontWeight: 700, color: '#dc2626' }}>
+                                        -PKR {retCommAmtNum.toLocaleString()}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : hasPct ? (
                                   <span
                                     style={{
                                       display: 'inline-block',
@@ -1252,16 +1287,31 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                                     title={creditNum > 0 ? 'Click to open source voucher (PR / Payment / Return)' : undefined}
                                   >
                                     {creditNum > 0 ? (
-                                      <button
-                                        type="button"
-                                        onClick={(ev) => {
-                                          ev.stopPropagation();
-                                          handleOpenSource(e);
-                                        }}
-                                        className="text-emerald-700 hover:text-emerald-900 hover:underline font-bold"
-                                      >
-                                        {creditNum.toLocaleString()}
-                                      </button>
+                                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px' }}>
+                                        <button
+                                          type="button"
+                                          onClick={(ev) => {
+                                            ev.stopPropagation();
+                                            handleOpenSource(e);
+                                          }}
+                                          className="text-emerald-700 hover:text-emerald-900 hover:underline font-bold"
+                                        >
+                                          {creditNum.toLocaleString()}
+                                        </button>
+                                        {entryCommPct > 0 && entryCommAmt > 0 && (
+                                          <span
+                                            style={{
+                                              fontSize: '10px',
+                                              fontWeight: 600,
+                                              color: '#b45309',
+                                              lineHeight: 1.2,
+                                            }}
+                                            title={`Gross Return: PKR ${entryGrossBeforeComm.toLocaleString()} − ${entryCommPct}% Commission (PKR ${entryCommAmt.toLocaleString()}) = Net Credit PKR ${creditNum.toLocaleString()}`}
+                                          >
+                                            Gross {entryGrossBeforeComm.toLocaleString()} − {entryCommPct}% ({entryCommAmt.toLocaleString()})
+                                          </span>
+                                        )}
+                                      </div>
                                     ) : (
                                       '—'
                                     )}

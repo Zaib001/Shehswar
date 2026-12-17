@@ -3249,6 +3249,8 @@ export interface DealerLedgerExportData {
       price: number | string;
       discountPercent?: number;
       discountRupees?: number;
+      returnCommissionPercent?: number;
+      returnCommissionAmount?: number;
       schemeCode?: string;
     }>;
     productName?: string;
@@ -3261,6 +3263,9 @@ export interface DealerLedgerExportData {
     schemeCode?: string;
     discountPercent?: number;
     discountRupees?: number;
+    returnCommissionPercent?: number;
+    returnCommissionAmount?: number;
+    grossBeforeCommission?: number;
   }>;
 }
 
@@ -3773,7 +3778,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
             <th style="width: 5.5%;">Batch</th>
             <th style="width: 3.5%;" class="text-center">Qty</th>
             <th style="width: 6%;" class="text-right">Price</th>
-            <th style="width: 7%;" class="text-right">Discount (%)</th>
+            <th style="width: 7.5%;" class="text-right">Disc / Comm (%)</th>
             <th style="width: 6.5%;" class="text-right">Debit</th>
             <th style="width: 6.5%;" class="text-right">Credit</th>
             <th style="width: 7%;" class="text-right">Running Bal.</th>
@@ -3861,12 +3866,22 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
         ? `<span style="font-weight: 700; color: ${schemeColor}; background: ${schemeBg}; padding: 1px 5px; border-radius: 3px; font-size: 6.8pt; white-space: nowrap;">${schemeLabel}</span>`
         : '<span style="color: #94a3b8;">—</span>';
       const discountPctNum = Number(it.discountPercent || 0);
+      const retCommPctNum = Number((it as any).returnCommissionPercent || 0);
+      const retCommAmtNum = Number((it as any).returnCommissionAmount || 0);
+      const entryCommPct = Number((entry as any).returnCommissionPercent || 0);
+      const entryCommAmt = Number((entry as any).returnCommissionAmount || 0);
+      const entryGrossBeforeComm = Number((entry as any).grossBeforeCommission || 0);
       const isProductLine = Number(it.price || 0) > 0 || (!isPaymentRow && entry.entryType !== 'OPENING_BALANCE');
-      const discountPctHtml = discountPctNum > 0
+      const discountPctHtml = retCommPctNum > 0
+        ? `<div><span style="font-weight: 700; color: #b45309; background: #fef3c7; border: 1px solid #fcd34d; padding: 1px 4px; border-radius: 3px; font-size: 6.8pt;">Comm. ${retCommPctNum}%</span>${retCommAmtNum > 0 ? `<div style="font-size: 6.5pt; color: #dc2626; font-weight: 700; margin-top: 1px;">-${retCommAmtNum.toLocaleString()}</div>` : ''}</div>`
+        : discountPctNum > 0
         ? `<span style="font-weight: 700; color: #047857; background: #ecfdf5; padding: 1px 4px; border-radius: 3px; font-size: 7pt;">${discountPctNum}%</span>`
         : isProductLine
         ? '<span style="color: #94a3b8; font-size: 7pt;">0%</span>'
         : '<span style="color: #94a3b8; font-size: 7pt;">—</span>';
+      const creditCellHtml = creditNum > 0
+        ? `<div>${creditNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>${entryCommPct > 0 && entryCommAmt > 0 ? `<div style="font-size: 6.2pt; color: #b45309; font-weight: 600; margin-top: 1px;">Gross ${entryGrossBeforeComm.toLocaleString()} − ${entryCommPct}% (-${entryCommAmt.toLocaleString()})</div>` : ''}`
+        : '-';
       const cleanDesc = formatDisplayRemarks(it.description, '—');
       const ctnText = it.ctn !== undefined && it.ctn !== null && it.ctn !== '—' ? Number(it.ctn).toLocaleString() : '—';
       const qtyText = it.quantity !== undefined && it.quantity !== null && it.quantity !== '—' && !isNaN(Number(it.quantity)) ? Number(it.quantity).toLocaleString() : (it.quantity || '—');
@@ -3892,7 +3907,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
                 <td class="text-right mono" style="white-space: nowrap;">${discountPctHtml}</td>
                 ${isFirst ? `
                 <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="white-space: nowrap;">${debitNum > 0 ? debitNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
-                <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="color: #047857; font-weight: 700; white-space: nowrap;">${creditNum > 0 ? creditNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
+                <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="color: #047857; font-weight: 700; white-space: nowrap;">${creditCellHtml}</td>
                 <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="font-weight: 700; white-space: nowrap;">${Math.abs(balNum).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${balType}</td>
                 ` : ''}
               </tr>
