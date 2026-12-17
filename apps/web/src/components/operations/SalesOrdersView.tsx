@@ -520,25 +520,31 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
     if (!productId) return;
     try {
       const wh = warehouseId || formData.warehouseId || companyWarehouses[0]?.id;
-      const whParam = wh ? `?warehouseId=${encodeURIComponent(wh)}` : '';
-      const res = await ApiClient.get<any>(`/api/v1/batches/product/${productId}${whParam}`);
+      const params = new URLSearchParams();
+      if (wh) params.set('warehouseId', wh);
+      if (activeCompanyId && activeCompanyId !== 'ALL') params.set('companyId', activeCompanyId);
+      const queryStr = params.toString() ? `?${params.toString()}` : '';
+      const res = await ApiClient.get<any>(`/api/v1/batches/product/${productId}${queryStr}`);
       const batchList = Array.isArray(res.data) ? res.data : res.data?.data || [];
       setFormItems((prev) => {
         const next = [...prev];
-        if (next[idx]) {
+        const currentRow = next[idx];
+        if (currentRow && currentRow.finishedProductId === productId) {
           const validBatches = batchList.filter((b: any) => !b.isExpired);
           const firstWithStock = validBatches.find((b: any) => Number(b.availableQuantity) > 0) || validBatches[0];
+          const existingBatchId = currentRow.batchId;
+          const existingStillValid = Boolean(existingBatchId && batchList.some((b: any) => b.id === existingBatchId));
           next[idx] = {
-            ...next[idx],
+            ...currentRow,
             availableBatches: batchList,
-            batchId: next[idx].batchId || (firstWithStock ? firstWithStock.id : undefined),
-            batchNumber: next[idx].batchNumber || (firstWithStock ? firstWithStock.batchNumber : undefined),
+            batchId: existingStillValid ? existingBatchId : (firstWithStock ? firstWithStock.id : ''),
+            batchNumber: existingStillValid ? currentRow.batchNumber : (firstWithStock ? firstWithStock.batchNumber : ''),
           };
         }
         return next;
       });
     } catch {
-      // batch fetch failure fallback
+      // batch fetch failure fallback — retain existing prod.batches if any
     }
   };
 
@@ -700,9 +706,13 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       item.rateFound = undefined;
       item.pricingError = undefined;
       item.isManualOverride = false;
-      item.batchId = '';
-      item.batchNumber = '';
-      item.availableBatches = prod?.batches || [];
+      const initialBatches = Array.isArray(prod?.batches) ? prod.batches : [];
+      const initialValidBatches = initialBatches.filter((b: any) => !b.isExpired);
+      const initialBestBatch =
+        initialValidBatches.find((b: any) => Number(b.availableQuantity) > 0) || initialValidBatches[0];
+      item.batchId = initialBestBatch ? initialBestBatch.id : '';
+      item.batchNumber = initialBestBatch ? initialBestBatch.batchNumber : '';
+      item.availableBatches = initialBatches;
       updated[index] = item;
       setFormItems(updated);
       resolveLinePrice(index, value, Number(item.quantity) || 1, item.schemeId || undefined, item.rateListId || undefined);
@@ -4112,7 +4122,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                               badge: b.isExpired ? 'EXPIRED' : `Avail: ${Number(b.availableQuantity || 0).toLocaleString()}`,
                               badgeTone: b.isExpired ? 'danger' : Number(b.availableQuantity || 0) <= 0 ? 'danger' : 'success',
                               subtext: b.isExpired ? 'Expired Batch' : (b.expiryDate ? `Exp: ${new Date(b.expiryDate).toLocaleDateString()}` : undefined),
-                              disabled: b.isExpired || Number(b.availableQuantity || 0) <= 0,
+                              disabled: Boolean(b.isExpired),
                               searchTerms: `${b.batchNumber}`,
                             }))}
                             onChange={(val) => updateItem(idx, 'batchId', val)}

@@ -1456,11 +1456,17 @@ export class SalesService {
 
         let batch = null;
         if (itemBatchId) {
-          batch = await this.prisma.productBatch.findFirst({ where: { id: itemBatchId, companyId } });
+          batch =
+            (await this.prisma.productBatch.findFirst({ where: { id: itemBatchId, companyId } })) ||
+            (await this.prisma.productBatch.findFirst({ where: { id: itemBatchId, finishedProductId: item.finishedProductId } }));
         } else if (itemBatchNumber) {
-          batch = await this.prisma.productBatch.findFirst({
-            where: { finishedProductId: item.finishedProductId, companyId, batchNumber: itemBatchNumber },
-          });
+          batch =
+            (await this.prisma.productBatch.findFirst({
+              where: { finishedProductId: item.finishedProductId, companyId, batchNumber: itemBatchNumber },
+            })) ||
+            (await this.prisma.productBatch.findFirst({
+              where: { finishedProductId: item.finishedProductId, batchNumber: itemBatchNumber },
+            }));
         } else {
           batch = await this.prisma.productBatch.findFirst({
             where: { finishedProductId: item.finishedProductId, companyId, isActive: true },
@@ -1475,24 +1481,27 @@ export class SalesService {
               `Batch ${batch.batchNumber} for product ${item.productName} has expired on ${new Date(batch.expiryDate).toLocaleDateString()}. Cannot create order with expired batch.`,
             );
           }
-          const batchReservedAgg = await this.prisma.salesOrderItem.aggregate({
-            where: {
-              batchId: batch.id,
-              salesOrder: {
-                companyId,
-                ...(dto.warehouseId ? { warehouseId: dto.warehouseId } : {}),
-                status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
-                salesInvoices: { none: { postingStatus: 'POSTED' } },
+          const isUnquantifiedBatch = Number(batch.initialQuantity || 0) === 0 && Number(batch.availableQuantity || 0) === 0;
+          if (!isUnquantifiedBatch) {
+            const batchReservedAgg = await this.prisma.salesOrderItem.aggregate({
+              where: {
+                batchId: batch.id,
+                salesOrder: {
+                  companyId,
+                  ...(dto.warehouseId ? { warehouseId: dto.warehouseId } : {}),
+                  status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
+                  salesInvoices: { none: { postingStatus: 'POSTED' } },
+                },
               },
-            },
-            _sum: { quantity: true },
-          });
-          const batchReserved = Math.max(Number(batch.allocatedQuantity || 0), Number(batchReservedAgg?._sum?.quantity || 0));
-          const netBatchAvail = Math.max(0, Number(batch.availableQuantity) - batchReserved);
-          if (netBatchAvail < qty) {
-            throw new BadRequestException(
-              `Insufficient batch stock for ${item.productName} (Batch ${batch.batchNumber}). Available: ${netBatchAvail}, Requested: ${qty}`,
-            );
+              _sum: { quantity: true },
+            });
+            const batchReserved = Math.max(Number(batch.allocatedQuantity || 0), Number(batchReservedAgg?._sum?.quantity || 0));
+            const netBatchAvail = Math.max(0, Number(batch.availableQuantity) - batchReserved);
+            if (netBatchAvail < qty) {
+              throw new BadRequestException(
+                `Insufficient batch stock for ${item.productName} (Batch ${batch.batchNumber}). Available: ${netBatchAvail}, Requested: ${qty}`,
+              );
+            }
           }
         }
       }
@@ -2080,19 +2089,22 @@ export class SalesService {
               );
             }
             // Atomic conditional batch decrement (prevents concurrent postings from overselling batch stock)
-            const decResult = await tx.productBatch.updateMany({
-              where: {
-                id: batch.id,
-                availableQuantity: { gte: qty },
-              },
-              data: {
-                availableQuantity: { decrement: qty },
-              },
-            });
-            if (decResult.count === 0) {
-              throw new BadRequestException(
-                `Insufficient batch stock for ${item.productName} (Batch ${batch.batchNumber}). Concurrent order depleted available batch quantity.`,
-              );
+            const isUnquantifiedBatch = Number(batch.initialQuantity || 0) === 0 && Number(batch.availableQuantity || 0) === 0;
+            if (!isUnquantifiedBatch) {
+              const decResult = await tx.productBatch.updateMany({
+                where: {
+                  id: batch.id,
+                  availableQuantity: { gte: qty },
+                },
+                data: {
+                  availableQuantity: { decrement: qty },
+                },
+              });
+              if (decResult.count === 0) {
+                throw new BadRequestException(
+                  `Insufficient batch stock for ${item.productName} (Batch ${batch.batchNumber}). Concurrent order depleted available batch quantity.`,
+                );
+              }
             }
           }
         }
@@ -5003,6 +5015,7 @@ export class SalesService {
             batchNumber: true,
             manufacturingDate: true,
             expiryDate: true,
+            initialQuantity: true,
             availableQuantity: true,
             allocatedQuantity: true,
             isActive: true,
@@ -5126,9 +5139,16 @@ export class SalesService {
       const enrichedBatches = (p.batches || []).map((b) => {
         const isExpired = b.expiryDate ? new Date(b.expiryDate) < now : false;
         const rawQty = Math.max(0, Number(b.availableQuantity || 0));
-        const resQty = Math.max(Number(b.allocatedQuantity || 0), reservedByBatch.get(b.id) || 0);
+        const initQty = Math.max(0, Number((b as any).initialQuantity || 0));
+        const orderResQty = reservedByBatch.get(b.id) || 0;
+        const resQty = Math.max(Number(b.allocatedQuantity || 0), orderResQty);
         const batchNet = Math.max(0, rawQty - resQty);
-        const effAvail = isExpired ? 0 : Math.min(batchNet, availableStock);
+        const isUnquantified = initQty === 0 && rawQty === 0;
+        const effAvail = isExpired
+          ? 0
+          : isUnquantified && availableStock > 0
+            ? Math.max(0, availableStock - orderResQty)
+            : Math.min(batchNet, availableStock);
         return {
           ...b,
           isExpired,

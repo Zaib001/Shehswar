@@ -15,7 +15,8 @@ import {
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
 import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
-import { AuthUser } from '@shehswar/types';
+import { CurrentContext } from '../../core/decorators/current-context.decorator';
+import { AuthUser, SecurityContext } from '@shehswar/types';
 import { BatchesService, CreateBatchDto, UpdateBatchDto } from './batches.service';
 
 @Controller('api/v1/batches')
@@ -23,15 +24,22 @@ import { BatchesService, CreateBatchDto, UpdateBatchDto } from './batches.servic
 export class BatchesController {
   constructor(private readonly batchesService: BatchesService) {}
 
+  private resolveCompanyId(queryCompanyId?: string, ctx?: SecurityContext, user?: AuthUser): string | undefined {
+    if (queryCompanyId && queryCompanyId !== 'ALL') return queryCompanyId;
+    if (ctx?.companyId && ctx.companyId !== 'ALL') return ctx.companyId;
+    return user?.companyId;
+  }
+
   @Get('product/:productId')
   @RequireAnyPermission('finished_batch:view', 'finished_product:view')
   async getBatchesForProduct(
     @Param('productId') productId: string,
     @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
     @Query('warehouseId') warehouseId?: string,
     @Query('companyId') queryCompanyId?: string,
   ) {
-    const effectiveCompanyId = queryCompanyId || user.companyId;
+    const effectiveCompanyId = this.resolveCompanyId(queryCompanyId, ctx, user);
     return this.batchesService.getBatchesForProduct(productId, effectiveCompanyId, warehouseId);
   }
 
@@ -40,9 +48,10 @@ export class BatchesController {
   async getBatchById(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
   ) {
-    const effectiveCompanyId = queryCompanyId || user.companyId;
+    const effectiveCompanyId = this.resolveCompanyId(queryCompanyId, ctx, user);
     return this.batchesService.getBatchById(id, effectiveCompanyId);
   }
 

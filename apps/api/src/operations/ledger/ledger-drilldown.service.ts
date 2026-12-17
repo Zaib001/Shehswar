@@ -70,6 +70,32 @@ export interface ResolvedSourceDocument {
     netAmount: number;
   }>;
   auditChain: AuditChainNode[];
+  prDetails?: {
+    prNumber: string;
+    receiptDate: string;
+    issueDate: string;
+    receivedFrom: string;
+    address?: string;
+    salesOfficerId?: string;
+    salesOfficerName?: string;
+    dealerId?: string;
+    dealerName?: string;
+    dealerAddress?: string;
+    territoryName?: string;
+    zoneName?: string;
+    regionName?: string;
+    paymentMethod: string;
+    paymentReferenceNumber?: string;
+    bankName?: string;
+    branchName?: string;
+    bankAccountId?: string;
+    bankAccountTitle?: string;
+    totalAmount: number;
+    allocatedAmount: number;
+    unallocatedAmount: number;
+    remarks?: string;
+    hasProductOrExpenseLines: boolean;
+  };
   rawDocument: any;
   isPosted: boolean;
   isEditable: boolean;
@@ -87,6 +113,7 @@ export class LedgerDrilldownService {
   async getSourceDocument(query: GetSourceDocumentQuery): Promise<ResolvedSourceDocument> {
     const rawNumber = (query.sourceNumber || query.voucherNumber || '').trim();
     const rawId = (query.sourceId || query.referenceId || '').trim();
+    const effectiveCompanyId = query.companyId && query.companyId !== 'ALL' ? query.companyId : undefined;
     let rawType = (query.sourceType || '').trim().toUpperCase();
 
     // Auto-detect document type from number prefix if not explicitly specified
@@ -105,22 +132,22 @@ export class LedgerDrilldownService {
 
     // 1. PURCHASE ORDER
     if (rawType === 'PURCHASE_ORDER' || rawNumber.startsWith('PO-')) {
-      return this.resolvePurchaseOrder(rawId, rawNumber, query.companyId);
+      return this.resolvePurchaseOrder(rawId, rawNumber, effectiveCompanyId);
     }
 
     // 2. PURCHASE INVOICE / DIRECT PURCHASE
     if (rawType === 'PURCHASE_INVOICE' || rawType === 'PURCHASE' || rawNumber.startsWith('PUR-') || rawNumber.startsWith('PI-')) {
-      return this.resolvePurchaseInvoice(rawId, rawNumber, query.companyId);
+      return this.resolvePurchaseInvoice(rawId, rawNumber, effectiveCompanyId);
     }
 
     // 3. SALES INVOICE
     if (rawType === 'SALES_INVOICE' || rawType === 'SALE_INVOICE' || rawNumber.startsWith('INV-') || rawNumber.startsWith('SI-')) {
-      return this.resolveSalesInvoice(rawId, rawNumber, query.companyId);
+      return this.resolveSalesInvoice(rawId, rawNumber, effectiveCompanyId);
     }
 
     // 4. SALES ORDER
     if (rawType === 'SALES_ORDER' || rawNumber.startsWith('SO-')) {
-      return this.resolveSalesOrder(rawId, rawNumber, query.companyId);
+      return this.resolveSalesOrder(rawId, rawNumber, effectiveCompanyId);
     }
 
     // 5. PROVISIONAL RECEIPT (PR)
@@ -130,10 +157,10 @@ export class LedgerDrilldownService {
       rawType === 'PR_REVERSAL' ||
       rawNumber.startsWith('PR-')
     ) {
-      return this.resolveProvisionalReceipt(rawId, rawNumber, query.companyId);
+      return this.resolveProvisionalReceipt(rawId, rawNumber, effectiveCompanyId);
     }
 
-    // 6. DEALER PAYMENT RECEIPT (with FinancialTransaction fallback for CR-/BR- vouchers)
+    // 6. DEALER PAYMENT RECEIPT (with PR & FinancialTransaction fallback)
     if (
       rawType === 'PAYMENT_RECEIPT' ||
       rawType === 'DEALER_PAYMENT' ||
@@ -144,26 +171,30 @@ export class LedgerDrilldownService {
     ) {
       if (rawNumber.startsWith('CR-') || rawNumber.startsWith('BR-')) {
         try {
-          return await this.resolveFinancialTransaction(rawId, rawNumber, query.companyId);
+          return await this.resolveFinancialTransaction(rawId, rawNumber, effectiveCompanyId);
         } catch {
           // Fall through to DealerPaymentReceipt
         }
       }
       try {
-        return await this.resolveDealerPayment(rawId, rawNumber, query.companyId);
+        return await this.resolveDealerPayment(rawId, rawNumber, effectiveCompanyId);
       } catch {
-        return this.resolveFinancialTransaction(rawId, rawNumber, query.companyId);
+        try {
+          return await this.resolveProvisionalReceipt(rawId, rawNumber, effectiveCompanyId);
+        } catch {
+          return this.resolveFinancialTransaction(rawId, rawNumber, effectiveCompanyId);
+        }
       }
     }
 
     // 7. VENDOR PAYMENT
     if (rawType === 'VENDOR_PAYMENT' || rawNumber.startsWith('VP-')) {
-      return this.resolveVendorPayment(rawId, rawNumber, query.companyId);
+      return this.resolveVendorPayment(rawId, rawNumber, effectiveCompanyId);
     }
 
     // 8. INTERCOMPANY TRANSFER
     if (rawType === 'INTERCOMPANY_TRANSFER' || rawNumber.startsWith('IC-')) {
-      return this.resolveIntercompanyTransfer(rawId, rawNumber, query.companyId);
+      return this.resolveIntercompanyTransfer(rawId, rawNumber, effectiveCompanyId);
     }
 
     // 9. FINANCIAL TRANSACTION (CASH/BANK RECEIPT/PAYMENT)
@@ -174,27 +205,27 @@ export class LedgerDrilldownService {
       rawType === 'BANK_RECEIPT' ||
       rawType === 'BANK_PAYMENT'
     ) {
-      return this.resolveFinancialTransaction(rawId, rawNumber, query.companyId);
+      return this.resolveFinancialTransaction(rawId, rawNumber, effectiveCompanyId);
     }
 
     // 10. PURCHASE RETURN
     if (rawType === 'PURCHASE_RETURN' || rawNumber.startsWith('PRT-')) {
-      return this.resolvePurchaseReturn(rawId, rawNumber, query.companyId);
+      return this.resolvePurchaseReturn(rawId, rawNumber, effectiveCompanyId);
     }
 
     // Fallback search across core models if type unknown
     if (rawId || rawNumber) {
       try {
-        return await this.resolvePurchaseOrder(rawId, rawNumber, query.companyId);
+        return await this.resolvePurchaseOrder(rawId, rawNumber, effectiveCompanyId);
       } catch {
         try {
-          return await this.resolvePurchaseInvoice(rawId, rawNumber, query.companyId);
+          return await this.resolvePurchaseInvoice(rawId, rawNumber, effectiveCompanyId);
         } catch {
           try {
-            return await this.resolveSalesInvoice(rawId, rawNumber, query.companyId);
+            return await this.resolveSalesInvoice(rawId, rawNumber, effectiveCompanyId);
           } catch {
             try {
-              return await this.resolveProvisionalReceipt(rawId, rawNumber, query.companyId);
+              return await this.resolveProvisionalReceipt(rawId, rawNumber, effectiveCompanyId);
             } catch {
               // Not found
             }
@@ -713,43 +744,115 @@ export class LedgerDrilldownService {
   // 5. PROVISIONAL RECEIPT (PR) DRILL-DOWN RESOLVER
   // =========================================================================
   private async resolveProvisionalReceipt(id?: string, prNumber?: string, companyId?: string): Promise<ResolvedSourceDocument> {
-    const where: any = {};
-    if (id && id.length > 20) where.id = id;
-    else if (prNumber) where.prNumber = prNumber;
-    else if (id) where.prNumber = id;
-    if (companyId) where.companyId = companyId;
+    const cleanCompanyId = companyId && companyId !== 'ALL' ? companyId : undefined;
+    const cleanNum = (prNumber || (!id || id.length <= 20 ? id : '') || '').trim();
+    const uuidLike = id && id.length > 20 ? id : undefined;
 
-    let pr = await this.prisma.provisionalReceipt.findFirst({
-      where,
-      include: {
-        dealer: true,
-        company: true,
-        products: true,
-        allocations: {
-          include: { dealer: true },
+    const prInclude = {
+      dealer: {
+        include: {
+          territory: {
+            include: {
+              zone: {
+                include: {
+                  region: true,
+                },
+              },
+            },
+          },
         },
       },
-    });
+      company: true,
+      region: true,
+      territory: true,
+      bankAccount: true,
+      products: { orderBy: { srNo: 'asc' as const } },
+      allocations: {
+        include: { dealer: true },
+        orderBy: { createdAt: 'asc' as const },
+      },
+    };
 
-    if (!pr && id && id.length > 20) {
+    let pr: any = null;
+
+    // 1. Direct lookup by PR ID (within company first, then any company if parent admin viewing)
+    if (uuidLike) {
+      pr = await this.prisma.provisionalReceipt.findFirst({
+        where: { id: uuidLike, ...(cleanCompanyId ? { companyId: cleanCompanyId } : {}) },
+        include: prInclude,
+      });
+      if (!pr && cleanCompanyId) {
+        pr = await this.prisma.provisionalReceipt.findFirst({
+          where: { id: uuidLike },
+          include: prInclude,
+        });
+      }
+    }
+
+    // 2. Lookup via ProvisionalReceiptAllocation ID
+    if (!pr && uuidLike) {
       const alloc = await this.prisma.provisionalReceiptAllocation.findUnique({
-        where: { id },
+        where: { id: uuidLike },
         select: { provisionalReceiptId: true },
       });
       if (alloc?.provisionalReceiptId) {
         pr = await this.prisma.provisionalReceipt.findFirst({
-          where: {
-            id: alloc.provisionalReceiptId,
-            ...(companyId ? { companyId } : {}),
-          },
-          include: {
-            dealer: true,
-            company: true,
-            products: true,
-            allocations: {
-              include: { dealer: true },
+          where: { id: alloc.provisionalReceiptId },
+          include: prInclude,
+        });
+      }
+    }
+
+    // 3. Lookup via DealerLedgerEntry ID (in case caller passed ledger entry ID)
+    if (!pr && uuidLike) {
+      const dle = await this.prisma.dealerLedgerEntry.findUnique({
+        where: { id: uuidLike },
+        select: { referenceId: true, provisionalReceiptAllocationId: true, voucherNumber: true, companyId: true },
+      });
+      if (dle) {
+        if (dle.referenceId && dle.referenceId.length > 20) {
+          pr = await this.prisma.provisionalReceipt.findFirst({
+            where: { id: dle.referenceId },
+            include: prInclude,
+          });
+        }
+        if (!pr && dle.provisionalReceiptAllocationId) {
+          const alloc = await this.prisma.provisionalReceiptAllocation.findUnique({
+            where: { id: dle.provisionalReceiptAllocationId },
+            select: { provisionalReceiptId: true },
+          });
+          if (alloc?.provisionalReceiptId) {
+            pr = await this.prisma.provisionalReceipt.findFirst({
+              where: { id: alloc.provisionalReceiptId },
+              include: prInclude,
+            });
+          }
+        }
+        if (!pr && dle.voucherNumber) {
+          pr = await this.prisma.provisionalReceipt.findFirst({
+            where: {
+              prNumber: { equals: dle.voucherNumber.trim(), mode: 'insensitive' },
+              companyId: dle.companyId,
             },
-          },
+            include: prInclude,
+          });
+        }
+      }
+    }
+
+    // 4. Fallback lookup by PR Number (handles custom PR numbers and cross-company parent view)
+    if (!pr && cleanNum) {
+      pr = await this.prisma.provisionalReceipt.findFirst({
+        where: {
+          prNumber: { equals: cleanNum, mode: 'insensitive' },
+          ...(cleanCompanyId ? { companyId: cleanCompanyId } : {}),
+        },
+        include: prInclude,
+      });
+      if (!pr && cleanCompanyId) {
+        pr = await this.prisma.provisionalReceipt.findFirst({
+          where: { prNumber: { equals: cleanNum, mode: 'insensitive' } },
+          include: prInclude,
         });
       }
     }
@@ -758,8 +861,28 @@ export class LedgerDrilldownService {
       throw new NotFoundException(`Provisional Receipt ${prNumber || id} not found`);
     }
 
+    // Resolve Sales Officer name (Employee or User)
+    let salesOfficerName: string | undefined;
+    if (pr.salesOfficerId) {
+      const emp = await this.prisma.employee.findUnique({
+        where: { id: pr.salesOfficerId },
+        select: { firstName: true, lastName: true },
+      });
+      if (emp) {
+        salesOfficerName = `${emp.firstName || ''} ${emp.lastName || ''}`.trim();
+      } else {
+        const usr = await this.prisma.user.findUnique({
+          where: { id: pr.salesOfficerId },
+          select: { firstName: true, lastName: true, email: true },
+        });
+        if (usr) {
+          salesOfficerName = `${usr.firstName || ''} ${usr.lastName || ''}`.trim() || usr.email;
+        }
+      }
+    }
+
     const isPosted = pr.status === 'POSTED' || pr.allocationStatus === 'FULLY_ALLOCATED';
-    const isEditable = pr.status === 'DRAFT' || pr.status === 'PENDING_ALLOCATION';
+    const isEditable = pr.status !== 'REVERSED' && pr.status !== 'CANCELLED';
 
     const auditChain: AuditChainNode[] = [
       {
@@ -775,7 +898,7 @@ export class LedgerDrilldownService {
       },
     ];
 
-    pr.allocations.forEach((alloc) => {
+    pr.allocations.forEach((alloc: any) => {
       auditChain.push({
         step: 'DEALER_LEDGER',
         title: `Credit Allocated to ${alloc.dealer?.name || 'Dealer'}`,
@@ -787,6 +910,17 @@ export class LedgerDrilldownService {
       });
     });
 
+    const mappedItems = (pr.products || []).map((p: any) => ({
+      id: p.id,
+      itemName: p.productName,
+      materialType: p.packSize === 'EXPENSE' ? 'PR EXPENSE' : 'PRODUCT',
+      packSize: p.packSize || undefined,
+      quantity: Number(p.quantity),
+      unitRate: Number(p.policyRate),
+      grossAmount: Number(p.amount),
+      netAmount: Number(p.amount),
+    }));
+
     return {
       sourceType: 'PROVISIONAL_RECEIPT',
       sourceId: pr.id,
@@ -795,8 +929,8 @@ export class LedgerDrilldownService {
       status: pr.status,
       company: pr.company ? { id: pr.company.id, name: pr.company.name, code: pr.company.code } : undefined,
       party: pr.dealer
-        ? { id: pr.dealer.id, name: pr.dealer.name, code: pr.dealer.code, type: 'DEALER', phone: pr.dealer.phone || undefined, address: pr.dealer.address || undefined }
-        : { id: pr.id, name: pr.receivedFrom, code: pr.partyCode || 'PARTY', type: 'PARTY' },
+        ? { id: pr.dealer.id, name: pr.dealer.name, code: pr.dealer.code, type: 'DEALER', phone: pr.dealer.phone || undefined, address: pr.dealer.address || pr.address || undefined }
+        : { id: pr.id, name: pr.receivedFrom, code: pr.partyCode || 'PARTY', type: 'PARTY', address: pr.address || undefined },
       reference: pr.paymentReferenceNumber || undefined,
       notes: pr.remarks || undefined,
       currency: 'PKR',
@@ -806,15 +940,35 @@ export class LedgerDrilldownService {
       netAmount: Number(pr.totalAmount),
       paidAmount: Number(pr.allocatedAmount),
       remainingAmount: Number(pr.unallocatedAmount),
-      items: pr.products.map((p) => ({
-        id: p.id,
-        itemName: p.productName,
-        packSize: p.packSize || undefined,
-        quantity: Number(p.quantity),
-        unitRate: Number(p.policyRate),
-        grossAmount: Number(p.amount),
-        netAmount: Number(p.amount),
-      })),
+      items: mappedItems,
+      prDetails: {
+        prNumber: pr.prNumber,
+        receiptDate: pr.receiptDate.toISOString(),
+        issueDate: (pr.issueDate || pr.receiptDate).toISOString(),
+        receivedFrom: pr.receivedFrom,
+        address: pr.address || pr.dealer?.address || undefined,
+        salesOfficerId: pr.salesOfficerId || undefined,
+        salesOfficerName,
+        dealerId: pr.partyDealerId || pr.dealer?.id || undefined,
+        dealerName: pr.dealer?.name || pr.receivedFrom,
+        dealerAddress: pr.dealer?.address || pr.address || undefined,
+        territoryName: pr.territory?.name || pr.dealer?.territory?.name || undefined,
+        zoneName: pr.dealer?.territory?.zone?.name || undefined,
+        regionName: pr.region?.name || pr.dealer?.territory?.zone?.region?.name || undefined,
+        paymentMethod: pr.paymentMethod,
+        paymentReferenceNumber: pr.paymentReferenceNumber || undefined,
+        bankName: pr.bankName || pr.bankAccount?.bankName || undefined,
+        branchName: pr.branchName || undefined,
+        bankAccountId: pr.bankAccountId || undefined,
+        bankAccountTitle: pr.bankAccount
+          ? `${pr.bankAccount.bankName || ''} ${pr.bankAccount.accountTitle || pr.bankAccount.accountNumber || ''}`.trim()
+          : undefined,
+        totalAmount: Number(pr.totalAmount),
+        allocatedAmount: Number(pr.allocatedAmount),
+        unallocatedAmount: Number(pr.unallocatedAmount),
+        remarks: pr.remarks || undefined,
+        hasProductOrExpenseLines: (pr.products || []).length > 0,
+      },
       auditChain,
       rawDocument: pr,
       isPosted,
@@ -1256,6 +1410,35 @@ export class LedgerDrilldownService {
   }
 
   /**
+   * Deterministic chronological recalculation of a dealer's running balances & currentBalance
+   */
+  private async recalculateDealerLedgerRunningBalances(tx: any, dealerId: string): Promise<number> {
+    const entries = await tx.dealerLedgerEntry.findMany({
+      where: { dealerId },
+      orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, debit: true, credit: true, runningBalance: true },
+    });
+
+    let running = 0;
+    for (const e of entries) {
+      running = Math.round((running + Number(e.debit || 0) - Number(e.credit || 0)) * 100) / 100;
+      if (Math.abs(Number(e.runningBalance || 0) - running) > 0.001) {
+        await tx.dealerLedgerEntry.update({
+          where: { id: e.id },
+          data: { runningBalance: running },
+        });
+      }
+    }
+
+    await tx.dealer.update({
+      where: { id: dealerId },
+      data: { currentBalance: running },
+    });
+
+    return running;
+  }
+
+  /**
    * Synchronized Update of source documents directly from the Ledger
    */
   async updateSourceDocument(
@@ -1265,6 +1448,11 @@ export class LedgerDrilldownService {
       notes?: string;
       amount?: number;
       referenceNumber?: string;
+      receiptDate?: string;
+      issueDate?: string;
+      paymentMethod?: string;
+      bankName?: string;
+      branchName?: string;
       items?: Array<{ id?: string; quantity: number; unitRate: number; itemName?: string }>;
     },
     _user?: AuthUser,
@@ -1462,38 +1650,258 @@ export class LedgerDrilldownService {
       return updated;
     }
 
-    // 4. DEALER PAYMENT RECEIPT
-    if (type === 'DEALER_PAYMENT' || type === 'DEALER_PAYMENT_RECEIPT' || type === 'RECEIPT') {
-      const payment = await this.prisma.dealerPaymentReceipt.findUnique({
-        where: { id: sourceId },
-      });
-      if (!payment) throw new NotFoundException('Dealer Payment Receipt not found');
+    // 4. PROVISIONAL RECEIPT (PR)
+    if (type === 'PROVISIONAL_RECEIPT' || type === 'PR_ALLOCATION') {
+      return this.prisma.$transaction(async (tx) => {
+        const pr = await tx.provisionalReceipt.findUnique({
+          where: { id: sourceId },
+          include: {
+            products: { orderBy: { srNo: 'asc' } },
+            allocations: { include: { dealer: true } },
+            dealer: true,
+          },
+        });
+        if (!pr) throw new NotFoundException('Provisional Receipt not found');
+        if (pr.status === 'REVERSED' || pr.status === 'CANCELLED') {
+          throw new ForbiddenException(
+            `Cannot modify ${pr.status.toLowerCase()} Provisional Receipt ${pr.prNumber}.`,
+          );
+        }
 
-      const amount = dto.amount !== undefined ? Number(dto.amount) : Number(payment.amount);
-      const updated = await this.prisma.dealerPaymentReceipt.update({
-        where: { id: sourceId },
-        data: {
-          amount,
-          notes: dto.notes !== undefined ? dto.notes : payment.notes,
-          referenceNumber: dto.referenceNumber !== undefined ? dto.referenceNumber : payment.referenceNumber,
-        },
-      });
+        const oldTotalAmount = Number(pr.totalAmount || 0);
+        let newTotalAmount = oldTotalAmount;
 
-      await this.prisma.dealerLedgerEntry.updateMany({
-        where: {
-          OR: [
-            { referenceId: sourceId },
-            { voucherNumber: payment.receiptNumber },
-          ],
-        },
-        data: {
-          credit: amount,
-          description: `Payment Receipt ${payment.receiptNumber} (Updated)`,
-        },
-      });
+        // Update product / expense line items if present & edited
+        if (dto.items && dto.items.length > 0 && pr.products.length > 0) {
+          let itemsSum = 0;
+          for (const it of dto.items) {
+            const qty = Number(it.quantity || 0);
+            const rate = Number(it.unitRate || 0);
+            const lineTotal = Math.round(qty * rate * 100) / 100;
+            itemsSum += lineTotal;
+            if (it.id) {
+              const existingLine = pr.products.find((p) => p.id === it.id);
+              if (existingLine) {
+                await tx.provisionalReceiptProduct.update({
+                  where: { id: it.id },
+                  data: {
+                    productName: it.itemName ? it.itemName.trim() : existingLine.productName,
+                    quantity: qty,
+                    policyRate: rate,
+                    amount: lineTotal,
+                  },
+                });
+              }
+            }
+          }
+          newTotalAmount = Math.round(itemsSum * 100) / 100;
+        } else if (dto.amount !== undefined && !isNaN(Number(dto.amount)) && Number(dto.amount) > 0) {
+          newTotalAmount = Math.round(Number(dto.amount) * 100) / 100;
+        }
 
-      this.logger.log(`Synchronized Dealer Payment ${payment.receiptNumber} and Dealer Ledger amount to PKR ${amount}`);
-      return updated;
+        const newReceiptDate = dto.receiptDate ? new Date(dto.receiptDate) : pr.receiptDate;
+        const newIssueDate = dto.issueDate ? new Date(dto.issueDate) : pr.issueDate;
+        const newPaymentMethod = dto.paymentMethod ? dto.paymentMethod.trim().toUpperCase() : pr.paymentMethod;
+        const newReferenceNumber = dto.referenceNumber !== undefined ? (dto.referenceNumber || null) : pr.paymentReferenceNumber;
+        const newBankName = dto.bankName !== undefined ? (dto.bankName || null) : pr.bankName;
+        const newBranchName = dto.branchName !== undefined ? (dto.branchName || null) : pr.branchName;
+        const newRemarks = dto.notes !== undefined ? (dto.notes || null) : pr.remarks;
+
+        const updatedPr = await tx.provisionalReceipt.update({
+          where: { id: pr.id },
+          data: {
+            totalAmount: newTotalAmount,
+            allocatedAmount: pr.allocations.length > 0 ? newTotalAmount : pr.allocatedAmount,
+            unallocatedAmount: pr.allocations.length > 0 ? 0 : newTotalAmount,
+            receiptDate: newReceiptDate,
+            issueDate: newIssueDate,
+            paymentMethod: newPaymentMethod,
+            paymentReferenceNumber: newReferenceNumber,
+            bankName: newBankName,
+            branchName: newBranchName,
+            remarks: newRemarks,
+          },
+        });
+
+        const affectedDealerIds = new Set<string>();
+        if (pr.partyDealerId) affectedDealerIds.add(pr.partyDealerId);
+
+        // Synchronize dealer allocations & dealer ledger entries
+        const allocIds = pr.allocations.map((a) => a.id);
+        const firstAlloc = pr.allocations[0];
+        if (pr.allocations.length === 1 && firstAlloc) {
+          const singleAlloc = firstAlloc;
+          affectedDealerIds.add(singleAlloc.dealerId);
+          await tx.provisionalReceiptAllocation.update({
+            where: { id: singleAlloc.id },
+            data: {
+              allocatedAmount: newTotalAmount,
+              remarks: newRemarks,
+            },
+          });
+
+          const dealerLabel = singleAlloc.dealer?.name || singleAlloc.dealerName || pr.receivedFrom;
+          await tx.dealerLedgerEntry.updateMany({
+            where: {
+              dealerId: singleAlloc.dealerId,
+              OR: [
+                { provisionalReceiptAllocationId: singleAlloc.id },
+                { referenceId: pr.id, entryType: 'PR_ALLOCATION' },
+                { voucherNumber: pr.prNumber, companyId: pr.companyId, entryType: 'PR_ALLOCATION' },
+              ],
+            },
+            data: {
+              credit: newTotalAmount,
+              entryDate: newReceiptDate,
+              description: `PR Allocation [${pr.prNumber}] - ${newRemarks || dealerLabel}`,
+            },
+          });
+
+          // Synchronize allocation journal entry lines if amount changed
+          if (singleAlloc.journalEntryId && Math.abs(newTotalAmount - oldTotalAmount) > 0.001) {
+            await tx.journalEntry.update({
+              where: { id: singleAlloc.journalEntryId },
+              data: { entryDate: newReceiptDate },
+            });
+            await tx.journalEntryLine.updateMany({
+              where: { journalEntryId: singleAlloc.journalEntryId, debit: { gt: 0 } },
+              data: { debit: newTotalAmount },
+            });
+            await tx.journalEntryLine.updateMany({
+              where: { journalEntryId: singleAlloc.journalEntryId, credit: { gt: 0 } },
+              data: { credit: newTotalAmount },
+            });
+          }
+        } else if (pr.allocations.length > 1) {
+          for (const alloc of pr.allocations) {
+            affectedDealerIds.add(alloc.dealerId);
+          }
+          await tx.dealerLedgerEntry.updateMany({
+            where: {
+              OR: [
+                { provisionalReceiptAllocationId: { in: allocIds } },
+                { referenceId: pr.id, entryType: 'PR_ALLOCATION' },
+              ],
+            },
+            data: {
+              entryDate: newReceiptDate,
+            },
+          });
+        } else if (pr.partyDealerId) {
+          // Fallback if PR has a direct ledger entry without allocation row
+          await tx.dealerLedgerEntry.updateMany({
+            where: {
+              dealerId: pr.partyDealerId,
+              OR: [
+                { referenceId: pr.id },
+                { voucherNumber: pr.prNumber, companyId: pr.companyId },
+              ],
+            },
+            data: {
+              credit: newTotalAmount,
+              entryDate: newReceiptDate,
+              description: `PR Allocation [${pr.prNumber}] - ${newRemarks || pr.receivedFrom}`,
+            },
+          });
+        }
+
+        // Synchronize linked PR FinancialTransaction (`PR-TX-${pr.prNumber}`)
+        const isBank = ['BANK', 'CHEQUE', 'DD', 'ONLINE'].includes(newPaymentMethod);
+        await tx.financialTransaction.updateMany({
+          where: {
+            companyId: pr.companyId,
+            voucherNumber: `PR-TX-${pr.prNumber}`,
+          },
+          data: {
+            amount: newTotalAmount,
+            paymentMethod: newPaymentMethod,
+            transactionType: isBank ? 'BANK_RECEIPT' : 'CASH_RECEIPT',
+            transactionDate: newReceiptDate,
+            bankName: newBankName,
+            branchName: newBranchName,
+            remarks: `Provisional Receipt [${pr.prNumber}] - ${newRemarks || ''}`.trim(),
+          },
+        });
+
+        // Synchronize main PR journal entry lines if amount changed
+        if (pr.journalEntryId && Math.abs(newTotalAmount - oldTotalAmount) > 0.001) {
+          await tx.journalEntry.update({
+            where: { id: pr.journalEntryId },
+            data: { entryDate: newReceiptDate },
+          });
+          await tx.journalEntryLine.updateMany({
+            where: { journalEntryId: pr.journalEntryId, debit: { gt: 0 } },
+            data: { debit: newTotalAmount },
+          });
+          await tx.journalEntryLine.updateMany({
+            where: { journalEntryId: pr.journalEntryId, credit: { gt: 0 } },
+            data: { credit: newTotalAmount },
+          });
+        }
+
+        // Adjust BankAccount balance delta if bank PR amount changed
+        const delta = Math.round((newTotalAmount - oldTotalAmount) * 100) / 100;
+        if (pr.bankAccountId && isBank && Math.abs(delta) > 0.001) {
+          await tx.bankAccount.update({
+            where: { id: pr.bankAccountId },
+            data: { currentBalance: { increment: delta } },
+          });
+        }
+
+        // Recalculate running balances & dealer.currentBalance chronologically
+        for (const dealerId of affectedDealerIds) {
+          await this.recalculateDealerLedgerRunningBalances(tx, dealerId);
+        }
+
+        this.logger.log(`Synchronized Provisional Receipt ${pr.prNumber} and Dealer Ledger amount to PKR ${newTotalAmount}`);
+        return updatedPr;
+      });
+    }
+
+    // 5. DEALER PAYMENT RECEIPT
+    if (
+      type === 'DEALER_PAYMENT' ||
+      type === 'DEALER_PAYMENT_RECEIPT' ||
+      type === 'PAYMENT_RECEIPT' ||
+      type === 'RECEIPT'
+    ) {
+      return this.prisma.$transaction(async (tx) => {
+        const payment = await tx.dealerPaymentReceipt.findUnique({
+          where: { id: sourceId },
+        });
+        if (!payment) throw new NotFoundException('Dealer Payment Receipt not found');
+
+        const amount = dto.amount !== undefined ? Number(dto.amount) : Number(payment.amount);
+        const updated = await tx.dealerPaymentReceipt.update({
+          where: { id: sourceId },
+          data: {
+            amount,
+            notes: dto.notes !== undefined ? dto.notes : payment.notes,
+            referenceNumber: dto.referenceNumber !== undefined ? dto.referenceNumber : payment.referenceNumber,
+          },
+        });
+
+        await tx.dealerLedgerEntry.updateMany({
+          where: {
+            OR: [
+              { referenceId: sourceId },
+              { dealerPaymentId: sourceId },
+              { voucherNumber: payment.receiptNumber, companyId: payment.companyId },
+            ],
+          },
+          data: {
+            credit: amount,
+            description: `Payment Receipt ${payment.receiptNumber} (Updated)`,
+          },
+        });
+
+        if (payment.dealerId) {
+          await this.recalculateDealerLedgerRunningBalances(tx, payment.dealerId);
+        }
+
+        this.logger.log(`Synchronized Dealer Payment ${payment.receiptNumber} and Dealer Ledger amount to PKR ${amount}`);
+        return updated;
+      });
     }
 
     // 5. VENDOR PAYMENT

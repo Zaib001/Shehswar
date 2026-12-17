@@ -240,15 +240,22 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
   }, [isOpen, dealer?.id, loadLedger]);
 
   const handleOpenSource = (entry: LedgerEntryRecord) => {
+    const isPrEntry =
+      entry.entryType === 'PR_ALLOCATION' ||
+      entry.entryType === 'PR_REVERSAL' ||
+      entry.sourceType === 'PROVISIONAL_RECEIPT' ||
+      Boolean(entry.provisionalReceiptAllocationId);
+
     setSelectedSource({
-      sourceType: entry.sourceType || entry.entryType,
-      sourceId:
-        entry.sourceId ||
-        entry.referenceId ||
-        entry.salesInvoiceId ||
-        entry.dealerPaymentId ||
-        entry.salesReturnId ||
-        entry.provisionalReceiptAllocationId,
+      sourceType: isPrEntry ? 'PROVISIONAL_RECEIPT' : (entry.sourceType || entry.entryType),
+      sourceId: isPrEntry
+        ? (entry.referenceId || entry.provisionalReceiptAllocationId || entry.sourceId)
+        : (entry.sourceId ||
+            entry.referenceId ||
+            entry.salesInvoiceId ||
+            entry.dealerPaymentId ||
+            entry.salesReturnId ||
+            entry.provisionalReceiptAllocationId),
       sourceNumber: entry.sourceNumber || entry.voucherNumber,
       voucherNumber: entry.voucherNumber,
       referenceId: entry.referenceId,
@@ -1382,6 +1389,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
         sourceNumber={selectedSource?.sourceNumber}
         voucherNumber={selectedSource?.voucherNumber}
         referenceId={selectedSource?.referenceId}
+        companyId={activeCompany?.id}
         onUpdated={loadLedger}
       />
     </>

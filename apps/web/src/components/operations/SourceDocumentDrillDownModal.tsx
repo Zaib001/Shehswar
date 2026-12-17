@@ -8,7 +8,7 @@ import { useAuth } from '../../context/auth-context';
 import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
 import { exportSourceDocumentToPdf } from '../../lib/pdf-export';
-import { formatDisplayRemarks } from '../../lib/display-cleanup';
+import { formatDisplayRemarks, stripEntityCode } from '../../lib/display-cleanup';
 
 export interface SourceDocumentDrillDownModalProps {
   isOpen: boolean;
@@ -65,6 +65,32 @@ export interface ResolvedSourceDocument {
     description?: string;
     isCurrent?: boolean;
   }>;
+  prDetails?: {
+    prNumber: string;
+    receiptDate: string;
+    issueDate: string;
+    receivedFrom: string;
+    address?: string;
+    salesOfficerId?: string;
+    salesOfficerName?: string;
+    dealerId?: string;
+    dealerName?: string;
+    dealerAddress?: string;
+    territoryName?: string;
+    zoneName?: string;
+    regionName?: string;
+    paymentMethod: string;
+    paymentReferenceNumber?: string;
+    bankName?: string;
+    branchName?: string;
+    bankAccountId?: string;
+    bankAccountTitle?: string;
+    totalAmount: number;
+    allocatedAmount: number;
+    unallocatedAmount: number;
+    remarks?: string;
+    hasProductOrExpenseLines: boolean;
+  };
   rawDocument: any;
   isPosted: boolean;
   isEditable: boolean;
@@ -95,6 +121,11 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
   const [editNotes, setEditNotes] = useState<string>('');
   const [editAmount, setEditAmount] = useState<number>(0);
   const [editReference, setEditReference] = useState<string>('');
+  const [editReceiptDate, setEditReceiptDate] = useState<string>('');
+  const [editIssueDate, setEditIssueDate] = useState<string>('');
+  const [editPaymentMethod, setEditPaymentMethod] = useState<string>('CASH');
+  const [editBankName, setEditBankName] = useState<string>('');
+  const [editBranchName, setEditBranchName] = useState<string>('');
   const [editableItems, setEditableItems] = useState<
     Array<{ id: string; itemName: string; quantity: number; unitRate: number; packSize?: string }>
   >([]);
@@ -128,6 +159,16 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
         setEditNotes(data.notes || '');
         setEditAmount(Number(data.netAmount || 0));
         setEditReference(data.reference || '');
+        const toDateInput = (iso?: string) => {
+          if (!iso) return '';
+          const d = new Date(iso);
+          return isNaN(d.getTime()) ? '' : d.toISOString().split('T')[0] || '';
+        };
+        setEditReceiptDate(toDateInput(data.prDetails?.receiptDate || data.documentDate));
+        setEditIssueDate(toDateInput(data.prDetails?.issueDate || data.documentDate));
+        setEditPaymentMethod(data.prDetails?.paymentMethod || 'CASH');
+        setEditBankName(data.prDetails?.bankName || '');
+        setEditBranchName(data.prDetails?.branchName || '');
         setEditableItems(
           (data.items || []).map((it) => ({
             id: it.id,
@@ -200,6 +241,15 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
           notes: editNotes,
           amount: editAmount,
           referenceNumber: editReference,
+          ...(doc.sourceType === 'PROVISIONAL_RECEIPT'
+            ? {
+                receiptDate: editReceiptDate || undefined,
+                issueDate: editIssueDate || undefined,
+                paymentMethod: editPaymentMethod || undefined,
+                bankName: editBankName,
+                branchName: editBranchName,
+              }
+            : {}),
           items: editableItems.map((it) => ({
             id: it.id,
             quantity: Number(it.quantity),
@@ -448,7 +498,7 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
                 )}
 
                 {!isEditing ? (
-                  canEditDocument ? (
+                  canEditDocument && doc.isEditable !== false ? (
                     <Button
                       variant="primary"
                       size="sm"
@@ -561,11 +611,9 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
                 </div>
                 <div style={{ marginTop: '8px' }}>
                   <div style={{ fontSize: '14px', fontWeight: 700, color: '#0F172A' }}>
-                    {doc.party?.name || 'N/A'}
+                    {stripEntityCode(doc.party?.name) || 'N/A'}
                   </div>
                   <div style={{ fontSize: '12px', color: '#475569', marginTop: '3px', display: 'flex', gap: '6px', alignItems: 'center' }}>
-                    <span style={{ fontFamily: 'var(--font-mono, monospace)', fontWeight: 600 }}>{doc.party?.code || '-'}</span>
-                    <span>•</span>
                     <span style={{ textTransform: 'capitalize' }}>{doc.party?.type?.toLowerCase() || 'Party'}</span>
                   </div>
                   {doc.party?.phone && (
@@ -574,8 +622,8 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
                     </div>
                   )}
                   {doc.party?.address && (
-                    <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {doc.party.address}
+                    <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '3px' }}>
+                      Address: {doc.party.address}
                     </div>
                   )}
                 </div>
@@ -684,6 +732,140 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
                 </div>
               </div>
             </div>
+
+            {/* Provisional Receipt Full Details & Editable Fields */}
+            {doc.sourceType === 'PROVISIONAL_RECEIPT' && doc.prDetails && (
+              <div
+                style={{
+                  padding: '14px 16px',
+                  backgroundColor: '#FFFFFF',
+                  border: '1px solid #CBD5E1',
+                  borderRadius: '10px',
+                  boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
+                }}
+              >
+                <div style={{ fontSize: '11px', fontWeight: 800, color: '#1E293B', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '10px' }}>
+                  Provisional Receipt (PR) Particulars
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px', fontSize: '12px' }}>
+                  <div>
+                    <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>PR Number</div>
+                    <div style={{ fontWeight: 700, color: '#0F172A', fontFamily: 'var(--font-mono, monospace)', marginTop: '2px' }}>
+                      {doc.prDetails.prNumber}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Receipt Date</div>
+                    {isEditing ? (
+                      <input
+                        type="date"
+                        value={editReceiptDate}
+                        onChange={(e) => setEditReceiptDate(e.target.value)}
+                        style={{ height: '28px', padding: '0 6px', border: '1.5px solid #3B82F6', borderRadius: '4px', fontSize: '12px', width: '100%', marginTop: '2px' }}
+                      />
+                    ) : (
+                      <div style={{ fontWeight: 600, color: '#0F172A', marginTop: '2px' }}>
+                        {new Date(doc.prDetails.receiptDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>PR Issue Date</div>
+                    {isEditing ? (
+                      <input
+                        type="date"
+                        value={editIssueDate}
+                        onChange={(e) => setEditIssueDate(e.target.value)}
+                        style={{ height: '28px', padding: '0 6px', border: '1.5px solid #3B82F6', borderRadius: '4px', fontSize: '12px', width: '100%', marginTop: '2px' }}
+                      />
+                    ) : (
+                      <div style={{ fontWeight: 600, color: '#0F172A', marginTop: '2px' }}>
+                        {new Date(doc.prDetails.issueDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Payment Method</div>
+                    {isEditing ? (
+                      <select
+                        value={editPaymentMethod}
+                        onChange={(e) => setEditPaymentMethod(e.target.value)}
+                        style={{ height: '28px', padding: '0 6px', border: '1.5px solid #3B82F6', borderRadius: '4px', fontSize: '12px', width: '100%', marginTop: '2px', backgroundColor: '#FFFFFF' }}
+                      >
+                        <option value="CASH">CASH</option>
+                        <option value="CHEQUE">CHEQUE</option>
+                        <option value="DD">DD</option>
+                        <option value="ONLINE">ONLINE</option>
+                        <option value="OTHER">OTHER</option>
+                      </select>
+                    ) : (
+                      <div style={{ fontWeight: 700, color: '#047857', marginTop: '2px' }}>
+                        {doc.prDetails.paymentMethod}
+                      </div>
+                    )}
+                  </div>
+
+                  {doc.prDetails.salesOfficerName && (
+                    <div>
+                      <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Sales Officer</div>
+                      <div style={{ fontWeight: 600, color: '#0F172A', marginTop: '2px' }}>
+                        {stripEntityCode(doc.prDetails.salesOfficerName)}
+                      </div>
+                    </div>
+                  )}
+
+                  {(doc.prDetails.territoryName || doc.prDetails.zoneName || doc.prDetails.regionName) && (
+                    <div>
+                      <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Market Hierarchy</div>
+                      <div style={{ fontWeight: 600, color: '#334155', marginTop: '2px' }}>
+                        {[doc.prDetails.territoryName, doc.prDetails.zoneName, doc.prDetails.regionName].filter(Boolean).join(' · ')}
+                      </div>
+                    </div>
+                  )}
+
+                  {(isEditing ? !['CASH', 'OTHER'].includes(editPaymentMethod) : Boolean(doc.prDetails.bankName || doc.prDetails.bankAccountTitle)) && (
+                    <div>
+                      <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Bank Name</div>
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          value={editBankName}
+                          onChange={(e) => setEditBankName(e.target.value)}
+                          placeholder="Bank name..."
+                          style={{ height: '28px', padding: '0 6px', border: '1.5px solid #3B82F6', borderRadius: '4px', fontSize: '12px', width: '100%', marginTop: '2px' }}
+                        />
+                      ) : (
+                        <div style={{ fontWeight: 600, color: '#0F172A', marginTop: '2px' }}>
+                          {doc.prDetails.bankAccountTitle || doc.prDetails.bankName || '—'}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {(isEditing ? !['CASH', 'OTHER'].includes(editPaymentMethod) : Boolean(doc.prDetails.branchName)) && (
+                    <div>
+                      <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Branch / Slip Info</div>
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          value={editBranchName}
+                          onChange={(e) => setEditBranchName(e.target.value)}
+                          placeholder="Branch name..."
+                          style={{ height: '28px', padding: '0 6px', border: '1.5px solid #3B82F6', borderRadius: '4px', fontSize: '12px', width: '100%', marginTop: '2px' }}
+                        />
+                      ) : (
+                        <div style={{ fontWeight: 600, color: '#0F172A', marginTop: '2px' }}>
+                          {doc.prDetails.branchName || '—'}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Audit Trail Lifecycle Pipeline Visualizer */}
             {doc.auditChain && doc.auditChain.length > 0 && (
@@ -945,6 +1127,31 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
                             </tr>
                           );
                         })
+                      ) : doc.sourceType === 'PROVISIONAL_RECEIPT' && doc.prDetails ? (
+                        <tr style={{ backgroundColor: '#FFFFFF' }}>
+                          <td style={{ padding: '10px', textAlign: 'center', color: '#94A3B8', fontWeight: 600 }}>1</td>
+                          <td style={{ padding: '10px', fontFamily: 'var(--font-mono, monospace)', color: '#475569' }}>
+                            {doc.prDetails.prNumber}
+                          </td>
+                          <td style={{ padding: '10px', fontWeight: 600, color: '#0F172A' }}>
+                            Dealer Collection ({isEditing ? editPaymentMethod : doc.prDetails.paymentMethod})
+                            <span style={{ display: 'block', fontSize: '10.5px', color: '#64748B', fontWeight: 400 }}>
+                              {isEditing
+                                ? 'Edit the Total Financial Value card above to adjust the receipt amount.'
+                                : formatDisplayRemarks(doc.notes, `Allocated to ${stripEntityCode(doc.prDetails.dealerName) || 'Dealer'}`)}
+                            </span>
+                          </td>
+                          <td style={{ padding: '10px', textAlign: 'center', color: '#475569' }}>—</td>
+                          <td style={{ padding: '10px', textAlign: 'center', color: '#475569' }}>—</td>
+                          <td style={{ padding: '10px', textAlign: 'right', fontWeight: 600 }}>1</td>
+                          <td style={{ padding: '10px', textAlign: 'right', color: '#334155', fontFamily: 'var(--font-mono, monospace)' }}>
+                            {effectiveTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td style={{ padding: '10px', textAlign: 'right', color: '#64748B', fontFamily: 'var(--font-mono, monospace)' }}>0.00</td>
+                          <td style={{ padding: '10px', textAlign: 'right', fontWeight: 800, color: '#047857', fontFamily: 'var(--font-mono, monospace)' }}>
+                            {effectiveTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                        </tr>
                       ) : (
                         <tr>
                           <td colSpan={9} style={{ padding: '24px', textAlign: 'center', color: '#94A3B8', fontStyle: 'italic' }}>

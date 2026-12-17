@@ -42,7 +42,10 @@ export class LedgerDrilldownController {
       throw new BadRequestException('At least one document identifier (sourceType, sourceId, sourceNumber, voucherNumber, or referenceId) must be provided');
     }
 
-    const effectiveCompanyId = companyId || context?.companyId || user?.companyId;
+    const effectiveCompanyId =
+      (companyId && companyId !== 'ALL' ? companyId : undefined) ||
+      (context?.companyId && context.companyId !== 'ALL' ? context.companyId : undefined) ||
+      (user?.companyId && user.companyId !== 'ALL' ? user.companyId : undefined);
 
     return this.drilldownService.getSourceDocument({
       sourceType,

@@ -134,7 +134,7 @@ export class BatchesService {
     const effectiveWarehouseAvailable =
       warehouseStockQty !== null ? Math.max(0, warehouseStockQty - warehouseReservedQty) : null;
 
-    // Retrieve real database batches strictly for this finished product & active company
+    // Retrieve real database batches for this finished product & active company
     // (Never fabricate fake batches or hardcoded 200 stock!)
     const batchCompanyFilter =
       companyId && companyId !== 'ALL'
@@ -143,13 +143,25 @@ export class BatchesService {
           ? { companyId: { in: allowedCompanyIds } }
           : {};
 
-    const batches = await this.prisma.productBatch.findMany({
+    let batches = await this.prisma.productBatch.findMany({
       where: {
         finishedProductId,
         ...batchCompanyFilter,
       },
       orderBy: [{ isActive: 'desc' }, { expiryDate: 'asc' }, { manufacturingDate: 'desc' }],
     });
+
+    // If active child company has no company-specific batch rows yet, allow batches registered on
+    // the product's owning company (stock availability remains strictly capped by active company warehouseStock!).
+    if (batches.length === 0 && product.companyId && companyId && product.companyId !== companyId) {
+      batches = await this.prisma.productBatch.findMany({
+        where: {
+          finishedProductId,
+          companyId: product.companyId,
+        },
+        orderBy: [{ isActive: 'desc' }, { expiryDate: 'asc' }, { manufacturingDate: 'desc' }],
+      });
+    }
 
     // Compute per-batch reserved quantities from un-invoiced open Sales Orders
     const batchIds = batches.map((b) => b.id);
@@ -180,11 +192,14 @@ export class BatchesService {
     return batches.map((b) => {
       const isExpired = b.expiryDate ? new Date(b.expiryDate) < now : false;
       const rawBatchQty = Math.max(0, Number(b.availableQuantity || 0));
+      const initialQty = Math.max(0, Number(b.initialQuantity || 0));
       const allocatedQty = Math.max(0, Number(b.allocatedQuantity || 0));
       const orderReservedQty = reservedByBatch.get(b.id) || 0;
+      const isUnquantifiedBatch = initialQty === 0 && rawBatchQty === 0;
       const batchNetAvailable = Math.max(0, rawBatchQty - Math.max(allocatedQty, orderReservedQty));
-      const effectiveAvailable =
-        effectiveWarehouseAvailable !== null
+      const effectiveAvailable = isUnquantifiedBatch && effectiveWarehouseAvailable !== null && effectiveWarehouseAvailable > 0
+        ? Math.max(0, effectiveWarehouseAvailable - orderReservedQty)
+        : effectiveWarehouseAvailable !== null
           ? Math.min(batchNetAvailable, effectiveWarehouseAvailable)
           : batchNetAvailable;
       return {
@@ -193,7 +208,7 @@ export class BatchesService {
         rawAvailableQuantity: rawBatchQty,
         reservedQuantity: Math.max(allocatedQty, orderReservedQty),
         availableQuantity: isExpired ? 0 : effectiveAvailable,
-        initialQuantity: Number(b.initialQuantity),
+        initialQuantity: initialQty,
         allocatedQuantity: allocatedQty,
         warehouseStockQty: warehouseStockQty !== null ? warehouseStockQty : rawBatchQty,
         warehouseAvailableQty: effectiveWarehouseAvailable !== null ? effectiveWarehouseAvailable : batchNetAvailable,
