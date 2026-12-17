@@ -136,6 +136,7 @@ import {
   FinancialTransactionsView,
   ProvisionalReceiptsView,
   ExpenseManagementView,
+  SalesOfficerReconciliationView,
 } from '../components/operations';
 import { ExecutiveDashboard } from '../components/dashboard';
 import { isRoutePermittedForUser } from '../lib/rbac';
@@ -567,6 +568,7 @@ export default function ShowroomPage() {
           {currentRoute === 'gate-passes' && <GatePassesView key={activeCompanyId} />}
           {currentRoute === 'finance' && <FinanceView key={activeCompanyId} />}
           {currentRoute === 'financial-transactions' && <FinancialTransactionsView key={activeCompanyId} />}
+          {currentRoute === 'sales-officer-reconciliation' && <SalesOfficerReconciliationView key={activeCompanyId} />}
           {currentRoute === 'expense-management' && <ExpenseManagementView key={activeCompanyId} />}
           {currentRoute === 'provisional-receipts' && <ProvisionalReceiptsView key={activeCompanyId} />}
           {currentRoute === 'vehicles' && <VehiclesView key={activeCompanyId} />}

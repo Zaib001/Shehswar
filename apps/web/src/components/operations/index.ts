@@ -26,3 +26,4 @@ export * from './ExpenseManagementView';
 export * from './EmployeeCostView';
 export * from './PercentageCreditView';
 export * from './AddBatchModal';
+export * from './SalesOfficerReconciliationView';

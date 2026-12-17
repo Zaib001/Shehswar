@@ -23,6 +23,7 @@ import {
   stripInternalEntityCode,
 } from '../ledger/collection-metrics.service';
 import { VendorLedgerService } from '../ledger/vendor-ledger.service';
+import { SalesOfficerReconciliationService } from './sales-officer-reconciliation.service';
 import { v7 as uuidv7 } from 'uuid';
 
 export interface CreateFinancialTransactionDto {
@@ -52,6 +53,8 @@ export interface CreateFinancialTransactionDto {
   remarks?: string;
   attachmentUrl?: string;
   voucherNumber?: string;
+  isSalesOfficerRemittance?: boolean;
+  salesOfficerId?: string;
 }
 
 export interface CreateBankAccountDto {
@@ -78,6 +81,7 @@ export class FinancialTransactionsService {
     private readonly dealerLedgerService: DealerLedgerService,
     private readonly vendorLedgerService: VendorLedgerService,
     private readonly collectionMetricsService: CollectionMetricsService,
+    private readonly salesOfficerReconciliationService?: SalesOfficerReconciliationService,
   ) {}
 
   /**
@@ -251,9 +255,13 @@ export class FinancialTransactionsService {
         if (it) resolvedItemName = it.name;
       }
 
-      const formattedRemarks = resolvedHeadName
+      const baseFormattedRemarks = resolvedHeadName
         ? `[Head: ${resolvedHeadName}${resolvedSubCatName ? ` -> ${resolvedSubCatName}` : ''}${resolvedItemName ? ` -> ${resolvedItemName}` : ''}] ${dto.remarks || ''}`.trim()
         : (dto.remarks || null);
+      const formattedRemarks =
+        isReceipt && dto.isSalesOfficerRemittance && dto.salesOfficerId
+          ? `[SO-REMITTANCE:${dto.salesOfficerId}] ${baseFormattedRemarks || ''}`.trim()
+          : baseFormattedRemarks;
 
       const recordId = uuidv7();
       const journal = await this.financeService.postJournalEntry(tx, {
@@ -472,6 +480,19 @@ export class FinancialTransactionsService {
           });
         } catch (expErr: any) {
           this.logger.warn(`Could not create secondary ExpenseEntry: ${expErr?.message}`);
+        }
+      }
+
+      // Independent Sales Officer Payment & PR Reconciliation Mirror (Opt-in ONLY for qualifying Cash/Bank Receipts)
+      if (isReceipt && dto.isSalesOfficerRemittance && dto.salesOfficerId && this.salesOfficerReconciliationService) {
+        try {
+          await this.salesOfficerReconciliationService.mirrorFinancialReceiptIfEligible(tx, record, {
+            isSalesOfficerRemittance: true,
+            salesOfficerId: dto.salesOfficerId,
+            actorId: userId,
+          });
+        } catch (reconErr: any) {
+          this.logger.warn(`Could not mirror Sales Officer remittance to reconciliation ledger: ${reconErr?.message}`);
         }
       }
 

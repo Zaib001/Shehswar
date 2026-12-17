@@ -3896,3 +3896,68 @@ model DocumentPostingAudit {
   @@index([migrationRef])
   @@map("document_posting_audits")
 }
+
+// ==========================================
+// 19. INDEPENDENT SALES OFFICER PAYMENT & PR RECONCILIATION LEDGER
+// ==========================================
+
+model SalesOfficerReconciliationEntry {
+  id                           String    @id @default(uuid()) @db.Uuid
+  organizationId               String    @db.Uuid
+  companyId                    String    @db.Uuid
+  salesOfficerId               String    @db.Uuid
+  salesOfficerName             String    @db.VarChar(200)
+  entryType                    String    @db.VarChar(30) // OPENING_BALANCE, PAYMENT, PR
+  entryDate                    DateTime  @db.Timestamptz(6)
+  prIssueDate                  DateTime? @db.Timestamptz(6)
+  paymentMethod                String?   @db.VarChar(30) // CASH, BANK
+  bankAccountId                String?   @db.Uuid
+  bankName                     String?   @db.VarChar(150)
+  dealerId                     String?   @db.Uuid
+  dealerName                   String?   @db.VarChar(200)
+  prNumber                     String?   @db.VarChar(80)
+  referenceNumber              String?   @db.VarChar(120)
+  receivedAmount               Decimal   @default(0) @db.Decimal(18, 2)
+  prAmount                     Decimal   @default(0) @db.Decimal(18, 2)
+  runningBalance               Decimal   @default(0) @db.Decimal(18, 2)
+  remarks                      String?   @db.Text
+  sourceType                   String    @default("MANUAL") @db.VarChar(50) // MANUAL, FINANCIAL_TRANSACTION
+  sourceFinancialTransactionId String?   @db.Uuid
+  isDeleted                    Boolean   @default(false)
+  deletedAt                    DateTime? @db.Timestamptz(6)
+  deletedById                  String?   @db.VarChar(100)
+  createdById                  String?   @db.VarChar(100)
+  updatedById                  String?   @db.VarChar(100)
+  createdAt                    DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt                    DateTime  @updatedAt @db.Timestamptz(6)
+
+  audits SalesOfficerReconciliationAudit[]
+
+  @@index([organizationId, companyId])
+  @@index([companyId, salesOfficerId, entryDate])
+  @@index([companyId, entryType, isDeleted])
+  @@index([companyId, dealerId])
+  @@index([companyId, prNumber])
+  @@index([companyId, sourceFinancialTransactionId])
+  @@map("sales_officer_reconciliation_entries")
+}
+
+model SalesOfficerReconciliationAudit {
+  id             String   @id @default(uuid()) @db.Uuid
+  entryId        String   @db.Uuid
+  companyId      String   @db.Uuid
+  salesOfficerId String   @db.Uuid
+  action         String   @db.VarChar(40) // CREATED, UPDATED, DELETED, MIRRORED_FROM_RECEIPT, OPENING_BALANCE_SET
+  previousValues Json?
+  newValues      Json?
+  reason         String?  @db.Text
+  actorId        String?  @db.VarChar(100)
+  actorName      String?  @db.VarChar(150)
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+
+  entry SalesOfficerReconciliationEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+
+  @@index([entryId, createdAt])
+  @@index([companyId, salesOfficerId, createdAt])
+  @@map("sales_officer_reconciliation_audits")
+}

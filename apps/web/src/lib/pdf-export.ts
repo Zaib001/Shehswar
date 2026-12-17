@@ -7789,3 +7789,329 @@ export const exportExpenseLedgerToPdf = (data: ExpenseLedgerExportData) => {
     printWindow.document.close();
   }
 };
+
+export interface SalesOfficerReconciliationExportData {
+  companyName?: string;
+  companyLogo?: string | null;
+  officer: {
+    name: string;
+    territory?: string;
+    phone?: string;
+  };
+  period?: {
+    startDate?: string | null;
+    endDate?: string | null;
+  };
+  summary: {
+    openingBalance: number;
+    totalPayments: number;
+    totalPrs: number;
+    closingBalance: number;
+    status: 'PR_PENDING' | 'FULLY_RECONCILED' | 'PAYMENT_PENDING' | string;
+    statusLabel: string;
+  };
+  entries: Array<{
+    entryType: string;
+    entryDate: string;
+    prIssueDate?: string | null;
+    displayParty: string;
+    displayRefOrBank: string;
+    prAmount: number;
+    receivedAmount: number;
+    runningBalance: number;
+    remarks?: string | null;
+  }>;
+}
+
+const escapeReconHtml = (v?: string | null): string =>
+  String(v || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+export const generateSalesOfficerReconciliationHtml = (
+  data: SalesOfficerReconciliationExportData,
+  autoPrint = false,
+): string => {
+  const branding = resolveCompanyBranding({
+    companyName: data.companyName,
+    companyLogo: data.companyLogo,
+    defaultDivision: 'Cash & Bank • Sales Officer Payment & PR Reconciliation Ledger',
+  });
+  const formatPKR = (n: number) =>
+    Number(n || 0).toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtDate = (iso: string) =>
+    new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  const generatedAt = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  const periodLabel =
+    data.period?.startDate || data.period?.endDate
+      ? `${data.period?.startDate ? fmtDate(data.period.startDate) : 'Beginning'} to ${data.period?.endDate ? fmtDate(data.period.endDate) : 'Present'}`
+      : 'All Time (Full Reconciliation History)';
+
+  const statusColor =
+    data.summary.status === 'PR_PENDING'
+      ? '#b45309'
+      : data.summary.status === 'PAYMENT_PENDING'
+      ? '#b91c1c'
+      : '#047857';
+  const statusBg =
+    data.summary.status === 'PR_PENDING'
+      ? '#fef3c7'
+      : data.summary.status === 'PAYMENT_PENDING'
+      ? '#fee2e2'
+      : '#dcfce7';
+
+  const visibleRows = data.entries.filter((e) => e.entryType !== 'OPENING_BALANCE');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>SO_Reconciliation_${escapeReconHtml(data.officer.name).replace(/\s+/g, '_')}</title>
+  <style>
+    @page { size: A4 portrait; margin: 12mm 12mm 12mm 12mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    html, body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #0f172a; margin: 0; padding: 0; font-size: 8.5pt; line-height: 1.4; background: #ffffff;
+    }
+    .screen-toolbar {
+      position: sticky; top: 0; background: #0f172a; color: #ffffff; padding: 10px 20px;
+      display: flex; justify-content: space-between; align-items: center; z-index: 9999; font-size: 13px;
+    }
+    .screen-toolbar button {
+      background: #047857; color: #ffffff; border: none; padding: 6px 14px; font-weight: 600;
+      border-radius: 5px; cursor: pointer; font-size: 12.5px;
+    }
+    .screen-toolbar .close-btn { background: #475569; margin-left: 8px; }
+    @media print { .screen-toolbar { display: none !important; } }
+    .container { max-width: 210mm; margin: 0 auto; padding: 14px 18px; }
+    .header { width: 100%; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 12px; border-collapse: collapse; }
+    .logo { height: 42px; width: auto; max-width: 110px; object-fit: contain; }
+    .company-name { font-size: 13pt; font-weight: 800; color: #0f172a; }
+    .company-sub { font-size: 7.5pt; color: #64748b; margin-top: 2px; }
+    .doc-badge { display: inline-block; background: #0f172a; color: #fff; font-size: 7pt; font-weight: 700; padding: 3px 8px; border-radius: 4px; letter-spacing: 0.04em; }
+    .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+    .meta-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; }
+    .meta-row { display: flex; justify-content: space-between; font-size: 8pt; padding: 2px 0; }
+    .meta-lbl { color: #64748b; font-weight: 600; }
+    .meta-val { color: #0f172a; font-weight: 700; }
+    .summary-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+    .sum-box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 10px; background: #fff; }
+    .sum-lbl { font-size: 6.8pt; text-transform: uppercase; font-weight: 700; color: #64748b; }
+    .sum-val { font-size: 10pt; font-weight: 800; margin-top: 2px; font-family: ui-monospace, Consolas, monospace; }
+    table.ledger { width: 100%; border-collapse: collapse; font-size: 8pt; }
+    table.ledger th {
+      background: #1e293b; color: #f8fafc; padding: 7px 8px; font-size: 7.5pt; font-weight: 700;
+      text-align: left; border: 1px solid #1e293b;
+    }
+    table.ledger td {
+      padding: 6px 8px; border: 1px solid #cbd5e1; vertical-align: middle;
+    }
+    .num { text-align: right !important; font-family: ui-monospace, Consolas, monospace; white-space: nowrap; }
+    .opening-row { background: #f1f5f9; font-weight: 700; }
+    .totals-row { background: #e2e8f0; font-weight: 800; border-top: 2px solid #0f172a; }
+    .signatures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 26px; }
+    .sig-box { text-align: center; }
+    .sig-line { height: 26px; border-bottom: 1px dashed #64748b; margin-bottom: 5px; }
+    .sig-title { font-size: 7.5pt; font-weight: 700; text-transform: uppercase; color: #1e293b; }
+    .footer { margin-top: 16px; padding-top: 8px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; font-size: 6.8pt; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <div class="screen-toolbar">
+    <div style="font-weight: 600;">Sales Officer Payment &amp; PR Reconciliation — ${escapeReconHtml(data.officer.name)}</div>
+    <div>
+      <button onclick="window.print()">Download / Print PDF</button>
+      <button class="close-btn" onclick="window.close()">Close</button>
+    </div>
+  </div>
+  <div class="container">
+    <table class="header">
+      <tr>
+        <td style="width: 55px; vertical-align: middle;">
+          <img class="logo" src="${branding.logo}" alt="${escapeReconHtml(branding.name)}" />
+        </td>
+        <td style="padding-left: 12px; vertical-align: middle;">
+          <div class="company-name">${escapeReconHtml(branding.name)}</div>
+          <div class="company-sub">${escapeReconHtml(branding.metaLine)}</div>
+        </td>
+        <td style="text-align: right; vertical-align: middle;">
+          <span class="doc-badge">PAYMENT &amp; PR RECONCILIATION</span>
+          <div style="font-size: 10pt; font-weight: 800; margin-top: 4px;">${escapeReconHtml(data.officer.name)}</div>
+          <div style="font-size: 7.2pt; color: #64748b;">Generated: ${generatedAt}</div>
+        </td>
+      </tr>
+    </table>
+
+    <div class="meta-grid">
+      <div class="meta-card">
+        <div class="meta-row"><span class="meta-lbl">Sales Officer:</span><span class="meta-val">${escapeReconHtml(data.officer.name)}</span></div>
+        <div class="meta-row"><span class="meta-lbl">Assigned Territory:</span><span class="meta-val">${escapeReconHtml(data.officer.territory || 'Unassigned')}</span></div>
+      </div>
+      <div class="meta-card">
+        <div class="meta-row"><span class="meta-lbl">Statement Period:</span><span class="meta-val">${escapeReconHtml(periodLabel)}</span></div>
+        <div class="meta-row">
+          <span class="meta-lbl">Reconciliation Status:</span>
+          <span style="padding: 1px 7px; border-radius: 4px; font-weight: 800; font-size: 7.5pt; color: ${statusColor}; background: ${statusBg};">${escapeReconHtml(data.summary.statusLabel)}</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="summary-strip">
+      <div class="sum-box">
+        <div class="sum-lbl">Opening Balance</div>
+        <div class="sum-val">PKR ${formatPKR(data.summary.openingBalance)}</div>
+      </div>
+      <div class="sum-box" style="background: #ecfdf5; border-color: #a7f3d0;">
+        <div class="sum-lbl" style="color: #047857;">Total Payments Received</div>
+        <div class="sum-val" style="color: #047857;">PKR ${formatPKR(data.summary.totalPayments)}</div>
+      </div>
+      <div class="sum-box" style="background: #fef2f2; border-color: #fecaca;">
+        <div class="sum-lbl" style="color: #b91c1c;">Total PRs Submitted</div>
+        <div class="sum-val" style="color: #b91c1c;">PKR ${formatPKR(data.summary.totalPrs)}</div>
+      </div>
+      <div class="sum-box" style="background: ${statusBg}; border-color: ${statusColor};">
+        <div class="sum-lbl" style="color: ${statusColor};">Closing Balance</div>
+        <div class="sum-val" style="color: ${statusColor};">PKR ${formatPKR(data.summary.closingBalance)}</div>
+      </div>
+    </div>
+
+    <table class="ledger">
+      <thead>
+        <tr>
+          <th style="width: 13%;">Date</th>
+          <th style="width: 27%;">Dealer Name / Payment</th>
+          <th style="width: 18%;">PR # / Bank</th>
+          <th class="num" style="width: 14%;">PR Amount</th>
+          <th class="num" style="width: 14%;">Received Amount</th>
+          <th class="num" style="width: 14%;">Running Balance</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="opening-row">
+          <td>${data.period?.startDate ? fmtDate(data.period.startDate) : 'Opening'}</td>
+          <td>Opening Balance Brought Forward</td>
+          <td>—</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">${formatPKR(data.summary.openingBalance)}</td>
+        </tr>
+        ${visibleRows.length === 0 ? `
+        <tr>
+          <td colspan="6" style="text-align: center; padding: 16px; color: #64748b;">
+            No reconciliation entries in the selected period.
+          </td>
+        </tr>` : visibleRows.map((r) => `
+        <tr>
+          <td style="white-space: nowrap;">${fmtDate(r.entryDate)}</td>
+          <td style="font-weight: ${r.entryType === 'PAYMENT' ? '700' : '600'}; color: ${r.entryType === 'PAYMENT' ? '#047857' : '#0f172a'};">
+            ${escapeReconHtml(r.displayParty)}
+            ${r.remarks ? `<div style="font-size: 6.8pt; color: #64748b; font-weight: 400;">${escapeReconHtml(r.remarks)}</div>` : ''}
+          </td>
+          <td style="font-family: ui-monospace, Consolas, monospace; font-weight: 600;">${escapeReconHtml(r.displayRefOrBank)}</td>
+          <td class="num" style="color: ${r.prAmount > 0 ? '#b91c1c' : '#94a3b8'}; font-weight: ${r.prAmount > 0 ? '700' : '400'};">
+            ${r.prAmount > 0 ? formatPKR(r.prAmount) : '—'}
+          </td>
+          <td class="num" style="color: ${r.receivedAmount > 0 ? '#047857' : '#94a3b8'}; font-weight: ${r.receivedAmount > 0 ? '700' : '400'};">
+            ${r.receivedAmount > 0 ? formatPKR(r.receivedAmount) : '—'}
+          </td>
+          <td class="num" style="font-weight: 700; color: ${r.runningBalance < 0 ? '#b91c1c' : r.runningBalance > 0 ? '#b45309' : '#047857'};">
+            ${formatPKR(r.runningBalance)}
+          </td>
+        </tr>`).join('')}
+        <tr class="totals-row">
+          <td colspan="3" style="text-align: right; text-transform: uppercase;">TOTALS &amp; CLOSING BALANCE (${escapeReconHtml(data.summary.statusLabel)}):</td>
+          <td class="num" style="color: #b91c1c;">PKR ${formatPKR(data.summary.totalPrs)}</td>
+          <td class="num" style="color: #047857;">PKR ${formatPKR(data.summary.totalPayments)}</td>
+          <td class="num" style="color: ${statusColor};">PKR ${formatPKR(data.summary.closingBalance)}</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="signatures">
+      <div class="sig-box"><div class="sig-line"></div><div class="sig-title">Prepared By (Accountant)</div></div>
+      <div class="sig-box"><div class="sig-line"></div><div class="sig-title">Sales Officer Verification</div></div>
+      <div class="sig-box"><div class="sig-line"></div><div class="sig-title">Finance Manager</div></div>
+    </div>
+
+    <div class="footer">
+      <span>${escapeReconHtml(branding.name)} • Independent Sales Officer Payment &amp; PR Reconciliation Ledger</span>
+      <span>Computer Generated Statement</span>
+    </div>
+  </div>
+  ${autoPrint ? `<script>window.onload = function() { setTimeout(function() { window.print(); }, 350); };</script>` : ''}
+</body>
+</html>`;
+};
+
+export const exportSalesOfficerReconciliationToPdf = (data: SalesOfficerReconciliationExportData) => {
+  const html = generateSalesOfficerReconciliationHtml(data, true);
+  const printWindow = window.open('', '_blank');
+  if (printWindow) {
+    printWindow.document.open();
+    printWindow.document.write(html);
+    printWindow.document.close();
+  }
+};
+
+export const exportSalesOfficerReconciliationToExcel = (data: SalesOfficerReconciliationExportData) => {
+  const fmtDate = (iso: string) =>
+    new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  const visibleRows = data.entries.filter((e) => e.entryType !== 'OPENING_BALANCE');
+  const htmlTable = `
+    <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+    <head><meta charset="UTF-8" /></head>
+    <body>
+      <table border="1">
+        <tr><th colspan="6" style="font-size:14pt;background:#0f172a;color:#fff;">${escapeReconHtml(data.companyName || 'Shehswar ONE360')} — Sales Officer Payment &amp; PR Reconciliation</th></tr>
+        <tr><td colspan="2"><b>Sales Officer:</b> ${escapeReconHtml(data.officer.name)}</td><td colspan="2"><b>Territory:</b> ${escapeReconHtml(data.officer.territory || 'Unassigned')}</td><td colspan="2"><b>Status:</b> ${escapeReconHtml(data.summary.statusLabel)}</td></tr>
+        <tr></tr>
+        <tr style="background:#1e293b;color:#fff;font-weight:bold;">
+          <th>Date</th>
+          <th>Dealer Name / Payment</th>
+          <th>PR # / Bank</th>
+          <th>PR Amount</th>
+          <th>Received Amount</th>
+          <th>Running Balance</th>
+        </tr>
+        <tr style="background:#f1f5f9;font-weight:bold;">
+          <td>${data.period?.startDate ? fmtDate(data.period.startDate) : 'Opening'}</td>
+          <td>Opening Balance Brought Forward</td>
+          <td>-</td>
+          <td>0</td>
+          <td>0</td>
+          <td>${data.summary.openingBalance}</td>
+        </tr>
+        ${visibleRows.map((r) => `
+          <tr>
+            <td>${fmtDate(r.entryDate)}</td>
+            <td>${escapeReconHtml(r.displayParty)}</td>
+            <td>${escapeReconHtml(r.displayRefOrBank)}</td>
+            <td>${r.prAmount}</td>
+            <td>${r.receivedAmount}</td>
+            <td>${r.runningBalance}</td>
+          </tr>
+        `).join('')}
+        <tr style="background:#e2e8f0;font-weight:bold;">
+          <td colspan="3">TOTALS / CLOSING BALANCE</td>
+          <td>${data.summary.totalPrs}</td>
+          <td>${data.summary.totalPayments}</td>
+          <td>${data.summary.closingBalance}</td>
+        </tr>
+      </table>
+    </body>
+    </html>
+  `;
+  const blob = new Blob(['\ufeff', htmlTable], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  const safeName = (data.officer.name || 'SalesOfficer').replace(/[^a-z0-9]+/gi, '_');
+  link.download = `SO_PR_Reconciliation_${safeName}_${new Date().toISOString().slice(0, 10)}.xls`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+};

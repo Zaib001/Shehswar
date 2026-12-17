@@ -44,6 +44,7 @@ import { EmployeeCostController } from './employee-cost/employee-cost.controller
 import { BatchesController } from './batches/batches.controller';
 import { LedgerDrilldownController } from './ledger/ledger-drilldown.controller';
 import { ExpenseManagementController } from './finance/expense-management.controller';
+import { SalesOfficerReconciliationController } from './finance/sales-officer-reconciliation.controller';
 
 // Services
 import { InventoryService } from './inventory/inventory.service';
@@ -70,6 +71,7 @@ import { ProvisionalReceiptsService } from './provisional-receipts/provisional-r
 import { EmployeeCostService } from './employee-cost/employee-cost.service';
 import { BatchesService } from './batches/batches.service';
 import { ExpenseManagementService } from './finance/expense-management.service';
+import { SalesOfficerReconciliationService } from './finance/sales-officer-reconciliation.service';
 
 @Module({
   imports: [CoreModule, PlatformModule],
@@ -102,6 +104,7 @@ import { ExpenseManagementService } from './finance/expense-management.service';
     BatchesController,
     LedgerDrilldownController,
     ExpenseManagementController,
+    SalesOfficerReconciliationController,
   ],
   providers: [
     InventoryService,
@@ -128,6 +131,7 @@ import { ExpenseManagementService } from './finance/expense-management.service';
     EmployeeCostService,
     BatchesService,
     ExpenseManagementService,
+    SalesOfficerReconciliationService,
   ],
   exports: [
     InventoryService,
@@ -154,6 +158,7 @@ import { ExpenseManagementService } from './finance/expense-management.service';
     ProvisionalReceiptsService,
     EmployeeCostService,
     BatchesService,
+    SalesOfficerReconciliationService,
   ],
 })
 export class OperationsModule {}

@@ -231,8 +231,9 @@ export function isRoutePermittedForUser(route: string, user?: AuthUser | null): 
     case 'finance':
       return { permitted: hasPermission(user, 'accounting:view'), requiredPermission: 'accounting:view' };
     case 'financial-transactions':
+    case 'sales-officer-reconciliation':
       return {
-        permitted: hasAnyPermission(user, ['accounting:view', 'collection:view']),
+        permitted: hasAnyPermission(user, ['accounting:view', 'collection:view', 'provisional_receipt:view']),
         requiredPermission: 'accounting:view',
       };
     case 'expense-management':

@@ -129,6 +129,8 @@ export const FinancialTransactionsView: React.FC = () => {
     branchName: '',
     referenceNumber: '',
     remarks: '',
+    isSalesOfficerRemittance: false,
+    salesOfficerId: '',
   });
 
   // Salary Form
@@ -336,6 +338,8 @@ export const FinancialTransactionsView: React.FC = () => {
       partyName: '',
       referenceNumber: '',
       remarks: '',
+      isSalesOfficerRemittance: false,
+      salesOfficerId: '',
     }));
     setIsTxModalOpen(true);
   };
@@ -363,9 +367,12 @@ export const FinancialTransactionsView: React.FC = () => {
     };
 
     try {
+      const isReceiptModal = modalTxType === 'CASH_RECEIPT' || modalTxType === 'BANK_RECEIPT';
       await ApiClient.post(endpointMap[modalTxType], {
         ...txForm,
         amount: amt,
+        isSalesOfficerRemittance: isReceiptModal ? Boolean(txForm.isSalesOfficerRemittance) : false,
+        salesOfficerId: isReceiptModal && txForm.isSalesOfficerRemittance ? txForm.salesOfficerId || undefined : undefined,
       });
 
       notify(`${modalTxType.replace('_', ' ')} of PKR ${amt.toLocaleString()} posted to GL!`, 'success');
@@ -1877,6 +1884,51 @@ export const FinancialTransactionsView: React.FC = () => {
               />
             </div>
           </div>
+
+          {(modalTxType === 'CASH_RECEIPT' || modalTxType === 'BANK_RECEIPT') && (
+            <div
+              style={{
+                marginBottom: '16px',
+                padding: '10px 12px',
+                backgroundColor: '#f0fdf4',
+                border: '1px solid #bbf7d0',
+                borderRadius: '8px',
+              }}
+            >
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 600, color: '#065f46', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(txForm.isSalesOfficerRemittance)}
+                  onChange={(e) =>
+                    setTxForm({
+                      ...txForm,
+                      isSalesOfficerRemittance: e.target.checked,
+                      salesOfficerId: e.target.checked ? txForm.salesOfficerId : '',
+                    })
+                  }
+                />
+                Sales Officer Remittance (Mirror to Sales Officer Payment &amp; PR Reconciliation Ledger)
+              </label>
+              {txForm.isSalesOfficerRemittance && (
+                <div style={{ marginTop: '10px' }}>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: '#065f46' }}>
+                    Remitting Sales Officer *
+                  </label>
+                  <Select
+                    value={txForm.salesOfficerId}
+                    onChange={(e) => setTxForm({ ...txForm, salesOfficerId: e.target.value })}
+                    options={[
+                      { label: '-- Select Sales Officer --', value: '' },
+                      ...(Array.isArray(employees) ? employees : []).map((emp) => ({
+                        label: `${emp.firstName} ${emp.lastName}`.trim(),
+                        value: emp.users?.[0]?.id || emp.id,
+                      })),
+                    ]}
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           <div style={{ marginBottom: '20px' }}>
             <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
