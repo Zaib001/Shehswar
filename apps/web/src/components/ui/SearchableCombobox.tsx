@@ -194,10 +194,17 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
   // Total items including inline Add button (if provided)
   const totalItems = filteredOptions.length + (onAddNew ? 1 : 0);
 
-  // Reset highlighted index when filtered options change
+  // Keep highlighted index on currently selected option when list is unfiltered, else 0
   useEffect(() => {
-    setHighlightedIndex(0);
-  }, [filteredOptions.length]);
+    const selectedLabel = selectedOption ? stripEntityCode(safeFormatValue(selectedOption.label)) : '';
+    const isUnfiltered = !query || (Boolean(selectedOption) && query === selectedLabel);
+    if (isUnfiltered && value) {
+      const idx = filteredOptions.findIndex((opt) => String(opt.value) === String(value));
+      setHighlightedIndex(idx >= 0 ? idx : 0);
+    } else {
+      setHighlightedIndex(0);
+    }
+  }, [filteredOptions, isOpen, query, selectedOption, value]);
 
   // Scroll highlighted item into view
   useEffect(() => {
@@ -291,7 +298,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
       return;
     }
 
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
       // Prevent form submit
       e.preventDefault();
       if (isOpen) {
@@ -316,9 +323,12 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
     }
 
     if (e.key === 'Escape') {
-      e.preventDefault();
-      setIsOpen(false);
-      setQuery(selectedOption ? selectedOption.label : '');
+      if (isOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsOpen(false);
+        setQuery(selectedOption ? stripEntityCode(safeFormatValue(selectedOption.label)) : '');
+      }
       return;
     }
 
@@ -326,6 +336,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
       e.preventDefault();
       if (e.shiftKey) {
         setIsOpen(false);
+        setIsFocused(false);
         setQuery(selectedOption ? stripEntityCode(safeFormatValue(selectedOption.label)) : '');
         advanceFocus('prev');
         return;
@@ -342,6 +353,7 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
         }
         setIsOpen(false);
       }
+      setIsFocused(false);
       advanceFocus('next');
       return;
     }
@@ -644,6 +656,18 @@ export const SearchableCombobox: React.FC<SearchableComboboxProps> = ({
           value={query}
           onChange={handleInputChange}
           onFocus={handleInputFocus}
+          onBlur={(e) => {
+            const nextTarget = e.relatedTarget as Node | null;
+            if (
+              nextTarget &&
+              ((containerRef.current && containerRef.current.contains(nextTarget)) ||
+                (dropdownRef.current && dropdownRef.current.contains(nextTarget)))
+            ) {
+              return;
+            }
+            setIsFocused(false);
+            setIsOpen(false);
+          }}
           onMouseEnter={() => {
             if (openOnHover && !disabled && !isOpen) {
               setIsOpen(true);

@@ -30,6 +30,8 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
       disabled,
       value,
       onChange,
+      onFocus,
+      onBlur,
       style,
       className,
       ...props
@@ -108,11 +110,11 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             onChange={onChange}
             onFocus={(e) => {
               setIsFocused(true);
-              props.onFocus?.(e);
+              onFocus?.(e);
             }}
             onBlur={(e) => {
               setIsFocused(false);
-              props.onBlur?.(e);
+              onBlur?.(e);
             }}
             style={{
               flex: 1,

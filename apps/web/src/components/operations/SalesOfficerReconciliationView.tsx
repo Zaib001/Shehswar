@@ -217,6 +217,9 @@ export const SalesOfficerReconciliationView: React.FC = () => {
     remarks: '',
   });
   const [isSavingPayment, setIsSavingPayment] = useState(false);
+  const [isPayMethodFocused, setIsPayMethodFocused] = useState(false);
+  const [isBankSuggestionsOpen, setIsBankSuggestionsOpen] = useState(false);
+  const [bankSuggestionIdx, setBankSuggestionIdx] = useState(-1);
 
   // Add PR Form
   const [prForm, setPrForm] = useState({
@@ -362,6 +365,23 @@ export const SalesOfficerReconciliationView: React.FC = () => {
     }
   }, [selectedOfficerId, loadOfficerLedger, loadOverview]);
 
+  // Reliably focus first field whenever Add Payment or Add PR modal opens
+  useEffect(() => {
+    if (!isPaymentModalOpen) return;
+    const timer = window.setTimeout(() => {
+      focusFirstValidId(['recon-pay-date', 'recon-pay-officer'], false);
+    }, 40);
+    return () => window.clearTimeout(timer);
+  }, [isPaymentModalOpen]);
+
+  useEffect(() => {
+    if (!isPrModalOpen) return;
+    const timer = window.setTimeout(() => {
+      focusFirstValidId(['recon-pr-sub-date', 'recon-pr-number'], false);
+    }, 40);
+    return () => window.clearTimeout(timer);
+  }, [isPrModalOpen]);
+
   // Open Add Payment modal
   const openPaymentModal = () => {
     setPaymentForm({
@@ -373,10 +393,9 @@ export const SalesOfficerReconciliationView: React.FC = () => {
       referenceNumber: '',
       remarks: '',
     });
+    setIsBankSuggestionsOpen(false);
+    setBankSuggestionIdx(-1);
     setIsPaymentModalOpen(true);
-    requestAnimationFrame(() => {
-      focusFirstValidId(['recon-pay-date', 'recon-pay-officer']);
-    });
   };
 
   // Open Add PR modal
@@ -397,9 +416,6 @@ export const SalesOfficerReconciliationView: React.FC = () => {
       setPrModalDealers([]);
     }
     setIsPrModalOpen(true);
-    requestAnimationFrame(() => {
-      focusFirstValidId(['recon-pr-sub-date', 'recon-pr-number']);
-    });
   };
 
   // Open Opening Balance modal
@@ -424,15 +440,18 @@ export const SalesOfficerReconciliationView: React.FC = () => {
     }
     if (!paymentForm.salesOfficerId) {
       showToast({ title: 'Validation', message: 'Please select a Sales Officer.', type: 'warning' });
+      focusFirstValidId(['recon-pay-officer']);
       return;
     }
     if (paymentForm.paymentMethod === 'BANK' && !paymentForm.bankName.trim()) {
       showToast({ title: 'Validation', message: 'Please enter a Bank Name.', type: 'warning' });
+      focusFirstValidId(['recon-pay-bank']);
       return;
     }
     const amt = parseFloat(paymentForm.amount);
     if (isNaN(amt) || amt <= 0) {
       showToast({ title: 'Validation', message: 'Please enter a valid payment amount (> 0).', type: 'warning' });
+      focusFirstValidId(['recon-pay-amount']);
       return;
     }
 
@@ -474,10 +493,12 @@ export const SalesOfficerReconciliationView: React.FC = () => {
         referenceNumber: '',
         remarks: '',
       });
+      setIsBankSuggestionsOpen(false);
+      setBankSuggestionIdx(-1);
       refreshActiveView();
-      requestAnimationFrame(() => {
-        focusFirstValidId(['recon-pay-date', 'recon-pay-method', 'recon-pay-amount']);
-      });
+      window.setTimeout(() => {
+        focusFirstValidId(['recon-pay-date', 'recon-pay-officer', 'recon-pay-method'], false);
+      }, 40);
     } catch (err: any) {
       showToast({ title: 'Error', message: err?.message || 'Failed to save payment entry', type: 'error' });
     } finally {
@@ -495,19 +516,23 @@ export const SalesOfficerReconciliationView: React.FC = () => {
     }
     if (!prForm.salesOfficerId) {
       showToast({ title: 'Validation', message: 'Please select a Sales Officer.', type: 'warning' });
+      focusFirstValidId(['recon-pr-officer']);
       return;
     }
     if (!prForm.prNumber.trim()) {
       showToast({ title: 'Validation', message: 'PR Number is required.', type: 'warning' });
+      focusFirstValidId(['recon-pr-number']);
       return;
     }
     if (!prForm.dealerId) {
       showToast({ title: 'Validation', message: 'Please select an assigned Dealer.', type: 'warning' });
+      focusFirstValidId(['recon-pr-dealer']);
       return;
     }
     const amt = parseFloat(prForm.amount);
     if (isNaN(amt) || amt <= 0) {
       showToast({ title: 'Validation', message: 'Please enter a valid PR amount (> 0).', type: 'warning' });
+      focusFirstValidId(['recon-pr-amount']);
       return;
     }
 
@@ -539,9 +564,9 @@ export const SalesOfficerReconciliationView: React.FC = () => {
         remarks: '',
       }));
       refreshActiveView();
-      requestAnimationFrame(() => {
+      window.setTimeout(() => {
         focusFirstValidId(['recon-pr-number', 'recon-pr-sub-date']);
-      });
+      }, 40);
     } catch (err: any) {
       showToast({ title: 'Error', message: err?.message || 'Failed to save PR entry', type: 'error' });
     } finally {
@@ -761,6 +786,12 @@ export const SalesOfficerReconciliationView: React.FC = () => {
     }
     return Array.from(set).sort();
   }, [banks, ledgerData]);
+
+  const filteredBankSuggestions = useMemo(() => {
+    const q = paymentForm.bankName.trim().toLowerCase();
+    if (!q) return bankNameSuggestions;
+    return bankNameSuggestions.filter((bn) => bn.toLowerCase().includes(q));
+  }, [bankNameSuggestions, paymentForm.bankName]);
 
   const visibleLedgerRows = useMemo(
     () => (ledgerData?.entries || []).filter((e) => e.entryType !== 'OPENING_BALANCE'),
@@ -1443,29 +1474,57 @@ export const SalesOfficerReconciliationView: React.FC = () => {
             Independent operational reconciliation entry for <strong>{activeCompany?.name}</strong>. Does not alter Cash/Bank GL or Dealer Ledger balances.
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+          {/* Row 1: Payment Date → Sales Officer (Exact Visual = DOM = Tab = Enter order) */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.35fr', gap: '12px', alignItems: 'start' }}>
             <Input
               id="recon-pay-date"
-              label="Payment Date *"
+              label="Payment Date"
               type="date"
               required
               value={paymentForm.entryDate}
               onChange={(e) => setPaymentForm({ ...paymentForm, entryDate: e.target.value })}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
                   e.preventDefault();
                   focusFirstValidId(['recon-pay-officer', 'recon-pay-method']);
                 }
               }}
             />
 
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '5px' }}>
-                Payment Method *
+            <SearchableCombobox
+              id="recon-pay-officer"
+              label="Sales Officer"
+              required
+              openOnHover={false}
+              placeholder="Search officer name or territory..."
+              value={paymentForm.salesOfficerId}
+              options={officerComboboxOptions}
+              onChange={(val) => setPaymentForm({ ...paymentForm, salesOfficerId: val })}
+              nextFocusIds={['recon-pay-method']}
+            />
+          </div>
+
+          {/* Row 2: Payment Method → Bank Name (hidden & skipped when Cash is selected) */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: paymentForm.paymentMethod === 'BANK' ? '1fr 1.35fr' : '1fr',
+              gap: '12px',
+              alignItems: 'start',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+              <label
+                htmlFor="recon-pay-method"
+                style={{ fontSize: '12.5px', fontWeight: 600, color: '#334155', display: 'flex', alignItems: 'center', gap: '4px' }}
+              >
+                Payment Method <span style={{ color: '#EF4444', fontWeight: 700 }}>*</span>
               </label>
               <select
                 id="recon-pay-method"
                 value={paymentForm.paymentMethod}
+                onFocus={() => setIsPayMethodFocused(true)}
+                onBlur={() => setIsPayMethodFocused(false)}
                 onChange={(e) => {
                   const m = e.target.value as 'CASH' | 'BANK';
                   setPaymentForm({
@@ -1473,9 +1532,13 @@ export const SalesOfficerReconciliationView: React.FC = () => {
                     paymentMethod: m,
                     bankName: m === 'CASH' ? '' : paymentForm.bankName,
                   });
+                  if (m === 'CASH') {
+                    setIsBankSuggestionsOpen(false);
+                    setBankSuggestionIdx(-1);
+                  }
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
                     e.preventDefault();
                     focusFirstValidId([
                       paymentForm.paymentMethod === 'BANK' ? 'recon-pay-bank' : null,
@@ -1485,65 +1548,165 @@ export const SalesOfficerReconciliationView: React.FC = () => {
                 }}
                 style={{
                   width: '100%',
-                  height: '38px',
-                  padding: '0 10px',
-                  borderRadius: '7px',
-                  border: '1px solid #cbd5e1',
+                  height: '40px',
+                  padding: '0 12px',
+                  borderRadius: '10px',
+                  border: `1.5px solid ${isPayMethodFocused ? '#2563EB' : '#E2E8F0'}`,
+                  boxShadow: isPayMethodFocused ? '0 0 0 3px rgba(37, 99, 235, 0.15)' : 'none',
+                  outline: 'none',
                   fontSize: '13px',
-                  backgroundColor: '#fff',
+                  fontWeight: 500,
+                  color: '#0F172A',
+                  backgroundColor: isPayMethodFocused ? '#FFFFFF' : '#F8FAFC',
+                  transition: 'all 180ms ease',
                 }}
               >
                 <option value="BANK">Bank</option>
                 <option value="CASH">Cash</option>
               </select>
             </div>
+
+            {paymentForm.paymentMethod === 'BANK' && (
+              <div style={{ position: 'relative' }}>
+                <Input
+                  id="recon-pay-bank"
+                  label="Bank Name"
+                  required
+                  autoComplete="off"
+                  placeholder="Type bank name (e.g. UBL, HBL, MCB, Meezan)"
+                  value={paymentForm.bankName}
+                  onFocus={() => {
+                    setIsBankSuggestionsOpen(true);
+                    setBankSuggestionIdx(-1);
+                  }}
+                  onBlur={() => {
+                    setIsBankSuggestionsOpen(false);
+                    setBankSuggestionIdx(-1);
+                  }}
+                  onChange={(e) => {
+                    setPaymentForm({ ...paymentForm, bankName: e.target.value });
+                    setIsBankSuggestionsOpen(true);
+                    setBankSuggestionIdx(-1);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown') {
+                      if (filteredBankSuggestions.length > 0) {
+                        e.preventDefault();
+                        setIsBankSuggestionsOpen(true);
+                        setBankSuggestionIdx((prev) =>
+                          prev + 1 < filteredBankSuggestions.length ? prev + 1 : 0,
+                        );
+                      }
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      if (filteredBankSuggestions.length > 0) {
+                        e.preventDefault();
+                        setIsBankSuggestionsOpen(true);
+                        setBankSuggestionIdx((prev) =>
+                          prev > 0 ? prev - 1 : filteredBankSuggestions.length - 1,
+                        );
+                      }
+                      return;
+                    }
+                    if (e.key === 'Escape') {
+                      if (isBankSuggestionsOpen && filteredBankSuggestions.length > 0) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsBankSuggestionsOpen(false);
+                        setBankSuggestionIdx(-1);
+                      }
+                      return;
+                    }
+                    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+                      e.preventDefault();
+                      if (
+                        isBankSuggestionsOpen &&
+                        bankSuggestionIdx >= 0 &&
+                        filteredBankSuggestions[bankSuggestionIdx]
+                      ) {
+                        setPaymentForm((prev) => ({
+                          ...prev,
+                          bankName: filteredBankSuggestions[bankSuggestionIdx] || prev.bankName,
+                        }));
+                      }
+                      setIsBankSuggestionsOpen(false);
+                      setBankSuggestionIdx(-1);
+                      focusFirstValidId(['recon-pay-amount']);
+                      return;
+                    }
+                    if (e.key === 'Tab') {
+                      if (
+                        !e.shiftKey &&
+                        isBankSuggestionsOpen &&
+                        bankSuggestionIdx >= 0 &&
+                        filteredBankSuggestions[bankSuggestionIdx]
+                      ) {
+                        setPaymentForm((prev) => ({
+                          ...prev,
+                          bankName: filteredBankSuggestions[bankSuggestionIdx] || prev.bankName,
+                        }));
+                      }
+                      setIsBankSuggestionsOpen(false);
+                      setBankSuggestionIdx(-1);
+                    }
+                  }}
+                />
+                {isBankSuggestionsOpen && filteredBankSuggestions.length > 0 && (
+                  <ul
+                    role="listbox"
+                    onMouseDown={(e) => e.preventDefault()}
+                    style={{
+                      position: 'absolute',
+                      top: 'calc(100% + 4px)',
+                      left: 0,
+                      right: 0,
+                      zIndex: 10050,
+                      margin: 0,
+                      padding: '4px 0',
+                      listStyle: 'none',
+                      backgroundColor: '#FFFFFF',
+                      border: '1.5px solid #CBD5E1',
+                      borderRadius: '8px',
+                      boxShadow: '0 10px 24px -4px rgba(15, 23, 42, 0.18)',
+                      maxHeight: '190px',
+                      overflowY: 'auto',
+                    }}
+                  >
+                    {filteredBankSuggestions.map((bn, idx) => (
+                      <li
+                        key={bn}
+                        role="option"
+                        aria-selected={idx === bankSuggestionIdx}
+                        onMouseEnter={() => setBankSuggestionIdx(idx)}
+                        onClick={() => {
+                          setPaymentForm((prev) => ({ ...prev, bankName: bn }));
+                          setIsBankSuggestionsOpen(false);
+                          setBankSuggestionIdx(-1);
+                          focusFirstValidId(['recon-pay-amount']);
+                        }}
+                        style={{
+                          padding: '7px 12px',
+                          fontSize: '13px',
+                          fontWeight: idx === bankSuggestionIdx ? 600 : 500,
+                          color: idx === bankSuggestionIdx ? '#1D4ED8' : '#0F172A',
+                          backgroundColor: idx === bankSuggestionIdx ? 'rgba(37, 99, 235, 0.08)' : 'transparent',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {bn}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
-
-          <SearchableCombobox
-            id="recon-pay-officer"
-            label="Sales Officer *"
-            required
-            placeholder="Search officer name or territory..."
-            value={paymentForm.salesOfficerId}
-            options={officerComboboxOptions}
-            onChange={(val) => setPaymentForm({ ...paymentForm, salesOfficerId: val })}
-            nextFocusIds={[
-              'recon-pay-method',
-              paymentForm.paymentMethod === 'BANK' ? 'recon-pay-bank' : null,
-              'recon-pay-amount',
-            ]}
-          />
-
-          {/* Bank Name field shown ONLY when Payment Method is Bank */}
-          {paymentForm.paymentMethod === 'BANK' && (
-            <div>
-              <Input
-                id="recon-pay-bank"
-                label="Bank Name *"
-                required
-                list="recon-bank-name-suggestions"
-                placeholder="Enter bank name (e.g. UBL, HBL, MCB, Meezan Bank)"
-                value={paymentForm.bankName}
-                onChange={(e) => setPaymentForm({ ...paymentForm, bankName: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    focusFirstValidId(['recon-pay-amount']);
-                  }
-                }}
-              />
-              <datalist id="recon-bank-name-suggestions">
-                {bankNameSuggestions.map((bn) => (
-                  <option key={bn} value={bn} />
-                ))}
-              </datalist>
-            </div>
-          )}
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
             <Input
               id="recon-pay-amount"
-              label="Received Amount (PKR) *"
+              label="Received Amount (PKR)"
               type="number"
               min="0.01"
               step="any"
@@ -1552,7 +1715,7 @@ export const SalesOfficerReconciliationView: React.FC = () => {
               value={paymentForm.amount}
               onChange={(e) => setPaymentForm({ ...paymentForm, amount: e.target.value })}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
                   e.preventDefault();
                   focusFirstValidId(['recon-pay-ref', 'recon-pay-remarks']);
                 }
@@ -1566,7 +1729,7 @@ export const SalesOfficerReconciliationView: React.FC = () => {
               value={paymentForm.referenceNumber}
               onChange={(e) => setPaymentForm({ ...paymentForm, referenceNumber: e.target.value })}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
                   e.preventDefault();
                   focusFirstValidId(['recon-pay-remarks']);
                 }
@@ -1581,7 +1744,7 @@ export const SalesOfficerReconciliationView: React.FC = () => {
             value={paymentForm.remarks}
             onChange={(e) => setPaymentForm({ ...paymentForm, remarks: e.target.value })}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
                 e.preventDefault();
                 handleSavePayment();
               }
@@ -1590,13 +1753,25 @@ export const SalesOfficerReconciliationView: React.FC = () => {
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '8px', borderTop: '1px solid #e2e8f0' }}>
             <span style={{ fontSize: '11.5px', color: '#64748b' }}>
-              Press <strong>Ctrl + Enter</strong> to Save &amp; Reset for next payment
+              <strong>Tab / Enter</strong> next field • <strong>Ctrl + Enter</strong> Save &amp; Reset
             </span>
             <div style={{ display: 'flex', gap: '8px' }}>
-              <Button type="button" variant="outline" onClick={() => setIsPaymentModalOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                tabIndex={-1}
+                data-skip-tab="true"
+                onClick={() => setIsPaymentModalOpen(false)}
+              >
                 Close
               </Button>
-              <Button type="submit" variant="primary" disabled={isSavingPayment} style={{ backgroundColor: '#059669', borderColor: '#059669' }}>
+              <Button
+                id="recon-pay-submit"
+                type="submit"
+                variant="primary"
+                disabled={isSavingPayment}
+                style={{ backgroundColor: '#059669', borderColor: '#059669' }}
+              >
                 {isSavingPayment ? 'Saving...' : 'Save Payment'}
               </Button>
             </div>
@@ -1674,8 +1849,9 @@ export const SalesOfficerReconciliationView: React.FC = () => {
 
             <SearchableCombobox
               id="recon-pr-officer"
-              label="Sales Officer *"
+              label="Sales Officer"
               required
+              openOnHover={false}
               placeholder="Search officer..."
               value={prForm.salesOfficerId}
               options={officerComboboxOptions}
@@ -1743,10 +1919,22 @@ export const SalesOfficerReconciliationView: React.FC = () => {
               Press <strong>Ctrl + Enter</strong> to Save &amp; Reset for next PR
             </span>
             <div style={{ display: 'flex', gap: '8px' }}>
-              <Button type="button" variant="outline" onClick={() => setIsPrModalOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                tabIndex={-1}
+                data-skip-tab="true"
+                onClick={() => setIsPrModalOpen(false)}
+              >
                 Close
               </Button>
-              <Button type="submit" variant="primary" disabled={isSavingPr} style={{ backgroundColor: '#dc2626', borderColor: '#dc2626' }}>
+              <Button
+                id="recon-pr-submit"
+                type="submit"
+                variant="primary"
+                disabled={isSavingPr}
+                style={{ backgroundColor: '#dc2626', borderColor: '#dc2626' }}
+              >
                 {isSavingPr ? 'Saving...' : 'Save PR'}
               </Button>
             </div>
@@ -1885,13 +2073,21 @@ export const SalesOfficerReconciliationView: React.FC = () => {
                       </select>
                     </div>
                     {detailEditForm.paymentMethod === 'BANK' && (
-                      <Input
-                        label="Bank Name *"
-                        list="recon-bank-name-suggestions"
-                        placeholder="e.g. UBL, HBL, MCB"
-                        value={detailEditForm.bankName}
-                        onChange={(e) => setDetailEditForm({ ...detailEditForm, bankName: e.target.value })}
-                      />
+                      <>
+                        <Input
+                          label="Bank Name"
+                          required
+                          list="recon-bank-name-suggestions"
+                          placeholder="e.g. UBL, HBL, MCB"
+                          value={detailEditForm.bankName}
+                          onChange={(e) => setDetailEditForm({ ...detailEditForm, bankName: e.target.value })}
+                        />
+                        <datalist id="recon-bank-name-suggestions">
+                          {bankNameSuggestions.map((bn) => (
+                            <option key={bn} value={bn} />
+                          ))}
+                        </datalist>
+                      </>
                     )}
                     <Input
                       label="Reference Number"

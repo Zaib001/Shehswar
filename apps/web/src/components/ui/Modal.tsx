@@ -22,10 +22,10 @@ export const Modal: React.FC<ModalProps> = ({
   children,
   footer,
 }) => {
-  // ESC key to close
+  // ESC key to close (skip if an inner dropdown/combobox already handled Escape)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) {
+      if (e.key === 'Escape' && isOpen && !e.defaultPrevented) {
         onClose();
       }
     };
@@ -141,6 +141,9 @@ export const Modal: React.FC<ModalProps> = ({
           </div>
 
           <button
+            type="button"
+            tabIndex={-1}
+            data-skip-tab="true"
             onClick={onClose}
             aria-label="Close modal"
             style={{
