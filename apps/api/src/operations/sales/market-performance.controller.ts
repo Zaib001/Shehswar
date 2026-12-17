@@ -58,6 +58,16 @@ export class MarketPerformanceController {
     return this.performanceService.getGroupPerformance(companyId, filter);
   }
 
+  @Get('scheme-ledger')
+  async getSchemeWiseLedger(
+    @CurrentUser() user: AuthUser,
+    @Query() filter: PerformanceFilter,
+    @Headers('x-company-id') headerCompanyId?: string,
+  ) {
+    const companyId = this.resolveCompanyId(user, filter.companyId, headerCompanyId);
+    return this.performanceService.getSchemeWiseLedger(companyId, filter);
+  }
+
   @Get('region/:regionId')
   async getRegionPerformance(
     @Param('regionId') regionId: string,

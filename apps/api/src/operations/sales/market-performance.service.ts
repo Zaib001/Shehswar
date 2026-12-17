@@ -37,6 +37,8 @@ export interface PerformanceFilter {
   territoryId?: string;
   officerId?: string;
   dealerId?: string;
+  scheme?: string;
+  search?: string;
 }
 
 interface DealerFinancialMetrics {
@@ -2489,6 +2491,598 @@ export class MarketPerformanceService {
       regions: regions.map((r: any) => ({ id: r.id, name: stripInternalEntityCode(r.name) || r.name, code: r.code, zoneCount: r.zones?.length || 0 })),
       zones: zoneBreakdown,
       products: this.aggregateTopProducts(invoices, totalRevenue),
+    };
+  }
+
+  /**
+   * Dedicated Scheme-Wise Ledger for Market Performance:
+   * Returns ONLY scheme-based commercial ledger entries (Posted Sales Invoices & Sales Returns)
+   * filtered by a specific scheme (e.g. SS, CA, DB2, SR, ABC) or ALL schemes,
+   * with per-scheme summary breakdown, chronological entries, and company isolation.
+   */
+  async getSchemeWiseLedger(companyId: string, filter?: PerformanceFilter) {
+    const { start, end, year, month, periodLabel, isAllTime } = this.resolveDateRange(filter);
+    const compWhere = this.companyWhere(companyId);
+    const requestedScheme = (filter?.scheme || 'ALL').trim();
+    const requestedSchemeUpper = requestedScheme.toUpperCase();
+    const isFilteringSpecificScheme = requestedScheme !== '' && requestedSchemeUpper !== 'ALL';
+    const searchQ = (filter?.search || '').trim().toLowerCase();
+
+    const dateFilterInv = isAllTime ? {} : { invoiceDate: { gte: start, lte: end } };
+    const dateFilterRet = isAllTime ? {} : { returnDate: { gte: start, lte: end } };
+
+    // Resolve dealer scope if territoryId or regionId is supplied
+    const dealerWhere: any = { ...compWhere, deletedAt: null };
+    if (filter?.dealerId) {
+      dealerWhere.id = filter.dealerId;
+    } else if (filter?.territoryId) {
+      dealerWhere.territoryId = filter.territoryId;
+    } else if (filter?.regionId) {
+      dealerWhere.territory = { zone: { regionId: filter.regionId } };
+    }
+
+    const [configuredSchemes, scopedDealers, companyTerritories] = await Promise.all([
+      this.prisma.pricingScheme.findMany({
+        where: { ...compWhere },
+        select: { id: true, code: true, shortCode: true, name: true, status: true },
+        orderBy: [{ shortCode: 'asc' }, { name: 'asc' }],
+      }),
+      this.prisma.dealer.findMany({
+        where: dealerWhere,
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          address: true,
+          city: true,
+          territoryId: true,
+          territory: {
+            select: {
+              id: true,
+              name: true,
+              zone: { select: { id: true, name: true, region: { select: { id: true, name: true } } } },
+            },
+          },
+        },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.territory.findMany({
+        where: {
+          isActive: true,
+          ...(this.isScopedCompany(companyId) ? { zone: { region: { companyId } } } : {}),
+        },
+        select: {
+          id: true,
+          name: true,
+          zone: { select: { name: true, region: { select: { id: true, name: true } } } },
+        },
+        orderBy: { name: 'asc' },
+      }),
+    ]);
+
+    const schemeNameMap = new Map<string, string>();
+    for (const cs of configuredSchemes) {
+      const code = (cs.shortCode || cs.code || cs.name || '').trim().toUpperCase();
+      if (code) schemeNameMap.set(code, stripInternalEntityCode(cs.name) || cs.name);
+    }
+
+    const dealerIds = scopedDealers.map((d) => d.id);
+    const dealerFilterClause =
+      filter?.dealerId || filter?.territoryId || filter?.regionId
+        ? { dealerId: { in: dealerIds.length > 0 ? dealerIds : ['00000000-0000-0000-0000-000000000000'] } }
+        : {};
+
+    const [invoices, returns] = await Promise.all([
+      this.prisma.salesInvoice.findMany({
+        where: {
+          ...compWhere,
+          ...dateFilterInv,
+          ...dealerFilterClause,
+          isDeliveryChallan: false,
+          OR: [{ postingStatus: 'POSTED' }, { financialPostingStatus: 'POSTED' }],
+        },
+        include: {
+          dealer: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              address: true,
+              city: true,
+              territoryId: true,
+              territory: {
+                select: {
+                  id: true,
+                  name: true,
+                  zone: { select: { name: true, region: { select: { name: true } } } },
+                },
+              },
+            },
+          },
+          items: {
+            include: {
+              finishedProduct: { select: { productName: true, ppc: true, packSize: { select: { name: true } } } },
+              batch: { select: { batchNumber: true } },
+            },
+          },
+          salesOrder: {
+            include: {
+              scheme: { select: { shortCode: true, code: true, name: true, discountPct: true, defaultDiscountPct: true } },
+              items: {
+                include: {
+                  scheme: { select: { shortCode: true, code: true, name: true, discountPct: true, defaultDiscountPct: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: [{ invoiceDate: 'desc' }, { createdAt: 'desc' }],
+      }),
+      this.prisma.salesReturn.findMany({
+        where: {
+          ...compWhere,
+          ...dateFilterRet,
+          ...dealerFilterClause,
+          OR: [{ postingStatus: 'POSTED' }, { financialPostingStatus: 'POSTED' }],
+        },
+        include: {
+          dealer: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              address: true,
+              city: true,
+              territoryId: true,
+              territory: {
+                select: {
+                  id: true,
+                  name: true,
+                  zone: { select: { name: true, region: { select: { name: true } } } },
+                },
+              },
+            },
+          },
+          items: {
+            include: {
+              finishedProduct: { select: { productName: true, ppc: true, packSize: { select: { name: true } } } },
+            },
+          },
+          salesInvoice: {
+            include: {
+              salesOrder: {
+                include: {
+                  scheme: { select: { shortCode: true, code: true, name: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: [{ returnDate: 'desc' }, { createdAt: 'desc' }],
+      }),
+    ]);
+
+    const parseLegacyItems = (rawText?: string | null): any[] => {
+      if (!rawText || !rawText.includes('{')) return [];
+      try {
+        const m = rawText.match(/\{[\s\S]*\}/);
+        if (!m) return [];
+        const parsed = JSON.parse(m[0]);
+        if (Array.isArray(parsed?.invoice?.items)) return parsed.invoice.items;
+        if (Array.isArray(parsed?.items)) return parsed.items;
+      } catch {
+        // ignore non-JSON
+      }
+      return [];
+    };
+
+    const matchLegacyItem = (legacyItems: any[], it: any, idx: number) => {
+      if (!legacyItems.length) return null;
+      const targetName = stripInternalEntityCode(it.productName || it.finishedProduct?.productName || '').toLowerCase();
+      const byIndex = legacyItems[idx];
+      if (byIndex && (!targetName || stripInternalEntityCode(byIndex.productName || '').toLowerCase() === targetName)) {
+        return byIndex;
+      }
+      return (
+        legacyItems.find(
+          (li: any) => li?.productName && stripInternalEntityCode(li.productName).toLowerCase() === targetName,
+        ) ||
+        byIndex ||
+        null
+      );
+    };
+
+    const normalizeSchemeCode = (raw?: string | null): string => {
+      const cleaned = String(raw || '').trim();
+      if (!cleaned) return '';
+      const up = cleaned.toUpperCase();
+      if (up === 'INVOICE' || up === 'NORMAL' || up === 'RETURN' || up === '—' || up === '-') return '';
+      return up;
+    };
+
+    // Scheme summary map across ALL schemes in the current scope (before filtering by single scheme)
+    const schemeSummaryMap = new Map<
+      string,
+      {
+        schemeCode: string;
+        schemeName: string;
+        invoiceIds: Set<string>;
+        returnIds: Set<string>;
+        dealerIds: Set<string>;
+        lineCount: number;
+        totalQty: number;
+        grossSales: number;
+        returnsAmount: number;
+        netSales: number;
+      }
+    >();
+
+    const ensureSchemeBucket = (code: string) => {
+      let b = schemeSummaryMap.get(code);
+      if (!b) {
+        b = {
+          schemeCode: code,
+          schemeName: schemeNameMap.get(code) || code,
+          invoiceIds: new Set<string>(),
+          returnIds: new Set<string>(),
+          dealerIds: new Set<string>(),
+          lineCount: 0,
+          totalQty: 0,
+          grossSales: 0,
+          returnsAmount: 0,
+          netSales: 0,
+        };
+        schemeSummaryMap.set(code, b);
+      }
+      return b;
+    };
+
+    // Seed configured active schemes so user can see all company schemes in filter
+    for (const cs of configuredSchemes) {
+      const code = normalizeSchemeCode(cs.shortCode || cs.code);
+      if (code) ensureSchemeBucket(code);
+    }
+
+    const allLedgerEntries: Array<{
+      id: string;
+      sourceType: 'SALES_INVOICE' | 'SALES_RETURN';
+      sourceId: string;
+      voucherNumber: string;
+      entryDate: string;
+      dealerId: string;
+      dealerName: string;
+      dealerAddress: string;
+      territoryId: string;
+      territoryName: string;
+      zoneName: string;
+      regionName: string;
+      schemes: string[];
+      debit: number;
+      credit: number;
+      netAmount: number;
+      totalQty: number;
+      returnCommissionPercent: number;
+      returnCommissionAmount: number;
+      items: Array<{
+        schemeCode: string;
+        productName: string;
+        packSize: string;
+        batchNumber: string;
+        quantity: number;
+        rate: number;
+        discountPercent: number;
+        discountAmount: number;
+        returnCommissionPercent: number;
+        returnCommissionAmount: number;
+        netAmount: number;
+      }>;
+    }> = [];
+
+    // Process Posted Sales Invoices
+    for (const inv of invoices) {
+      const legacyItems = parseLegacyItems(inv.notes);
+      const rawCommCond =
+        inv.commercialCondition && inv.commercialCondition.trim().length <= 24
+          ? inv.commercialCondition.trim()
+          : '';
+
+      const resolvedItems: Array<{
+        schemeCode: string;
+        productName: string;
+        packSize: string;
+        batchNumber: string;
+        quantity: number;
+        rate: number;
+        discountPercent: number;
+        discountAmount: number;
+        returnCommissionPercent: number;
+        returnCommissionAmount: number;
+        netAmount: number;
+      }> = [];
+
+      for (let idx = 0; idx < (inv.items || []).length; idx++) {
+        const it: any = inv.items[idx];
+        const fp = it.finishedProduct;
+        const soItem = inv.salesOrder?.items?.find((soi: any) => soi.finishedProductId === it.finishedProductId);
+        const orderScheme = soItem?.scheme || inv.salesOrder?.scheme;
+        const legacyIt = matchLegacyItem(legacyItems, it, idx);
+
+        const schemeCode = normalizeSchemeCode(
+          orderScheme?.shortCode ||
+            orderScheme?.code ||
+            orderScheme?.name ||
+            legacyIt?.scheme ||
+            rawCommCond ||
+            inv.pricingPhase,
+        );
+
+        // Strictly Scheme-Only Ledger: skip non-scheme items
+        if (!schemeCode) continue;
+
+        const qty = Number(it.quantity || 0);
+        const rate = Number(it.rate || soItem?.unitPrice || 0);
+        const grossAmt = Number(it.grossAmount || qty * rate);
+        const discAmt = Number(it.discountAmount ?? soItem?.discountAmount ?? legacyIt?.discountAmount ?? 0);
+        const netAmt = roundMoney(Number(it.netAmount || Math.max(0, grossAmt - discAmt)));
+        const computedDiscPct =
+          grossAmt > 0 && Math.abs(discAmt) > 0
+            ? Math.round((Math.abs(discAmt) / Math.abs(grossAmt)) * 10000) / 100
+            : 0;
+        const discPct =
+          Number(soItem?.discountPercent || 0) > 0
+            ? Number(soItem?.discountPercent)
+            : computedDiscPct > 0
+              ? computedDiscPct
+              : Number(legacyIt?.sourceDiscountPercent || 0) > 0
+                ? Number(legacyIt?.sourceDiscountPercent)
+                : Number(orderScheme?.discountPct ?? orderScheme?.defaultDiscountPct ?? 0);
+
+        const bucket = ensureSchemeBucket(schemeCode);
+        bucket.invoiceIds.add(inv.id);
+        if (inv.dealerId) bucket.dealerIds.add(inv.dealerId);
+        bucket.lineCount += 1;
+        bucket.totalQty += qty;
+        bucket.grossSales = roundMoney(bucket.grossSales + netAmt);
+        bucket.netSales = roundMoney(bucket.grossSales - bucket.returnsAmount);
+
+        if (isFilteringSpecificScheme && schemeCode !== requestedSchemeUpper) continue;
+
+        resolvedItems.push({
+          schemeCode,
+          productName: stripInternalEntityCode(it.productName || fp?.productName || 'Finished Product') || 'Finished Product',
+          packSize: String(it.packing || fp?.packSize?.name || '—').trim() || '—',
+          batchNumber: it.batchNumber || it.batch?.batchNumber || inv.batchNumber || '—',
+          quantity: qty,
+          rate,
+          discountPercent: discPct,
+          discountAmount: roundMoney(Math.abs(discAmt)),
+          returnCommissionPercent: 0,
+          returnCommissionAmount: 0,
+          netAmount: netAmt,
+        });
+      }
+
+      if (resolvedItems.length === 0) continue;
+
+      const debit = roundMoney(resolvedItems.reduce((s, x) => s + x.netAmount, 0));
+      const totalQty = resolvedItems.reduce((s, x) => s + x.quantity, 0);
+      const dealerName = stripInternalEntityCode(inv.dealer?.name || 'Dealer') || 'Dealer';
+      const territoryName = stripInternalEntityCode(inv.dealer?.territory?.name || '') || 'Unassigned';
+      const schemesList = Array.from(new Set(resolvedItems.map((x) => x.schemeCode)));
+
+      allLedgerEntries.push({
+        id: `INV-${inv.id}`,
+        sourceType: 'SALES_INVOICE',
+        sourceId: inv.id,
+        voucherNumber: inv.invoiceNumber,
+        entryDate: inv.invoiceDate.toISOString(),
+        dealerId: inv.dealerId,
+        dealerName,
+        dealerAddress: inv.dealer?.address || inv.dealer?.city || '',
+        territoryId: inv.dealer?.territoryId || '',
+        territoryName,
+        zoneName: stripInternalEntityCode(inv.dealer?.territory?.zone?.name || '') || '',
+        regionName: stripInternalEntityCode(inv.dealer?.territory?.zone?.region?.name || '') || '',
+        schemes: schemesList,
+        debit,
+        credit: 0,
+        netAmount: debit,
+        totalQty,
+        returnCommissionPercent: 0,
+        returnCommissionAmount: 0,
+        items: resolvedItems,
+      });
+    }
+
+    // Process Posted Sales Returns
+    for (const ret of returns) {
+      const legacyItems = parseLegacyItems(ret.reason);
+      const linkedInvScheme = normalizeSchemeCode(
+        ret.salesInvoice?.salesOrder?.scheme?.shortCode ||
+          ret.salesInvoice?.salesOrder?.scheme?.code ||
+          ret.salesInvoice?.salesOrder?.scheme?.name,
+      );
+
+      const commMatch = String(ret.reason || '').match(
+        /Return\s+Commission\s*:\s*([\d.]+)\s*%(?:\s*\(\s*-?\s*(?:PKR|Rs\.?)?\s*([\d,]+(?:\.\d+)?)\s*\))?/i,
+      );
+      const retCommPct = commMatch && commMatch[1] ? Number(commMatch[1]) : 0;
+      const retCommTotal = commMatch && commMatch[2] ? Number(commMatch[2].replace(/,/g, '')) : 0;
+      const totalRetNetAbs = (ret.items || []).reduce((s: number, it: any) => s + Math.abs(Number(it.netAmount || 0)), 0);
+
+      const resolvedItems: Array<{
+        schemeCode: string;
+        productName: string;
+        packSize: string;
+        batchNumber: string;
+        quantity: number;
+        rate: number;
+        discountPercent: number;
+        discountAmount: number;
+        returnCommissionPercent: number;
+        returnCommissionAmount: number;
+        netAmount: number;
+      }> = [];
+
+      for (let idx = 0; idx < (ret.items || []).length; idx++) {
+        const it: any = ret.items[idx];
+        const fp = it.finishedProduct;
+        const legacyIt = matchLegacyItem(legacyItems, it, idx);
+        const schemeCode = normalizeSchemeCode(legacyIt?.scheme || linkedInvScheme);
+        if (!schemeCode) continue;
+
+        const qty = Number(it.quantity || 0);
+        const netAmt = roundMoney(Math.abs(Number(it.netAmount || 0)));
+        const itemCommAmt =
+          retCommPct > 0 && retCommTotal > 0 && totalRetNetAbs > 0
+            ? roundMoney((netAmt / totalRetNetAbs) * retCommTotal)
+            : retCommPct > 0 && retCommPct < 100
+              ? roundMoney(netAmt / (1 - retCommPct / 100) - netAmt)
+              : 0;
+        const displayRate =
+          itemCommAmt > 0 && qty > 0 ? roundMoney((netAmt + itemCommAmt) / qty) : Number(it.rate || 0);
+        const grossLegacy = Math.abs(Number(legacyIt?.grossAmount || qty * displayRate || netAmt));
+        const discLegacy = Math.abs(Number(legacyIt?.discountAmount || Math.max(0, grossLegacy - netAmt)));
+        const discPct =
+          retCommPct > 0
+            ? retCommPct
+            : grossLegacy > 0 && discLegacy > 0
+              ? Math.round((discLegacy / grossLegacy) * 10000) / 100
+              : 0;
+
+        const bucket = ensureSchemeBucket(schemeCode);
+        bucket.returnIds.add(ret.id);
+        if (ret.dealerId) bucket.dealerIds.add(ret.dealerId);
+        bucket.lineCount += 1;
+        bucket.totalQty -= qty;
+        bucket.returnsAmount = roundMoney(bucket.returnsAmount + netAmt);
+        bucket.netSales = roundMoney(bucket.grossSales - bucket.returnsAmount);
+
+        if (isFilteringSpecificScheme && schemeCode !== requestedSchemeUpper) continue;
+
+        resolvedItems.push({
+          schemeCode,
+          productName: stripInternalEntityCode(it.productName || fp?.productName || 'Returned Product') || 'Returned Product',
+          packSize: String(fp?.packSize?.name || '—').trim() || '—',
+          batchNumber: '—',
+          quantity: qty,
+          rate: displayRate,
+          discountPercent: discPct,
+          discountAmount: itemCommAmt > 0 ? itemCommAmt : roundMoney(discLegacy),
+          returnCommissionPercent: retCommPct,
+          returnCommissionAmount: itemCommAmt,
+          netAmount: netAmt,
+        });
+      }
+
+      if (resolvedItems.length === 0) continue;
+
+      const credit = roundMoney(resolvedItems.reduce((s, x) => s + x.netAmount, 0));
+      const totalQty = resolvedItems.reduce((s, x) => s + x.quantity, 0);
+      const dealerName = stripInternalEntityCode(ret.dealer?.name || 'Dealer') || 'Dealer';
+      const territoryName = stripInternalEntityCode(ret.dealer?.territory?.name || '') || 'Unassigned';
+      const schemesList = Array.from(new Set(resolvedItems.map((x) => x.schemeCode)));
+
+      allLedgerEntries.push({
+        id: `RET-${ret.id}`,
+        sourceType: 'SALES_RETURN',
+        sourceId: ret.id,
+        voucherNumber: ret.voucherNumber,
+        entryDate: ret.returnDate.toISOString(),
+        dealerId: ret.dealerId,
+        dealerName,
+        dealerAddress: ret.dealer?.address || ret.dealer?.city || '',
+        territoryId: ret.dealer?.territoryId || '',
+        territoryName,
+        zoneName: stripInternalEntityCode(ret.dealer?.territory?.zone?.name || '') || '',
+        regionName: stripInternalEntityCode(ret.dealer?.territory?.zone?.region?.name || '') || '',
+        schemes: schemesList,
+        debit: 0,
+        credit,
+        netAmount: -credit,
+        totalQty,
+        returnCommissionPercent: retCommPct,
+        returnCommissionAmount: roundMoney(resolvedItems.reduce((s, x) => s + x.returnCommissionAmount, 0)),
+        items: resolvedItems,
+      });
+    }
+
+    // Apply free-text search filter if provided
+    const filteredEntries = searchQ
+      ? allLedgerEntries.filter(
+          (row) =>
+            row.voucherNumber.toLowerCase().includes(searchQ) ||
+            row.dealerName.toLowerCase().includes(searchQ) ||
+            row.territoryName.toLowerCase().includes(searchQ) ||
+            row.schemes.some((s) => s.toLowerCase().includes(searchQ)) ||
+            row.items.some(
+              (it) =>
+                it.productName.toLowerCase().includes(searchQ) ||
+                it.schemeCode.toLowerCase().includes(searchQ) ||
+                it.batchNumber.toLowerCase().includes(searchQ),
+            ),
+        )
+      : allLedgerEntries;
+
+    // Sort chronologically descending (newest first) for easy review
+    filteredEntries.sort((a, b) => new Date(b.entryDate).getTime() - new Date(a.entryDate).getTime());
+
+    const totalDebits = roundMoney(filteredEntries.reduce((s, r) => s + r.debit, 0));
+    const totalCredits = roundMoney(filteredEntries.reduce((s, r) => s + r.credit, 0));
+    const netSchemeSales = roundMoney(totalDebits - totalCredits);
+    const totalQty = filteredEntries.reduce(
+      (s, r) => s + (r.sourceType === 'SALES_RETURN' ? -r.totalQty : r.totalQty),
+      0,
+    );
+    const totalLines = filteredEntries.reduce((s, r) => s + r.items.length, 0);
+    const activeDealersCount = new Set(filteredEntries.map((r) => r.dealerId)).size;
+
+    const schemesSummary = Array.from(schemeSummaryMap.values())
+      .map((b) => ({
+        schemeCode: b.schemeCode,
+        schemeName: b.schemeName,
+        invoiceCount: b.invoiceIds.size,
+        returnCount: b.returnIds.size,
+        dealerCount: b.dealerIds.size,
+        lineCount: b.lineCount,
+        totalQty: b.totalQty,
+        grossSales: b.grossSales,
+        returnsAmount: b.returnsAmount,
+        netSales: b.netSales,
+      }))
+      .sort((a, b) => b.netSales - a.netSales || a.schemeCode.localeCompare(b.schemeCode));
+
+    return {
+      scope: 'SCHEME_LEDGER',
+      selectedScheme: isFilteringSpecificScheme ? requestedSchemeUpper : 'ALL',
+      period: { year, month, start, end, periodLabel },
+      schemes: schemesSummary,
+      totals: {
+        totalDebits,
+        totalCredits,
+        netSchemeSales,
+        totalQty,
+        entryCount: filteredEntries.length,
+        lineCount: totalLines,
+        dealerCount: activeDealersCount,
+      },
+      entries: filteredEntries,
+      filters: {
+        dealers: scopedDealers.map((d) => ({
+          id: d.id,
+          code: d.code,
+          name: stripInternalEntityCode(d.name) || d.name,
+          address: d.address || d.city || '',
+          territoryId: d.territoryId || '',
+          territoryName: stripInternalEntityCode(d.territory?.name || '') || '',
+        })),
+        territories: companyTerritories.map((t) => ({
+          id: t.id,
+          name: stripInternalEntityCode(t.name) || t.name,
+          zoneName: stripInternalEntityCode(t.zone?.name || '') || '',
+          regionName: stripInternalEntityCode(t.zone?.region?.name || '') || '',
+        })),
+      },
     };
   }
 }

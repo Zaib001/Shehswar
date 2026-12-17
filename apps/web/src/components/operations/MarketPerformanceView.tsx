@@ -109,6 +109,17 @@ export const MarketPerformanceView: React.FC = () => {
 
   // Dealer Ledger Modal state for direct Tier 4 inspection
   const [selectedDealerForLedger, setSelectedDealerForLedger] = useState<any | null>(null);
+  const [dealerLedgerViewMode, setDealerLedgerViewMode] = useState<'ALL' | 'SCHEME_ONLY'>('ALL');
+  const [dealerLedgerInitialScheme, setDealerLedgerInitialScheme] = useState<string>('ALL');
+
+  // Separate top-level Market Performance View Mode: Hierarchy vs Scheme-Wise Ledger
+  const [activeMainTab, setActiveMainTab] = useState<'HIERARCHY' | 'SCHEME_LEDGER'>('HIERARCHY');
+  const [schemeLedgerData, setSchemeLedgerData] = useState<any | null>(null);
+  const [schemeLedgerLoading, setSchemeLedgerLoading] = useState<boolean>(false);
+  const [selectedSchemeCode, setSelectedSchemeCode] = useState<string>('ALL');
+  const [schemeTerritoryFilter, setSchemeTerritoryFilter] = useState<string>('');
+  const [schemeDealerFilter, setSchemeDealerFilter] = useState<string>('');
+  const [schemeSearch, setSchemeSearch] = useState<string>('');
 
   // Sales Officer Ledger Drawer / Modal state
   const [officerLedgerData, setOfficerLedgerData] = useState<any | null>(null);
@@ -178,6 +189,40 @@ export const MarketPerformanceView: React.FC = () => {
   useEffect(() => {
     fetchPerformance();
   }, [fetchPerformance]);
+
+  // Fetch Scheme-Wise Ledger whenever Scheme-Wise Ledger option is active or its filters change
+  const fetchSchemeLedger = useCallback(async () => {
+    setSchemeLedgerLoading(true);
+    try {
+      const periodQuery = buildPeriodParams();
+      const extra = new URLSearchParams();
+      extra.set('scheme', selectedSchemeCode || 'ALL');
+      if (schemeTerritoryFilter) extra.set('territoryId', schemeTerritoryFilter);
+      if (schemeDealerFilter) extra.set('dealerId', schemeDealerFilter);
+      if (schemeSearch.trim()) extra.set('search', schemeSearch.trim());
+      const res = await ApiClient.get<any>(
+        `/api/v1/market-performance/scheme-ledger?${periodQuery}&${extra.toString()}`,
+      );
+      setSchemeLedgerData((res as any)?.data || res || null);
+    } catch {
+      setSchemeLedgerData(null);
+    } finally {
+      setSchemeLedgerLoading(false);
+    }
+  }, [buildPeriodParams, selectedSchemeCode, schemeTerritoryFilter, schemeDealerFilter, schemeSearch]);
+
+  useEffect(() => {
+    if (activeMainTab === 'SCHEME_LEDGER') {
+      fetchSchemeLedger();
+    }
+  }, [activeMainTab, fetchSchemeLedger]);
+
+  // Reset scheme dealer/territory filters when active company switches
+  useEffect(() => {
+    setSelectedSchemeCode('ALL');
+    setSchemeTerritoryFilter('');
+    setSchemeDealerFilter('');
+  }, [activeCompanyId]);
 
   // Navigation Handlers
   const navigateToGroup = () => {
@@ -808,13 +853,85 @@ export const MarketPerformanceView: React.FC = () => {
     return null;
   };
 
+  const buildSchemeLedgerPdfData = (): MarketPerformancePdfData | null => {
+    if (!schemeLedgerData) return null;
+    const t = schemeLedgerData.totals || {};
+    const scopeLabel =
+      selectedSchemeCode === 'ALL' ? 'All Commercial Schemes (Scheme-Only Ledger)' : `Scheme: ${selectedSchemeCode}`;
+    const flatRows: any[] = [];
+    for (const entry of schemeLedgerData.entries || []) {
+      for (const it of entry.items || []) {
+        const isRet = entry.sourceType === 'SALES_RETURN';
+        flatRows.push([
+          { text: new Date(entry.entryDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), align: 'center' },
+          { text: entry.voucherNumber, bold: true },
+          { text: `${entry.dealerName}${entry.territoryName ? ` (${entry.territoryName})` : ''}` },
+          { text: it.schemeCode, align: 'center', isBadge: true, badgeBg: '#eff6ff', badgeColor: '#1d4ed8' },
+          { text: `${it.productName}${it.packSize && it.packSize !== '—' ? ` (${it.packSize})` : ''}` },
+          { text: Number(it.quantity || 0).toLocaleString(), align: 'right' },
+          { text: Number(it.rate || 0).toLocaleString(), align: 'right' },
+          {
+            text:
+              Number(it.returnCommissionPercent || 0) > 0
+                ? `Comm. ${it.returnCommissionPercent}%`
+                : `${Number(it.discountPercent || 0)}%`,
+            align: 'center',
+          },
+          { text: isRet ? '—' : fmtPKR(it.netAmount), align: 'right', bold: !isRet },
+          { text: isRet ? fmtPKR(it.netAmount) : '—', align: 'right', bold: isRet, color: '#047857' },
+        ]);
+      }
+    }
+
+    return {
+      tierName: 'Scheme-Wise Commercial Ledger',
+      scopeTitle: scopeLabel,
+      periodLabel: schemeLedgerData.period?.periodLabel || 'All Time',
+      kpis: [
+        { label: 'Scheme Sales (Debit)', value: fmtPKR(t.totalDebits), color: '#2563eb' },
+        { label: 'Scheme Returns (Credit)', value: fmtPKR(t.totalCredits), color: '#059669' },
+        { label: 'Net Scheme Value', value: fmtPKR(t.netSchemeSales), color: '#0f172a' },
+        { label: 'Vouchers / Lines / Dealers', value: `${t.entryCount || 0} / ${t.lineCount || 0} / ${t.dealerCount || 0}` },
+      ],
+      tableTitle: `Scheme-Wise Ledger Transactions (${scopeLabel})`,
+      tableSubtitle: 'Posted scheme-based Sales Invoices & Sales Returns only',
+      headers: [
+        { label: 'Date', align: 'center', width: '9%' },
+        { label: 'Voucher', align: 'left', width: '9%' },
+        { label: 'Dealer / Territory', align: 'left', width: '19%' },
+        { label: 'Scheme', align: 'center', width: '7%' },
+        { label: 'Product', align: 'left', width: '18%' },
+        { label: 'Qty', align: 'right', width: '6%' },
+        { label: 'Rate', align: 'right', width: '7%' },
+        { label: 'Disc/Comm', align: 'center', width: '7%' },
+        { label: 'Debit (PKR)', align: 'right', width: '9%' },
+        { label: 'Credit (PKR)', align: 'right', width: '9%' },
+      ],
+      rows: [
+        ...flatRows,
+        [
+          { text: 'GRAND TOTAL', bold: true },
+          { text: '' },
+          { text: '' },
+          { text: '' },
+          { text: '' },
+          { text: Number(t.totalQty || 0).toLocaleString(), align: 'right' as const, bold: true },
+          { text: '' },
+          { text: '' },
+          { text: fmtPKR(t.totalDebits), align: 'right' as const, bold: true },
+          { text: fmtPKR(t.totalCredits), align: 'right' as const, bold: true },
+        ],
+      ],
+    };
+  };
+
   const handleExportCurrentTierPdf = () => {
-    const data = buildCurrentTierPdfData();
+    const data = activeMainTab === 'SCHEME_LEDGER' ? buildSchemeLedgerPdfData() : buildCurrentTierPdfData();
     if (data) exportMarketPerformancePdf(data);
   };
 
   const handleViewCurrentTierPdf = () => {
-    const data = buildCurrentTierPdfData();
+    const data = activeMainTab === 'SCHEME_LEDGER' ? buildSchemeLedgerPdfData() : buildCurrentTierPdfData();
     if (data) {
       const html = generateMarketPerformanceHtml(data);
       setPdfViewerHtml(html);
@@ -869,21 +986,65 @@ export const MarketPerformanceView: React.FC = () => {
             </p>
           </div>
 
-          {/* Action Buttons: Refresh, View PDF, Download PDF */}
+          {/* Action Buttons: View Switcher (Hierarchy vs Scheme-Wise Ledger) + Refresh + PDF */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <div
+              style={{
+                display: 'inline-flex',
+                background: '#f1f5f9',
+                border: '1px solid #cbd5e1',
+                borderRadius: '8px',
+                padding: '3px',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setActiveMainTab('HIERARCHY')}
+                style={{
+                  border: 'none',
+                  borderRadius: '6px',
+                  padding: '6px 12px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  background: activeMainTab === 'HIERARCHY' ? '#ffffff' : 'transparent',
+                  color: activeMainTab === 'HIERARCHY' ? '#0f172a' : '#475569',
+                  boxShadow: activeMainTab === 'HIERARCHY' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
+                }}
+              >
+                Market Hierarchy
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveMainTab('SCHEME_LEDGER')}
+                style={{
+                  border: 'none',
+                  borderRadius: '6px',
+                  padding: '6px 12px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  background: activeMainTab === 'SCHEME_LEDGER' ? '#1d4ed8' : 'transparent',
+                  color: activeMainTab === 'SCHEME_LEDGER' ? '#ffffff' : '#1e40af',
+                }}
+              >
+                Scheme-Wise Ledger
+              </button>
+            </div>
+
             <Button
               variant="secondary"
-              onClick={fetchPerformance}
-              disabled={loading}
+              onClick={activeMainTab === 'SCHEME_LEDGER' ? fetchSchemeLedger : fetchPerformance}
+              disabled={activeMainTab === 'SCHEME_LEDGER' ? schemeLedgerLoading : loading}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', fontWeight: 600, padding: '7px 12px' }}
             >
-              <IconRefresh size={14} className={loading ? 'animate-spin' : ''} />
+              <IconRefresh size={14} className={(activeMainTab === 'SCHEME_LEDGER' ? schemeLedgerLoading : loading) ? 'animate-spin' : ''} />
               <span>Refresh</span>
             </Button>
             <Button
               variant="secondary"
               onClick={handleViewCurrentTierPdf}
-              disabled={loading || !performanceData}
+              disabled={activeMainTab === 'SCHEME_LEDGER' ? (schemeLedgerLoading || !schemeLedgerData) : (loading || !performanceData)}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', fontWeight: 600, padding: '7px 12px' }}
             >
               <IconEye size={14} />
@@ -892,7 +1053,7 @@ export const MarketPerformanceView: React.FC = () => {
             <Button
               variant="primary"
               onClick={handleExportCurrentTierPdf}
-              disabled={loading || !performanceData}
+              disabled={activeMainTab === 'SCHEME_LEDGER' ? (schemeLedgerLoading || !schemeLedgerData) : (loading || !performanceData)}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', fontWeight: 600, padding: '7px 14px' }}
             >
               <IconDownload size={14} />
@@ -992,6 +1153,431 @@ export const MarketPerformanceView: React.FC = () => {
         </div>
       </div>
 
+      {/* ───────────────────────────────────────────────────────── */}
+      {/* DEDICATED SCHEME-WISE LEDGER VIEW (SEPARATE OPTION)       */}
+      {/* ───────────────────────────────────────────────────────── */}
+      {activeMainTab === 'SCHEME_LEDGER' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {/* Scheme Filter & Quick-Switch Pills Bar */}
+          <Card style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '16px 20px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'flex-end', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'flex-end', flex: 1 }}>
+                <div style={{ minWidth: '210px' }}>
+                  <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', marginBottom: '4px' }}>
+                    Scheme Filter
+                  </label>
+                  <select
+                    value={selectedSchemeCode}
+                    onChange={(e) => setSelectedSchemeCode(e.target.value)}
+                    style={{
+                      width: '100%',
+                      height: '36px',
+                      padding: '0 10px',
+                      borderRadius: '8px',
+                      border: '1.5px solid #2563eb',
+                      backgroundColor: '#eff6ff',
+                      color: '#1e3a8a',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      outline: 'none',
+                    }}
+                  >
+                    <option value="ALL">All Schemes Ledger Only ({schemeLedgerData?.schemes?.length || 0} Schemes)</option>
+                    {(schemeLedgerData?.schemes || []).map((sc: any) => (
+                      <option key={sc.schemeCode} value={sc.schemeCode}>
+                        {sc.schemeCode}{sc.schemeName && sc.schemeName !== sc.schemeCode ? ` — ${sc.schemeName}` : ''} (PKR {Number(sc.netSales || 0).toLocaleString()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={{ minWidth: '185px' }}>
+                  <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', marginBottom: '4px' }}>
+                    Territory
+                  </label>
+                  <select
+                    value={schemeTerritoryFilter}
+                    onChange={(e) => {
+                      setSchemeTerritoryFilter(e.target.value);
+                      setSchemeDealerFilter('');
+                    }}
+                    style={{
+                      width: '100%',
+                      height: '36px',
+                      padding: '0 10px',
+                      borderRadius: '8px',
+                      border: '1px solid #cbd5e1',
+                      backgroundColor: '#fff',
+                      color: '#0f172a',
+                      fontSize: '12.5px',
+                    }}
+                  >
+                    <option value="">All Territories</option>
+                    {(schemeLedgerData?.filters?.territories || []).map((t: any) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}{t.zoneName ? ` (${t.zoneName})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={{ minWidth: '210px' }}>
+                  <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', marginBottom: '4px' }}>
+                    Dealer
+                  </label>
+                  <select
+                    value={schemeDealerFilter}
+                    onChange={(e) => setSchemeDealerFilter(e.target.value)}
+                    style={{
+                      width: '100%',
+                      height: '36px',
+                      padding: '0 10px',
+                      borderRadius: '8px',
+                      border: '1px solid #cbd5e1',
+                      backgroundColor: '#fff',
+                      color: '#0f172a',
+                      fontSize: '12.5px',
+                    }}
+                  >
+                    <option value="">All Dealers</option>
+                    {(schemeLedgerData?.filters?.dealers || []).map((d: any) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}{d.territoryName ? ` — ${d.territoryName}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={{ minWidth: '200px', flex: '1 1 200px' }}>
+                  <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', marginBottom: '4px' }}>
+                    Search
+                  </label>
+                  <div style={{ position: 'relative' }}>
+                    <IconSearch size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+                    <input
+                      type="text"
+                      value={schemeSearch}
+                      onChange={(e) => setSchemeSearch(e.target.value)}
+                      placeholder="Voucher, dealer, product, batch..."
+                      style={{
+                        width: '100%',
+                        height: '36px',
+                        padding: '0 10px 0 30px',
+                        borderRadius: '8px',
+                        border: '1px solid #cbd5e1',
+                        fontSize: '12.5px',
+                        outline: 'none',
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {(selectedSchemeCode !== 'ALL' || schemeTerritoryFilter || schemeDealerFilter || schemeSearch) && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setSelectedSchemeCode('ALL');
+                    setSchemeTerritoryFilter('');
+                    setSchemeDealerFilter('');
+                    setSchemeSearch('');
+                  }}
+                  style={{ height: '36px' }}
+                >
+                  Reset Filters
+                </Button>
+              )}
+            </div>
+
+            {/* Clickable Per-Scheme Summary Pills */}
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '14px', paddingTop: '12px', borderTop: '1px solid #f1f5f9' }}>
+              <button
+                type="button"
+                onClick={() => setSelectedSchemeCode('ALL')}
+                style={{
+                  border: selectedSchemeCode === 'ALL' ? '1.5px solid #1d4ed8' : '1px solid #cbd5e1',
+                  backgroundColor: selectedSchemeCode === 'ALL' ? '#1d4ed8' : '#f8fafc',
+                  color: selectedSchemeCode === 'ALL' ? '#ffffff' : '#1e293b',
+                  borderRadius: '999px',
+                  padding: '5px 12px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                All Schemes Only ({(schemeLedgerData?.schemes || []).reduce((s: number, x: any) => s + Number(x.lineCount || 0), 0)} lines)
+              </button>
+              {(schemeLedgerData?.schemes || []).map((sc: any) => {
+                const active = selectedSchemeCode === sc.schemeCode;
+                return (
+                  <button
+                    key={sc.schemeCode}
+                    type="button"
+                    onClick={() => setSelectedSchemeCode(sc.schemeCode)}
+                    style={{
+                      border: active ? '1.5px solid #1d4ed8' : '1px solid #bfdbfe',
+                      backgroundColor: active ? '#1d4ed8' : '#eff6ff',
+                      color: active ? '#ffffff' : '#1e40af',
+                      borderRadius: '999px',
+                      padding: '5px 12px',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                    }}
+                    title={`${sc.schemeName || sc.schemeCode} • ${sc.invoiceCount} Invoices, ${sc.returnCount} Returns, ${sc.dealerCount} Dealers`}
+                  >
+                    <span>{sc.schemeCode}</span>
+                    <span style={{ opacity: 0.85, fontFamily: 'monospace' }}>{fmtPKR(sc.netSales)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </Card>
+
+          {/* 4 Scheme-Wise KPI Cards */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+            <Card style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px 18px' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Scheme Sales (Debit)</div>
+              <div style={{ fontSize: '22px', fontWeight: 800, color: '#2563eb', fontFamily: 'monospace', marginTop: '4px' }}>
+                {fmtPKR(schemeLedgerData?.totals?.totalDebits)}
+              </div>
+              <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
+                {selectedSchemeCode === 'ALL' ? 'Across all commercial schemes' : `Filtered to Scheme ${selectedSchemeCode}`}
+              </div>
+            </Card>
+            <Card style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px 18px' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Scheme Returns (Credit)</div>
+              <div style={{ fontSize: '22px', fontWeight: 800, color: '#059669', fontFamily: 'monospace', marginTop: '4px' }}>
+                {fmtPKR(schemeLedgerData?.totals?.totalCredits)}
+              </div>
+              <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>Posted scheme-linked returns</div>
+            </Card>
+            <Card style={{ background: '#fff', border: '1.5px solid #bfdbfe', borderRadius: '12px', padding: '16px 18px' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#1e40af', textTransform: 'uppercase' }}>Net Scheme Ledger Total</div>
+              <div style={{ fontSize: '22px', fontWeight: 900, color: '#0f172a', fontFamily: 'monospace', marginTop: '4px' }}>
+                {fmtPKR(schemeLedgerData?.totals?.netSchemeSales)}
+              </div>
+              <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
+                Net Qty: {Number(schemeLedgerData?.totals?.totalQty || 0).toLocaleString()} packs
+              </div>
+            </Card>
+            <Card style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px 18px' }}>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Ledger Coverage</div>
+              <div style={{ fontSize: '22px', fontWeight: 800, color: '#0f172a', fontFamily: 'monospace', marginTop: '4px' }}>
+                {schemeLedgerData?.totals?.entryCount || 0} Vouchers
+              </div>
+              <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
+                {schemeLedgerData?.totals?.lineCount || 0} product lines • {schemeLedgerData?.totals?.dealerCount || 0} dealers
+              </div>
+            </Card>
+          </div>
+
+          {/* Scheme-Wise Ledger Table */}
+          <Card style={{ border: '1px solid #cbd5e1', borderRadius: '12px', background: '#fff', overflow: 'hidden' }}>
+            <CardHeader style={{ padding: '14px 18px', borderBottom: '1px solid #e2e8f0', background: '#f8fafc', margin: 0 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <div>
+                  <CardTitle style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>
+                    {selectedSchemeCode === 'ALL'
+                      ? 'All Schemes Ledger (Scheme Transactions Only)'
+                      : `Scheme Ledger — ${selectedSchemeCode}`}
+                  </CardTitle>
+                  <CardDescription style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
+                    Click any Dealer name to open that dealer&apos;s Scheme-Wise Ledger • Click any Invoice # to preview document
+                  </CardDescription>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent style={{ padding: 0 }}>
+              {schemeLedgerLoading ? (
+                <div style={{ padding: '40px', textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
+                  Loading scheme-wise ledger...
+                </div>
+              ) : (schemeLedgerData?.entries || []).length === 0 ? (
+                <div style={{ padding: '40px', textAlign: 'center', color: '#64748b' }}>
+                  <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '14px' }}>No Scheme Ledger Entries Found</div>
+                  <div style={{ fontSize: '12px', marginTop: '4px' }}>
+                    Try selecting &quot;All Schemes&quot;, switching period to &quot;All-Time&quot;, or clearing filters.
+                  </div>
+                </div>
+              ) : (
+                <div style={{ overflowX: 'auto', maxHeight: '560px', overflowY: 'auto' }}>
+                  <table style={{ width: '100%', minWidth: '1150px', borderCollapse: 'collapse', fontSize: '12.5px', textAlign: 'left' }}>
+                    <thead style={{ position: 'sticky', top: 0, zIndex: 2, background: '#1e293b', color: '#f8fafc' }}>
+                      <tr>
+                        <th style={{ padding: '10px 10px', textAlign: 'center', width: '36px' }}>#</th>
+                        <th style={{ padding: '10px 10px', width: '92px' }}>Date</th>
+                        <th style={{ padding: '10px 10px', width: '95px' }}>Voucher</th>
+                        <th style={{ padding: '10px 10px', minWidth: '180px' }}>Dealer &amp; Territory</th>
+                        <th style={{ padding: '10px 10px', width: '80px', textAlign: 'center' }}>Scheme</th>
+                        <th style={{ padding: '10px 10px', minWidth: '170px' }}>Product Name</th>
+                        <th style={{ padding: '10px 10px', width: '75px' }}>Pack</th>
+                        <th style={{ padding: '10px 10px', width: '65px', textAlign: 'right' }}>Qty</th>
+                        <th style={{ padding: '10px 10px', width: '80px', textAlign: 'right' }}>Rate</th>
+                        <th style={{ padding: '10px 10px', width: '105px', textAlign: 'right' }}>Disc / Comm (%)</th>
+                        <th style={{ padding: '10px 10px', width: '105px', textAlign: 'right' }}>Debit (PKR)</th>
+                        <th style={{ padding: '10px 10px', width: '105px', textAlign: 'right' }}>Credit (PKR)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(schemeLedgerData.entries || []).map((entry: any, entryIdx: number) => {
+                        const items = entry.items || [];
+                        const rowSpan = Math.max(1, items.length);
+                        const bg = entryIdx % 2 === 0 ? '#ffffff' : '#f8fafc';
+                        const isReturn = entry.sourceType === 'SALES_RETURN';
+                        return (
+                          <React.Fragment key={entry.id}>
+                            {items.map((it: any, i: number) => {
+                              const isFirst = i === 0;
+                              const isLast = i === rowSpan - 1;
+                              return (
+                                <tr
+                                  key={`${entry.id}-${i}`}
+                                  style={{
+                                    backgroundColor: bg,
+                                    borderBottom: isLast ? '1.5px solid #cbd5e1' : '1px dashed #e2e8f0',
+                                  }}
+                                >
+                                  {isFirst && (
+                                    <>
+                                      <td rowSpan={rowSpan} style={{ padding: '8px 10px', textAlign: 'center', color: '#94a3b8', fontFamily: 'monospace', verticalAlign: 'top', borderBottom: '1.5px solid #cbd5e1' }}>
+                                        {entryIdx + 1}
+                                      </td>
+                                      <td rowSpan={rowSpan} style={{ padding: '8px 10px', whiteSpace: 'nowrap', color: '#334155', verticalAlign: 'top', borderBottom: '1.5px solid #cbd5e1' }}>
+                                        {new Date(entry.entryDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                                      </td>
+                                      <td rowSpan={rowSpan} style={{ padding: '8px 10px', fontFamily: 'monospace', fontWeight: 700, verticalAlign: 'top', borderBottom: '1.5px solid #cbd5e1' }}>
+                                        {!isReturn ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => openInvoicePreview(entry.sourceId)}
+                                            className="text-blue-700 hover:underline font-bold"
+                                          >
+                                            {entry.voucherNumber}
+                                          </button>
+                                        ) : (
+                                          <span style={{ color: '#b45309' }}>{entry.voucherNumber}</span>
+                                        )}
+                                      </td>
+                                      <td rowSpan={rowSpan} style={{ padding: '8px 10px', verticalAlign: 'top', borderBottom: '1.5px solid #cbd5e1' }}>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setDealerLedgerViewMode('SCHEME_ONLY');
+                                            setDealerLedgerInitialScheme(selectedSchemeCode);
+                                            setSelectedDealerForLedger({
+                                              id: entry.dealerId,
+                                              name: entry.dealerName,
+                                              code: '',
+                                              address: entry.dealerAddress,
+                                              city: entry.territoryName,
+                                            });
+                                          }}
+                                          className="text-left font-bold text-slate-900 hover:text-blue-700 hover:underline"
+                                          title="Open Dealer's Scheme-Wise Ledger"
+                                        >
+                                          {entry.dealerName}
+                                        </button>
+                                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
+                                          {entry.territoryName}{entry.dealerAddress ? ` • ${entry.dealerAddress}` : ''}
+                                        </div>
+                                      </td>
+                                    </>
+                                  )}
+                                  <td style={{ padding: '6px 10px', textAlign: 'center', verticalAlign: 'top' }}>
+                                    <span
+                                      style={{
+                                        display: 'inline-block',
+                                        padding: '2px 7px',
+                                        borderRadius: '4px',
+                                        fontSize: '10.5px',
+                                        fontWeight: 700,
+                                        backgroundColor: isReturn ? '#fef3c7' : '#eff6ff',
+                                        color: isReturn ? '#b45309' : '#1d4ed8',
+                                        border: isReturn ? '1px solid #fcd34d' : '1px solid #bfdbfe',
+                                      }}
+                                    >
+                                      {it.schemeCode}
+                                    </span>
+                                  </td>
+                                  <td style={{ padding: '6px 10px', fontWeight: 600, color: '#0f172a', verticalAlign: 'top' }}>
+                                    {it.productName}
+                                  </td>
+                                  <td style={{ padding: '6px 10px', fontFamily: 'monospace', color: '#475569', whiteSpace: 'nowrap', verticalAlign: 'top' }}>
+                                    {it.packSize}
+                                  </td>
+                                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, verticalAlign: 'top' }}>
+                                    {Number(it.quantity || 0).toLocaleString()}
+                                  </td>
+                                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', color: '#334155', verticalAlign: 'top' }}>
+                                    {Number(it.rate || 0).toLocaleString()}
+                                  </td>
+                                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
+                                    {Number(it.returnCommissionPercent || 0) > 0 ? (
+                                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '1px' }}>
+                                        <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#b45309', backgroundColor: '#fef3c7', border: '1px solid #fcd34d', padding: '1px 5px', borderRadius: '4px' }}>
+                                          Comm. {it.returnCommissionPercent}%
+                                        </span>
+                                        {Number(it.returnCommissionAmount || 0) > 0 && (
+                                          <span style={{ fontSize: '10px', fontWeight: 700, color: '#dc2626' }}>
+                                            -PKR {Number(it.returnCommissionAmount).toLocaleString()}
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : Number(it.discountPercent || 0) > 0 ? (
+                                      <span style={{ fontSize: '11px', fontWeight: 700, color: '#047857', backgroundColor: '#ecfdf5', border: '1px solid #a7f3d0', padding: '1px 5px', borderRadius: '4px' }}>
+                                        {it.discountPercent}%
+                                      </span>
+                                    ) : (
+                                      <span style={{ color: '#94a3b8', fontSize: '11px' }}>0%</span>
+                                    )}
+                                  </td>
+                                  {isFirst && (
+                                    <>
+                                      <td rowSpan={rowSpan} style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: entry.debit > 0 ? 700 : 400, color: entry.debit > 0 ? '#0f172a' : '#94a3b8', verticalAlign: 'top', borderBottom: '1.5px solid #cbd5e1', whiteSpace: 'nowrap' }}>
+                                        {entry.debit > 0 ? Number(entry.debit).toLocaleString() : '—'}
+                                      </td>
+                                      <td rowSpan={rowSpan} style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: entry.credit > 0 ? 700 : 400, color: entry.credit > 0 ? '#047857' : '#94a3b8', verticalAlign: 'top', borderBottom: '1.5px solid #cbd5e1', whiteSpace: 'nowrap' }}>
+                                        {entry.credit > 0 ? Number(entry.credit).toLocaleString() : '—'}
+                                      </td>
+                                    </>
+                                  )}
+                                </tr>
+                              );
+                            })}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot style={{ background: '#f1f5f9', borderTop: '2px solid #94a3b8', fontWeight: 800 }}>
+                      <tr>
+                        <td colSpan={7} style={{ padding: '11px 12px', textAlign: 'right', color: '#0f172a' }}>
+                          SCHEME LEDGER TOTAL ({selectedSchemeCode === 'ALL' ? 'ALL SCHEMES' : selectedSchemeCode}):
+                        </td>
+                        <td style={{ padding: '11px 10px', textAlign: 'right', fontFamily: 'monospace', color: '#0f172a' }}>
+                          {Number(schemeLedgerData?.totals?.totalQty || 0).toLocaleString()}
+                        </td>
+                        <td colSpan={2}></td>
+                        <td style={{ padding: '11px 10px', textAlign: 'right', fontFamily: 'monospace', color: '#2563eb' }}>
+                          {fmtPKR(schemeLedgerData?.totals?.totalDebits)}
+                        </td>
+                        <td style={{ padding: '11px 10px', textAlign: 'right', fontFamily: 'monospace', color: '#047857' }}>
+                          {fmtPKR(schemeLedgerData?.totals?.totalCredits)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      ) : (
+        <>
       {/* ───────────────────────────────────────────────────────── */}
       {/* 2. CANONICAL 5-TIER HIERARCHY STEPPER                     */}
       {/* ───────────────────────────────────────────────────────── */}
@@ -1944,39 +2530,77 @@ export const MarketPerformanceView: React.FC = () => {
                               {formatCollectionPercent(Number(d.totalCollection || 0), Number(d.actualSales || 0))}
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                              <Button
-                                variant="primary"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSelectedDealerForLedger({
-                                    id: d.dealerId,
-                                    name: stripEntityCode(d.dealerName),
-                                    code: d.dealerCode,
-                                    phone: d.phone,
-                                    city: d.city,
-                                    address: d.address,
-                                    creditLimit: d.creditLimit,
-                                    currentBalance: d.currentBalance ?? usedCr,
-                                    usedCredit: usedCr,
-                                    pendingCredit: pendCr,
-                                  });
-                                }}
-                                style={{
-                                  fontSize: '12px',
-                                  padding: '6px 14px',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  fontWeight: 600,
-                                  background: '#0284c7',
-                                  borderColor: '#0284c7',
-                                  color: '#ffffff',
-                                }}
-                                title="Open Authoritative Dealer Ledger & Statement of Account"
-                              >
-                                <IconFileText size={13} />
-                                <span>Open Ledger</span>
-                              </Button>
+                              <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center', justifyContent: 'center' }}>
+                                <Button
+                                  variant="primary"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDealerLedgerViewMode('ALL');
+                                    setDealerLedgerInitialScheme('ALL');
+                                    setSelectedDealerForLedger({
+                                      id: d.dealerId,
+                                      name: stripEntityCode(d.dealerName),
+                                      code: d.dealerCode,
+                                      phone: d.phone,
+                                      city: d.city,
+                                      address: d.address,
+                                      creditLimit: d.creditLimit,
+                                      currentBalance: d.currentBalance ?? usedCr,
+                                      usedCredit: usedCr,
+                                      pendingCredit: pendCr,
+                                    });
+                                  }}
+                                  style={{
+                                    fontSize: '11.5px',
+                                    padding: '5px 10px',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    fontWeight: 600,
+                                    background: '#0284c7',
+                                    borderColor: '#0284c7',
+                                    color: '#ffffff',
+                                  }}
+                                  title="Open Full Dealer Ledger & Statement of Account"
+                                >
+                                  <IconFileText size={12} />
+                                  <span>Ledger</span>
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDealerLedgerViewMode('SCHEME_ONLY');
+                                    setDealerLedgerInitialScheme('ALL');
+                                    setSelectedDealerForLedger({
+                                      id: d.dealerId,
+                                      name: stripEntityCode(d.dealerName),
+                                      code: d.dealerCode,
+                                      phone: d.phone,
+                                      city: d.city,
+                                      address: d.address,
+                                      creditLimit: d.creditLimit,
+                                      currentBalance: d.currentBalance ?? usedCr,
+                                      usedCredit: usedCr,
+                                      pendingCredit: pendCr,
+                                    });
+                                  }}
+                                  style={{
+                                    fontSize: '11.5px',
+                                    padding: '5px 10px',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    fontWeight: 700,
+                                    background: '#eff6ff',
+                                    borderColor: '#93c5fd',
+                                    color: '#1d4ed8',
+                                  }}
+                                  title="Open Scheme-Wise Ledger Only (Filter by Scheme or All Schemes)"
+                                >
+                                  <span>Scheme Ledger</span>
+                                </Button>
+                              </div>
                             </td>
                           </tr>
                           );
@@ -2037,6 +2661,8 @@ export const MarketPerformanceView: React.FC = () => {
                     <Button
                       variant="primary"
                       onClick={() => {
+                        setDealerLedgerViewMode('ALL');
+                        setDealerLedgerInitialScheme('ALL');
                         setSelectedDealerForLedger({
                           id: selectedDealerId || performanceData.dealer?.id,
                           name: performanceData.dealer?.name,
@@ -2064,6 +2690,40 @@ export const MarketPerformanceView: React.FC = () => {
                     >
                       <IconFileText size={15} />
                       <span>Open Ledger</span>
+                    </Button>
+
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        setDealerLedgerViewMode('SCHEME_ONLY');
+                        setDealerLedgerInitialScheme('ALL');
+                        setSelectedDealerForLedger({
+                          id: selectedDealerId || performanceData.dealer?.id,
+                          name: performanceData.dealer?.name,
+                          code: performanceData.dealer?.code,
+                          phone: performanceData.dealer?.phone,
+                          city: performanceData.dealer?.city || performanceData.dealer?.territory,
+                          creditLimit: performanceData.creditControl?.creditLimit,
+                          currentBalance: performanceData.creditControl?.currentBalance,
+                          usedCredit: performanceData.creditControl?.usedCredit ?? performanceData.creditControl?.currentBalance,
+                          pendingCredit: performanceData.creditControl?.pendingCredit ?? performanceData.creditControl?.availableCredit,
+                        });
+                      }}
+                      style={{
+                        fontSize: '12.5px',
+                        padding: '9px 14px',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        fontWeight: 700,
+                        background: '#eff6ff',
+                        borderColor: '#93c5fd',
+                        color: '#1d4ed8',
+                      }}
+                      title="Open Scheme-Wise Ledger Only for this Dealer"
+                    >
+                      <IconFileText size={15} />
+                      <span>Scheme Ledger</span>
                     </Button>
 
                     <div style={{ textAlign: 'right', padding: '8px 14px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
@@ -2311,6 +2971,8 @@ export const MarketPerformanceView: React.FC = () => {
           )}
         </>
       )}
+        </>
+      )}
 
       {/* Invoice Modal Preview */}
       <SalesInvoiceModal
@@ -2332,6 +2994,8 @@ export const MarketPerformanceView: React.FC = () => {
         isOpen={Boolean(selectedDealerForLedger)}
         onClose={() => setSelectedDealerForLedger(null)}
         dealer={selectedDealerForLedger}
+        initialViewMode={dealerLedgerViewMode}
+        initialScheme={dealerLedgerInitialScheme}
       />
 
       {/* Sales Officer Ledger Modal (Requirement 8) */}

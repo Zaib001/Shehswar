@@ -26,6 +26,8 @@ export interface DealerLedgerModalProps {
     usedCredit?: number;
     pendingCredit?: number;
   } | null;
+  initialViewMode?: 'ALL' | 'SCHEME_ONLY';
+  initialScheme?: string;
 }
 
 export interface LedgerEntryItem {
@@ -149,6 +151,8 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
   isOpen,
   onClose,
   dealer,
+  initialViewMode = 'ALL',
+  initialScheme = 'ALL',
 }) => {
   const { showToast } = useToast();
   const [entries, setEntries] = useState<LedgerEntryRecord[]>([]);
@@ -187,7 +191,16 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
+  const [viewMode, setViewMode] = useState<'ALL' | 'SCHEME_ONLY'>(initialViewMode);
+  const [schemeFilter, setSchemeFilter] = useState<string>(initialScheme || 'ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  useEffect(() => {
+    if (isOpen) {
+      setViewMode(initialViewMode);
+      setSchemeFilter(initialScheme || 'ALL');
+    }
+  }, [isOpen, initialViewMode, initialScheme]);
 
   // Source Document Drill-Down state
   const [selectedSource, setSelectedSource] = useState<{
@@ -296,9 +309,86 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
     }
   };
 
-  // Client-side filtering by entry type & search query
+  const normalizeLedgerScheme = (raw?: string | null): string => {
+    const cleaned = String(raw || '').trim();
+    if (!cleaned) return '';
+    const up = cleaned.toUpperCase();
+    if (up === '—' || up === '-' || up === 'RETURN' || up === 'INVOICE' || up === 'NORMAL') return '';
+    return up;
+  };
+
+  // Distinct commercial schemes present in this dealer's ledger (with net sales breakdown)
+  const availableSchemes = useMemo(() => {
+    const map = new Map<string, { code: string; lineCount: number; netAmount: number }>();
+    for (const e of entries) {
+      const isReturn = (e.entryType || '').toUpperCase().includes('RETURN');
+      const items = Array.isArray(e.items) && e.items.length > 0 ? e.items : [];
+      if (items.length > 0) {
+        for (const it of items) {
+          const sc = normalizeLedgerScheme(it.schemeCode);
+          if (!sc) continue;
+          const prev = map.get(sc) || { code: sc, lineCount: 0, netAmount: 0 };
+          prev.lineCount += 1;
+          const amt = Math.abs(Number(it.netAmount ?? 0));
+          prev.netAmount = Math.round((prev.netAmount + (isReturn ? -amt : amt)) * 100) / 100;
+          map.set(sc, prev);
+        }
+      } else {
+        const sc = normalizeLedgerScheme(e.schemeCode);
+        if (!sc) continue;
+        const prev = map.get(sc) || { code: sc, lineCount: 0, netAmount: 0 };
+        prev.lineCount += 1;
+        prev.netAmount = Math.round((prev.netAmount + Number(e.debit || 0) - Number(e.credit || 0)) * 100) / 100;
+        map.set(sc, prev);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.netAmount - a.netAmount || a.code.localeCompare(b.code));
+  }, [entries]);
+
+  // Client-side filtering by viewMode (All vs Scheme-Wise Only), specific Scheme, entry type & search query
   const filteredEntries = useMemo(() => {
-    let list = entries;
+    const schemeOnlyActive = viewMode === 'SCHEME_ONLY' || schemeFilter !== 'ALL';
+    const targetSchemeUpper = schemeFilter.trim().toUpperCase();
+
+    let list: LedgerEntryRecord[] = entries;
+
+    if (schemeOnlyActive) {
+      const next: LedgerEntryRecord[] = [];
+      for (const e of list) {
+        const items = Array.isArray(e.items) && e.items.length > 0 ? e.items : [];
+        if (items.length > 0) {
+          const matchingItems = items.filter((it) => {
+            const sc = normalizeLedgerScheme(it.schemeCode);
+            if (!sc) return false;
+            return targetSchemeUpper === 'ALL' ? true : sc === targetSchemeUpper;
+          });
+          if (matchingItems.length === 0) continue;
+
+          if (matchingItems.length === items.length) {
+            next.push(e);
+          } else {
+            const matchedTotal = Math.round(
+              matchingItems.reduce((s, it) => s + Math.abs(Number(it.netAmount || 0)), 0) * 100,
+            ) / 100;
+            const isCreditEntry = Number(e.credit || 0) > 0 && Number(e.debit || 0) === 0;
+            next.push({
+              ...e,
+              items: matchingItems,
+              debit: isCreditEntry ? 0 : matchedTotal,
+              credit: isCreditEntry ? matchedTotal : 0,
+            });
+          }
+        } else {
+          const sc = normalizeLedgerScheme(e.schemeCode);
+          if (!sc) continue;
+          if (targetSchemeUpper === 'ALL' || sc === targetSchemeUpper) {
+            next.push(e);
+          }
+        }
+      }
+      list = next;
+    }
+
     if (typeFilter !== 'ALL') {
       list = list.filter((e) => e.entryType === typeFilter);
     }
@@ -319,7 +409,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
       );
     }
     return list;
-  }, [entries, typeFilter, searchQuery]);
+  }, [entries, viewMode, schemeFilter, typeFilter, searchQuery]);
 
   const totalDebits = useMemo(
     () => filteredEntries.reduce((sum, e) => sum + Number(e.debit || 0), 0),
@@ -337,7 +427,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
   );
 
   const summaryMetrics = useMemo(() => {
-    const isUnfilteredView = typeFilter === 'ALL' && !searchQuery.trim();
+    const isUnfilteredView = typeFilter === 'ALL' && viewMode === 'ALL' && schemeFilter === 'ALL' && !searchQuery.trim();
     if (ledgerSummary && isUnfilteredView) {
       return ledgerSummary;
     }
@@ -374,7 +464,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
       availableCredit: Math.max(0, lim - Math.max(0, currentBalance)),
       collectionPercent: netSales > 0 ? Math.round((coll / netSales) * 10000) / 100 : 0,
     };
-  }, [ledgerSummary, typeFilter, searchQuery, filteredEntries, totalCollections, currentBalance, dealerCreditLimit, dealer]);
+  }, [ledgerSummary, typeFilter, viewMode, schemeFilter, searchQuery, filteredEntries, totalCollections, currentBalance, dealerCreditLimit, dealer]);
 
   const { activeCompany } = useCompany();
   const branding = resolveCompanyBranding({
@@ -726,7 +816,85 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+              {/* Full Ledger vs Scheme-Wise Only Toggle */}
+              <div
+                style={{
+                  display: 'inline-flex',
+                  backgroundColor: '#e2e8f0',
+                  borderRadius: '6px',
+                  padding: '2px',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewMode('ALL');
+                    setSchemeFilter('ALL');
+                  }}
+                  style={{
+                    border: 'none',
+                    borderRadius: '4px',
+                    padding: '4px 10px',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    backgroundColor: viewMode === 'ALL' && schemeFilter === 'ALL' ? '#ffffff' : 'transparent',
+                    color: viewMode === 'ALL' && schemeFilter === 'ALL' ? '#0f172a' : '#475569',
+                    boxShadow: viewMode === 'ALL' && schemeFilter === 'ALL' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
+                  }}
+                >
+                  Full Ledger
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('SCHEME_ONLY')}
+                  style={{
+                    border: 'none',
+                    borderRadius: '4px',
+                    padding: '4px 10px',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    backgroundColor: viewMode === 'SCHEME_ONLY' || schemeFilter !== 'ALL' ? '#1d4ed8' : 'transparent',
+                    color: viewMode === 'SCHEME_ONLY' || schemeFilter !== 'ALL' ? '#ffffff' : '#475569',
+                  }}
+                >
+                  Scheme-Wise Only
+                </button>
+              </div>
+
+              {/* Scheme Dropdown Filter */}
+              <select
+                value={schemeFilter}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSchemeFilter(val);
+                  if (val !== 'ALL') {
+                    setViewMode('SCHEME_ONLY');
+                  }
+                }}
+                style={{
+                  padding: '5px 8px',
+                  fontSize: '12px',
+                  borderRadius: '6px',
+                  border: schemeFilter !== 'ALL' ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
+                  backgroundColor: schemeFilter !== 'ALL' ? '#eff6ff' : '#ffffff',
+                  color: schemeFilter !== 'ALL' ? '#1d4ed8' : '#0f172a',
+                  outline: 'none',
+                  height: '34px',
+                  fontWeight: 700,
+                }}
+                title="Filter ledger by specific commercial scheme or all schemes"
+              >
+                <option value="ALL">All Schemes ({availableSchemes.length})</option>
+                {availableSchemes.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    Scheme: {s.code} (PKR {s.netAmount.toLocaleString()})
+                  </option>
+                ))}
+              </select>
+
               <Button
                 variant={!startDate && !endDate ? 'primary' : 'ghost'}
                 size="sm"
@@ -778,6 +946,64 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
               </select>
             </div>
           </div>
+
+          {/* Clickable Scheme Breakdown Strip (shown when Scheme-Wise Only or any Scheme Filter is active) */}
+          {(viewMode === 'SCHEME_ONLY' || schemeFilter !== 'ALL') && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                flexWrap: 'wrap',
+                padding: '9px 12px',
+                backgroundColor: '#eff6ff',
+                border: '1px solid #bfdbfe',
+                borderRadius: '8px',
+              }}
+            >
+              <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#1e40af', marginRight: '2px' }}>
+                Scheme-Wise Ledger:
+              </span>
+              <button
+                type="button"
+                onClick={() => setSchemeFilter('ALL')}
+                style={{
+                  border: schemeFilter === 'ALL' ? '1.5px solid #1d4ed8' : '1px solid #bfdbfe',
+                  backgroundColor: schemeFilter === 'ALL' ? '#1d4ed8' : '#ffffff',
+                  color: schemeFilter === 'ALL' ? '#ffffff' : '#1e40af',
+                  borderRadius: '999px',
+                  padding: '3px 10px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                All Schemes ({availableSchemes.reduce((s, x) => s + x.lineCount, 0)} lines)
+              </button>
+              {availableSchemes.map((s) => {
+                const active = schemeFilter === s.code;
+                return (
+                  <button
+                    key={s.code}
+                    type="button"
+                    onClick={() => setSchemeFilter(s.code)}
+                    style={{
+                      border: active ? '1.5px solid #1d4ed8' : '1px solid #bfdbfe',
+                      backgroundColor: active ? '#1d4ed8' : '#ffffff',
+                      color: active ? '#ffffff' : '#1e3a8a',
+                      borderRadius: '999px',
+                      padding: '3px 10px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {s.code} • PKR {s.netAmount.toLocaleString()}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Traceability Pro-Tip Banner */}
           <div className="flex items-center justify-between px-3.5 py-2 bg-blue-50/70 border border-blue-200/80 rounded-md text-xs text-blue-900 font-medium">
