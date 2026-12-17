@@ -195,6 +195,7 @@ export const SalesOfficerReconciliationView: React.FC = () => {
   const [detailEditForm, setDetailEditForm] = useState({
     entryDate: '',
     prIssueDate: '',
+    salesOfficerId: '',
     paymentMethod: 'CASH' as 'CASH' | 'BANK',
     bankName: '',
     dealerId: '',
@@ -204,6 +205,7 @@ export const SalesOfficerReconciliationView: React.FC = () => {
     remarks: '',
     reason: '',
   });
+  const [detailEditDealers, setDetailEditDealers] = useState<any[]>([]);
   const [isSavingDetail, setIsSavingDetail] = useState(false);
 
   // Add Payment Form
@@ -656,6 +658,7 @@ export const SalesOfficerReconciliationView: React.FC = () => {
       setDetailEditForm({
         entryDate: detail.entryDate ? new Date(detail.entryDate).toISOString().slice(0, 10) : getTodayIso(),
         prIssueDate: detail.prIssueDate ? new Date(detail.prIssueDate).toISOString().slice(0, 10) : '',
+        salesOfficerId: detail.salesOfficerId || '',
         paymentMethod: (detail.paymentMethod === 'CASH' ? 'CASH' : 'BANK') as 'CASH' | 'BANK',
         bankName: detail.paymentMethod === 'BANK' ? (detail.bankName || '') : '',
         dealerId: detail.dealerId || '',
@@ -665,6 +668,15 @@ export const SalesOfficerReconciliationView: React.FC = () => {
         remarks: detail.remarks || '',
         reason: '',
       });
+      if (detail.entryType === 'PR' && detail.salesOfficerId) {
+        ApiClient.get<any>(
+          `/api/v1/sales-officer-reconciliation/officers/${detail.salesOfficerId}/dealers?${compQuery}`,
+        )
+          .then((dRes) => setDetailEditDealers(Array.isArray(dRes.data) ? dRes.data : dRes.data?.data || []))
+          .catch(() => setDetailEditDealers([]));
+      } else {
+        setDetailEditDealers([]);
+      }
       setIsDetailModalOpen(true);
     } catch (err: any) {
       showToast({ title: 'Error', message: err?.message || 'Failed to load entry audit details', type: 'error' });
@@ -678,12 +690,26 @@ export const SalesOfficerReconciliationView: React.FC = () => {
       showToast({ title: 'Validation', message: 'Please enter a valid amount.', type: 'warning' });
       return;
     }
+    if (
+      selectedEntryDetail.entryType === 'PR' &&
+      detailEditForm.salesOfficerId &&
+      detailEditForm.salesOfficerId !== selectedEntryDetail.salesOfficerId &&
+      !detailEditForm.dealerId
+    ) {
+      showToast({
+        title: 'Dealer Required',
+        message: 'Please select a Dealer assigned to the new Sales Officer / Territory.',
+        type: 'warning',
+      });
+      return;
+    }
     setIsSavingDetail(true);
     try {
       await ApiClient.put(`/api/v1/sales-officer-reconciliation/entries/${selectedEntryDetail.id}`, {
         companyId: activeCompanyId,
         entryDate: `${detailEditForm.entryDate}T00:00:00`,
         prIssueDate: detailEditForm.prIssueDate ? `${detailEditForm.prIssueDate}T00:00:00` : undefined,
+        salesOfficerId: detailEditForm.salesOfficerId || undefined,
         paymentMethod: selectedEntryDetail.entryType === 'PAYMENT' ? detailEditForm.paymentMethod : undefined,
         bankAccountId: null,
         bankName:
@@ -697,9 +723,13 @@ export const SalesOfficerReconciliationView: React.FC = () => {
         remarks: detailEditForm.remarks,
         reason: detailEditForm.reason.trim() || 'Authorized reconciliation correction',
       });
+      const movedOfficer =
+        detailEditForm.salesOfficerId && detailEditForm.salesOfficerId !== selectedEntryDetail.salesOfficerId;
       showToast({
-        title: 'Entry Updated',
-        message: 'Correction saved with audit trail and running balances recalculated.',
+        title: movedOfficer ? 'Entry Reassigned & Recalculated' : 'Entry Updated',
+        message: movedOfficer
+          ? 'Moved to the new Territory / Sales Officer and recalculated running balances for both ledgers.'
+          : 'Correction saved with audit trail and running balances recalculated.',
         type: 'success',
       });
       setIsDetailModalOpen(false);
@@ -2097,20 +2127,67 @@ export const SalesOfficerReconciliationView: React.FC = () => {
                   </div>
                 )}
 
+                {selectedEntryDetail.entryType !== 'OPENING_BALANCE' && (
+                  <SearchableCombobox
+                    id="recon-edit-officer"
+                    label="Sales Officer / Territory (Change Territory 1 → 2)"
+                    required
+                    openOnHover={false}
+                    placeholder="Search officer or territory..."
+                    value={detailEditForm.salesOfficerId}
+                    options={officerComboboxOptions}
+                    onChange={(newOffId) => {
+                      setDetailEditForm((prev) => ({
+                        ...prev,
+                        salesOfficerId: newOffId,
+                        dealerId: newOffId === prev.salesOfficerId ? prev.dealerId : '',
+                      }));
+                      if (selectedEntryDetail.entryType === 'PR' && newOffId) {
+                        ApiClient.get<any>(
+                          `/api/v1/sales-officer-reconciliation/officers/${newOffId}/dealers?${compQuery}`,
+                        )
+                          .then((dRes) => setDetailEditDealers(Array.isArray(dRes.data) ? dRes.data : dRes.data?.data || []))
+                          .catch(() => setDetailEditDealers([]));
+                      } else {
+                        setDetailEditDealers([]);
+                      }
+                    }}
+                  />
+                )}
+
                 {selectedEntryDetail.entryType === 'PR' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                    <Input
-                      label="PR Number *"
-                      value={detailEditForm.prNumber}
-                      onChange={(e) => setDetailEditForm({ ...detailEditForm, prNumber: e.target.value })}
+                  <>
+                    <DealerSearchSelect
+                      id="recon-edit-dealer"
+                      label="Dealer (Assigned to Selected Sales Officer / Territory)"
+                      required
+                      dealers={detailEditDealers}
+                      value={detailEditForm.dealerId}
+                      disabled={!detailEditForm.salesOfficerId}
+                      placeholder={
+                        !detailEditForm.salesOfficerId
+                          ? 'Select Sales Officer first...'
+                          : detailEditDealers.length === 0
+                          ? 'No dealers assigned to this officer'
+                          : 'Search dealer in target territory...'
+                      }
+                      onChange={(val) => setDetailEditForm({ ...detailEditForm, dealerId: val })}
                     />
-                    <Input
-                      label="PR Issue Date"
-                      type="date"
-                      value={detailEditForm.prIssueDate}
-                      onChange={(e) => setDetailEditForm({ ...detailEditForm, prIssueDate: e.target.value })}
-                    />
-                  </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                      <Input
+                        label="PR Number"
+                        required
+                        value={detailEditForm.prNumber}
+                        onChange={(e) => setDetailEditForm({ ...detailEditForm, prNumber: e.target.value })}
+                      />
+                      <Input
+                        label="PR Issue Date"
+                        type="date"
+                        value={detailEditForm.prIssueDate}
+                        onChange={(e) => setDetailEditForm({ ...detailEditForm, prIssueDate: e.target.value })}
+                      />
+                    </div>
+                  </>
                 )}
 
                 <Input

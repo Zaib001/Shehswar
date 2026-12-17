@@ -177,6 +177,7 @@ export interface SetReconciliationOpeningBalanceDto {
 export interface UpdateReconciliationEntryDto {
   entryDate?: string | Date;
   prIssueDate?: string | Date | null;
+  salesOfficerId?: string;
   paymentMethod?: 'CASH' | 'BANK';
   bankAccountId?: string | null;
   bankName?: string | null;
@@ -1330,6 +1331,15 @@ export class SalesOfficerReconciliationService {
       updatedById: actor?.id || null,
     };
 
+    // Support transferring an entry (PR or Payment) from 1 Sales Officer / Territory to another
+    let targetOfficerId = existing.salesOfficerId;
+    if (dto.salesOfficerId && dto.salesOfficerId !== existing.salesOfficerId) {
+      const targetOfficer = await this.resolveOfficerMeta(company.id, dto.salesOfficerId);
+      targetOfficerId = targetOfficer.id;
+      updateData.salesOfficerId = targetOfficer.id;
+      updateData.salesOfficerName = targetOfficer.name;
+    }
+
     if (dto.entryDate !== undefined) {
       const dt = new Date(dto.entryDate);
       if (isNaN(dt.getTime())) throw new BadRequestException('Invalid date.');
@@ -1377,7 +1387,7 @@ export class SalesOfficerReconciliationService {
             where: {
               id: { not: existing.id },
               companyId: company.id,
-              salesOfficerId: existing.salesOfficerId,
+              salesOfficerId: targetOfficerId,
               entryType: 'PAYMENT',
               paymentMethod: effMethod,
               referenceNumber: { equals: cleanRef, mode: 'insensitive' },
@@ -1413,14 +1423,23 @@ export class SalesOfficerReconciliationService {
         if (dup) throw new ConflictException(`PR Number "${cleanPr}" already exists in this company.`);
         updateData.prNumber = cleanPr;
       }
-      if (dto.dealerId && dto.dealerId !== existing.dealerId) {
-        const officerDealers = await this.getOfficerDealers(company.id, existing.salesOfficerId);
+      const officerChanged = targetOfficerId !== existing.salesOfficerId;
+      if (dto.dealerId && (dto.dealerId !== existing.dealerId || officerChanged)) {
+        const officerDealers = await this.getOfficerDealers(company.id, targetOfficerId);
         const assignedDealer = officerDealers.find((d) => d.id === dto.dealerId);
         if (!assignedDealer) {
-          throw new BadRequestException('Selected dealer is not assigned to this Sales Officer.');
+          throw new BadRequestException('Selected dealer is not assigned to the selected Sales Officer / Territory.');
         }
         updateData.dealerId = assignedDealer.id;
         updateData.dealerName = assignedDealer.name;
+      } else if (officerChanged && existing.dealerId) {
+        const officerDealers = await this.getOfficerDealers(company.id, targetOfficerId);
+        const stillAssigned = officerDealers.find((d) => d.id === existing.dealerId);
+        if (!stillAssigned) {
+          throw new BadRequestException(
+            'When changing the Sales Officer / Territory on a PR, please also select a Dealer assigned to the new Sales Officer.',
+          );
+        }
       }
     } else if (existing.entryType === 'OPENING_BALANCE') {
       if (dto.amount !== undefined) {
@@ -1442,21 +1461,33 @@ export class SalesOfficerReconciliationService {
       const closingBalance = await this.recalculateRunningBalancesInTx(
         tx,
         company.id,
-        existing.salesOfficerId,
+        targetOfficerId,
       );
+
+      // If moved to a different Sales Officer / Territory, also recalculate the previous officer's ledger!
+      if (targetOfficerId !== existing.salesOfficerId) {
+        await this.recalculateRunningBalancesInTx(
+          tx,
+          company.id,
+          existing.salesOfficerId,
+        );
+      }
 
       await tx.salesOfficerReconciliationAudit.create({
         data: {
           id: uuidv7(),
           entryId: existing.id,
           companyId: company.id,
-          salesOfficerId: existing.salesOfficerId,
+          salesOfficerId: targetOfficerId,
           action: 'UPDATED',
           previousValues: {
+            salesOfficerId: existing.salesOfficerId,
+            salesOfficerName: existing.salesOfficerName,
             entryDate: existing.entryDate.toISOString(),
             prIssueDate: existing.prIssueDate ? existing.prIssueDate.toISOString() : null,
             paymentMethod: existing.paymentMethod,
             bankName: existing.bankName,
+            dealerId: existing.dealerId,
             dealerName: existing.dealerName,
             prNumber: existing.prNumber,
             referenceNumber: existing.referenceNumber,
@@ -1465,10 +1496,13 @@ export class SalesOfficerReconciliationService {
             remarks: existing.remarks,
           },
           newValues: {
+            salesOfficerId: updated.salesOfficerId,
+            salesOfficerName: updated.salesOfficerName,
             entryDate: updated.entryDate.toISOString(),
             prIssueDate: updated.prIssueDate ? updated.prIssueDate.toISOString() : null,
             paymentMethod: updated.paymentMethod,
             bankName: updated.bankName,
+            dealerId: updated.dealerId,
             dealerName: updated.dealerName,
             prNumber: updated.prNumber,
             referenceNumber: updated.referenceNumber,

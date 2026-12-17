@@ -40,6 +40,7 @@ import {
   IconAlertTriangle,
   IconFileText,
   IconEye,
+  IconEdit,
   IconTrendingUp,
   IconFinance,
 } from '../icons';
@@ -56,6 +57,7 @@ import { DealerSearchSelect } from './DealerSearchSelect';
 export const ProvisionalReceiptsView: React.FC = () => {
   const { showToast } = useToast();
   const { user } = useAuth();
+  const canEditPr = hasPermission(user, 'provisional_receipt:edit') || hasPermission(user, 'accounting:edit');
   const canReversePr = hasPermission(user, 'provisional_receipt:delete');
   const notify = (message: string, type: 'success' | 'error' | 'info' | 'warning' = 'info') => {
     showToast({ title: type === 'error' ? 'Error' : type === 'success' ? 'Success' : 'Notice', message, type });
@@ -85,6 +87,7 @@ export const ProvisionalReceiptsView: React.FC = () => {
 
   // Modals
   const [isCreatePrOpen, setIsCreatePrOpen] = useState(false);
+  const [isEditPrOpen, setIsEditPrOpen] = useState(false);
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [isAllocateOpen, setIsAllocateOpen] = useState(false);
   const [isReverseOpen, setIsReverseOpen] = useState(false);
@@ -93,6 +96,27 @@ export const ProvisionalReceiptsView: React.FC = () => {
   const [prDetail, setPrDetail] = useState<any | null>(null);
   const [prAudit, setPrAudit] = useState<any[]>([]);
   const [reversalReason, setReversalReason] = useState('');
+
+  // Edit PR modal states (allows moving PR from 1 Territory / Sales Officer / Dealer to another)
+  const [territories, setTerritories] = useState<any[]>([]);
+  const [editPrDealers, setEditPrDealers] = useState<any[]>([]);
+  const [showAllEditDealers, setShowAllEditDealers] = useState(false);
+  const [editPrForm, setEditPrForm] = useState({
+    id: '',
+    prNumber: '',
+    companyId: '',
+    receiptDate: '',
+    issueDate: '',
+    territoryId: '',
+    salesOfficerId: '',
+    partyDealerId: '',
+    paymentMethod: 'CASH' as 'CASH' | 'CHEQUE' | 'DD' | 'ONLINE' | 'OTHER',
+    paymentReferenceNumber: '',
+    bankName: '',
+    branchName: '',
+    totalAmount: '',
+    remarks: '',
+  });
 
   // Redesigned PR Workflow states
   const [salesOfficers, setSalesOfficers] = useState<any[]>([]);
@@ -310,18 +334,21 @@ export const ProvisionalReceiptsView: React.FC = () => {
     }
   };
 
-  // Load auxiliary data for PR creation (Sales officers & real Expense hierarchy for active company)
+  // Load auxiliary data for PR creation (Sales officers, Territories & real Expense hierarchy for active company)
   const loadPrAuxiliary = async (compId: string) => {
     if (!compId || compId === 'ALL') return;
     try {
-      const [officersRes, expenseHierarchyRes]: [any, any] = await Promise.all([
+      const [officersRes, expenseHierarchyRes, territoriesRes]: [any, any, any] = await Promise.all([
         ApiClient.get(`/api/v1/provisional-receipts/sales-officers?companyId=${compId}`).catch(() => []),
         ApiClient.get(`/api/v1/provisional-receipts/expense-hierarchy?companyId=${compId}`).catch(() => []),
+        ApiClient.get(`/api/v1/provisional-receipts/territories?companyId=${compId}`).catch(() => []),
       ]);
       const officers = extractArray(officersRes);
       const hierarchy = extractArray(expenseHierarchyRes);
+      const terrs = extractArray(territoriesRes);
       setSalesOfficers(officers);
       setExpenseHeads(hierarchy);
+      setTerritories(terrs);
     } catch (err) {
       console.error('Failed to load PR auxiliary data:', err);
     }
@@ -880,6 +907,115 @@ export const ProvisionalReceiptsView: React.FC = () => {
     }
   };
 
+  // Open Edit PR Modal (move Territory 1 -> Territory 2, change Sales Officer, Dealer, Date, Amount, etc.)
+  const handleOpenEditPr = async (pr: any) => {
+    const compId = pr.companyId || effectiveCompanyId;
+    const toDateStr = (d?: string) => {
+      if (!d) return new Date().toISOString().split('T')[0] || '';
+      const dt = new Date(d);
+      return isNaN(dt.getTime()) ? '' : dt.toISOString().split('T')[0] || '';
+    };
+
+    const currentDealerId = pr.partyDealerId || pr.dealer?.id || pr.allocations?.[0]?.dealerId || '';
+    const currentTerritoryId = pr.territoryId || pr.territory?.id || pr.dealer?.territoryId || '';
+    const currentOfficerId = pr.salesOfficerId || '';
+
+    setSelectedPr(pr);
+    setShowAllEditDealers(false);
+    setEditPrForm({
+      id: pr.id,
+      prNumber: pr.prNumber || '',
+      companyId: compId,
+      receiptDate: toDateStr(pr.receiptDate),
+      issueDate: toDateStr(pr.issueDate || pr.receiptDate),
+      territoryId: currentTerritoryId,
+      salesOfficerId: currentOfficerId,
+      partyDealerId: currentDealerId,
+      paymentMethod: (pr.paymentMethod || 'CASH') as any,
+      paymentReferenceNumber: pr.paymentReferenceNumber || '',
+      bankName: pr.bankName || '',
+      branchName: pr.branchName || '',
+      totalAmount: String(Number(pr.totalAmount || 0)),
+      remarks: pr.remarks || '',
+    });
+    setIsEditPrOpen(true);
+
+    if (compId && compId !== 'ALL') {
+      try {
+        const [terrsRes, offsRes, dlrsRes]: [any, any, any] = await Promise.all([
+          ApiClient.get(`/api/v1/provisional-receipts/territories?companyId=${compId}`).catch(() => []),
+          ApiClient.get(`/api/v1/provisional-receipts/sales-officers?companyId=${compId}`).catch(() => []),
+          ApiClient.get(`/api/v1/dealers?companyId=${compId}`).catch(() => []),
+        ]);
+        const terrs = extractArray(terrsRes);
+        const offs = extractArray(offsRes);
+        const dlrs = extractArray(dlrsRes);
+        if (terrs.length > 0) setTerritories(terrs);
+        if (offs.length > 0) setSalesOfficers(offs);
+        setEditPrDealers(dlrs);
+      } catch {
+        setEditPrDealers(dealers);
+      }
+    } else {
+      setEditPrDealers(dealers);
+    }
+  };
+
+  // Filtered dealers for Edit PR modal (prioritizes selected Territory so moving Territory 1 -> Territory 2 is effortless)
+  const filteredEditPrDealers = useMemo(() => {
+    const base = editPrDealers.length > 0 ? editPrDealers : dealers;
+    if (showAllEditDealers || !editPrForm.territoryId) return base;
+    const inTerr = base.filter(
+      (d) =>
+        d.territoryId === editPrForm.territoryId ||
+        d.territory?.id === editPrForm.territoryId ||
+        d.id === editPrForm.partyDealerId,
+    );
+    return inTerr.length > 0 ? inTerr : base;
+  }, [editPrDealers, dealers, showAllEditDealers, editPrForm.territoryId, editPrForm.partyDealerId]);
+
+  const handleEditPrSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editPrForm.id || isSubmitting) return;
+    const amt = parseFloat(editPrForm.totalAmount);
+    if (isNaN(amt) || amt <= 0) {
+      notify('Please enter a valid Total Amount (> 0)', 'warning');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await ApiClient.put(`/api/v1/provisional-receipts/${editPrForm.id}`, {
+        receiptDate: editPrForm.receiptDate || undefined,
+        issueDate: editPrForm.issueDate || undefined,
+        territoryId: editPrForm.territoryId || undefined,
+        salesOfficerId: editPrForm.salesOfficerId || undefined,
+        partyDealerId: editPrForm.partyDealerId || undefined,
+        paymentMethod: editPrForm.paymentMethod,
+        paymentReferenceNumber: editPrForm.paymentReferenceNumber,
+        bankName: editPrForm.bankName,
+        branchName: editPrForm.branchName,
+        totalAmount: amt,
+        remarks: editPrForm.remarks,
+      });
+
+      notify(
+        `PR ${editPrForm.prNumber} updated successfully! Territory, dealer ledger & balances synchronized.`,
+        'success',
+      );
+      setIsEditPrOpen(false);
+      fetchDashboard();
+      fetchPrs();
+      if (isDetailOpen && selectedPr?.id === editPrForm.id) {
+        handleOpenDetail({ id: editPrForm.id });
+      }
+    } catch (err: any) {
+      notify(err?.response?.data?.message || err?.message || 'Failed to update Provisional Receipt', 'error');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   // Print PDF
   const handlePrintPdf = (pr: any) => {
     try {
@@ -1105,6 +1241,18 @@ export const ProvisionalReceiptsView: React.FC = () => {
                           >
                             <IconEye size={13} /> View
                           </Button>
+
+                          {pr.status !== 'REVERSED' && pr.status !== 'CANCELLED' && canEditPr && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => handleOpenEditPr(pr)}
+                              style={{ color: '#2563eb', borderColor: 'rgba(37, 99, 235, 0.35)' }}
+                              title="Edit PR / Change Territory, Officer or Dealer"
+                            >
+                              <IconEdit size={13} /> Edit
+                            </Button>
+                          )}
 
                           {Number(pr.unallocatedAmount) > 0 && pr.status !== 'REVERSED' && (
                             <Button
@@ -2437,15 +2585,224 @@ export const ProvisionalReceiptsView: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '10px' }}>
-              <Button variant="secondary" onClick={() => handlePrintPdf(prDetail)}>
-                <IconDownload size={14} /> Download PDF
-              </Button>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <Button variant="secondary" onClick={() => handlePrintPdf(prDetail)}>
+                  <IconDownload size={14} /> Download PDF
+                </Button>
+                {prDetail.status !== 'REVERSED' && prDetail.status !== 'CANCELLED' && canEditPr && (
+                  <Button
+                    variant="primary"
+                    onClick={() => {
+                      setIsDetailOpen(false);
+                      handleOpenEditPr(prDetail);
+                    }}
+                    style={{ backgroundColor: '#2563eb', borderColor: '#2563eb', color: '#fff' }}
+                  >
+                    <IconEdit size={14} /> Edit / Change Territory
+                  </Button>
+                )}
+              </div>
               <Button variant="secondary" onClick={() => setIsDetailOpen(false)}>
                 Close
               </Button>
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* MODAL 5: EDIT PROVISIONAL RECEIPT (CHANGE TERRITORY / SALES OFFICER / DEALER / DETAILS) */}
+      <Modal
+        isOpen={isEditPrOpen}
+        onClose={() => setIsEditPrOpen(false)}
+        title={`Edit Provisional Receipt: ${editPrForm.prNumber}`}
+        size="lg"
+      >
+        <form onSubmit={handleEditPrSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div
+            style={{
+              padding: '10px 14px',
+              backgroundColor: '#eff6ff',
+              border: '1px solid #bfdbfe',
+              borderRadius: '8px',
+              fontSize: '12px',
+              color: '#1e40af',
+            }}
+          >
+            Changing <strong>Territory</strong>, <strong>Sales Officer</strong>, or <strong>Dealer</strong> automatically updates this PR, moves its Dealer Ledger credit, and recalculates running balances for both old and new dealers.
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            <SearchableCombobox
+              id="edit-pr-territory"
+              label="Territory"
+              openOnHover={false}
+              placeholder="Select target territory..."
+              value={editPrForm.territoryId}
+              options={territories.map((t) => ({
+                value: t.id,
+                label: stripEntityCode(t.name) || t.name,
+                subtext: [stripEntityCode(t.zoneName), stripEntityCode(t.regionName), t.salesOfficerName ? `SO: ${stripEntityCode(t.salesOfficerName)}` : '']
+                  .filter(Boolean)
+                  .join(' · '),
+                searchTerms: `${t.code || ''} ${t.name || ''} ${t.zoneName || ''} ${t.regionName || ''} ${t.salesOfficerName || ''}`,
+              }))}
+              onChange={(terrId) => {
+                const terr = territories.find((t) => t.id === terrId);
+                setEditPrForm((prev) => ({
+                  ...prev,
+                  territoryId: terrId,
+                  salesOfficerId: terr?.managerId || prev.salesOfficerId,
+                }));
+              }}
+            />
+
+            <SearchableCombobox
+              id="edit-pr-officer"
+              label="Sales Officer"
+              openOnHover={false}
+              placeholder="Select sales officer..."
+              value={editPrForm.salesOfficerId}
+              options={salesOfficers.map((o) => ({
+                value: o.id,
+                label: stripEntityCode(o.name) || o.name,
+                subtext: o.position || 'Sales Officer',
+                searchTerms: `${o.code || ''} ${o.name || ''}`,
+              }))}
+              onChange={(offId) => setEditPrForm((prev) => ({ ...prev, salesOfficerId: offId }))}
+            />
+          </div>
+
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+              <label className="label" style={{ marginBottom: 0 }}>
+                Dealer / Party {editPrForm.territoryId && !showAllEditDealers ? '(Filtered by Territory)' : '(All Company Dealers)'}
+              </label>
+              {editPrForm.territoryId && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllEditDealers((v) => !v)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#2563eb',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  {showAllEditDealers ? 'Filter by Selected Territory' : 'Show All Company Dealers'}
+                </button>
+              )}
+            </div>
+            <DealerSearchSelect
+              id="edit-pr-dealer"
+              dealers={filteredEditPrDealers}
+              value={editPrForm.partyDealerId}
+              showBalanceBadge={true}
+              placeholder="Search dealer by name, shop, territory..."
+              onChange={(dealerId) => {
+                const chosen = (editPrDealers.length > 0 ? editPrDealers : dealers).find((d) => d.id === dealerId);
+                setEditPrForm((prev) => ({
+                  ...prev,
+                  partyDealerId: dealerId,
+                  territoryId: chosen?.territoryId || chosen?.territory?.id || prev.territoryId,
+                  salesOfficerId: chosen?.assignedFieldOfficerId || prev.salesOfficerId,
+                }));
+              }}
+            />
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
+            <Input
+              label="Receipt Date"
+              type="date"
+              required
+              value={editPrForm.receiptDate}
+              onChange={(e) => setEditPrForm({ ...editPrForm, receiptDate: e.target.value })}
+            />
+            <Input
+              label="PR Issue Date"
+              type="date"
+              value={editPrForm.issueDate}
+              onChange={(e) => setEditPrForm({ ...editPrForm, issueDate: e.target.value })}
+            />
+            <Input
+              label="Total Amount (PKR)"
+              type="number"
+              min="0.01"
+              step="any"
+              required
+              value={editPrForm.totalAmount}
+              onChange={(e) => setEditPrForm({ ...editPrForm, totalAmount: e.target.value })}
+            />
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            <div>
+              <label className="label">Payment Method</label>
+              <select
+                value={editPrForm.paymentMethod}
+                onChange={(e) => setEditPrForm({ ...editPrForm, paymentMethod: e.target.value as any })}
+                style={{
+                  width: '100%',
+                  height: '40px',
+                  padding: '0 10px',
+                  borderRadius: '10px',
+                  border: '1.5px solid #e2e8f0',
+                  fontSize: '13px',
+                  backgroundColor: '#fff',
+                }}
+              >
+                <option value="CASH">CASH</option>
+                <option value="CHEQUE">CHEQUE</option>
+                <option value="DD">DD</option>
+                <option value="ONLINE">ONLINE</option>
+                <option value="OTHER">OTHER</option>
+              </select>
+            </div>
+            <Input
+              label="Reference / Slip #"
+              value={editPrForm.paymentReferenceNumber}
+              onChange={(e) => setEditPrForm({ ...editPrForm, paymentReferenceNumber: e.target.value })}
+            />
+          </div>
+
+          {!['CASH', 'OTHER'].includes(editPrForm.paymentMethod) && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <Input
+                label="Bank Name"
+                value={editPrForm.bankName}
+                onChange={(e) => setEditPrForm({ ...editPrForm, bankName: e.target.value })}
+              />
+              <Input
+                label="Branch Name"
+                value={editPrForm.branchName}
+                onChange={(e) => setEditPrForm({ ...editPrForm, branchName: e.target.value })}
+              />
+            </div>
+          )}
+
+          <Input
+            label="Remarks / Description"
+            value={editPrForm.remarks}
+            onChange={(e) => setEditPrForm({ ...editPrForm, remarks: e.target.value })}
+          />
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '8px', borderTop: '1px solid #e2e8f0' }}>
+            <Button type="button" variant="outline" onClick={() => setIsEditPrOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={isSubmitting}
+              style={{ backgroundColor: '#2563eb', borderColor: '#2563eb', color: '#fff' }}
+            >
+              <IconCheck size={14} /> {isSubmitting ? 'Saving...' : 'Save PR Changes'}
+            </Button>
+          </div>
+        </form>
       </Modal>
     </ListPageTemplate>
   );

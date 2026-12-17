@@ -76,8 +76,10 @@ export interface ResolvedSourceDocument {
     dealerId?: string;
     dealerName?: string;
     dealerAddress?: string;
+    territoryId?: string;
     territoryName?: string;
     zoneName?: string;
+    regionId?: string;
     regionName?: string;
     paymentMethod: string;
     paymentReferenceNumber?: string;
@@ -126,6 +128,12 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
   const [editPaymentMethod, setEditPaymentMethod] = useState<string>('CASH');
   const [editBankName, setEditBankName] = useState<string>('');
   const [editBranchName, setEditBranchName] = useState<string>('');
+  const [editTerritoryId, setEditTerritoryId] = useState<string>('');
+  const [editSalesOfficerId, setEditSalesOfficerId] = useState<string>('');
+  const [editDealerId, setEditDealerId] = useState<string>('');
+  const [prTerritories, setPrTerritories] = useState<any[]>([]);
+  const [prOfficers, setPrOfficers] = useState<any[]>([]);
+  const [prDealers, setPrDealers] = useState<any[]>([]);
   const [editableItems, setEditableItems] = useState<
     Array<{ id: string; itemName: string; quantity: number; unitRate: number; packSize?: string }>
   >([]);
@@ -169,6 +177,22 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
         setEditPaymentMethod(data.prDetails?.paymentMethod || 'CASH');
         setEditBankName(data.prDetails?.bankName || '');
         setEditBranchName(data.prDetails?.branchName || '');
+        setEditTerritoryId(data.prDetails?.territoryId || '');
+        setEditSalesOfficerId(data.prDetails?.salesOfficerId || '');
+        setEditDealerId(data.prDetails?.dealerId || '');
+        if (data.sourceType === 'PROVISIONAL_RECEIPT' && data.company?.id) {
+          const cid = encodeURIComponent(data.company.id);
+          Promise.all([
+            ApiClient.get<any>(`/api/v1/provisional-receipts/territories?companyId=${cid}`).catch(() => ({ data: [] })),
+            ApiClient.get<any>(`/api/v1/provisional-receipts/sales-officers?companyId=${cid}`).catch(() => ({ data: [] })),
+            ApiClient.get<any>(`/api/v1/dealers?companyId=${cid}`).catch(() => ({ data: [] })),
+          ]).then(([tRes, oRes, dRes]) => {
+            const pick = (r: any) => (Array.isArray(r) ? r : Array.isArray(r?.data) ? r.data : Array.isArray(r?.data?.data) ? r.data.data : []);
+            setPrTerritories(pick(tRes));
+            setPrOfficers(pick(oRes));
+            setPrDealers(pick(dRes));
+          });
+        }
         setEditableItems(
           (data.items || []).map((it) => ({
             id: it.id,
@@ -248,6 +272,9 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
                 paymentMethod: editPaymentMethod || undefined,
                 bankName: editBankName,
                 branchName: editBranchName,
+                territoryId: editTerritoryId || undefined,
+                salesOfficerId: editSalesOfficerId || undefined,
+                partyDealerId: editDealerId || undefined,
               }
             : {}),
           items: editableItems.map((it) => ({
@@ -808,21 +835,98 @@ export const SourceDocumentDrillDownModal: React.FC<SourceDocumentDrillDownModal
                     )}
                   </div>
 
-                  {doc.prDetails.salesOfficerName && (
+                  {(isEditing || Boolean(doc.prDetails.salesOfficerName)) && (
                     <div>
                       <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Sales Officer</div>
-                      <div style={{ fontWeight: 600, color: '#0F172A', marginTop: '2px' }}>
-                        {stripEntityCode(doc.prDetails.salesOfficerName)}
-                      </div>
+                      {isEditing ? (
+                        <select
+                          value={editSalesOfficerId}
+                          onChange={(e) => setEditSalesOfficerId(e.target.value)}
+                          style={{ height: '28px', padding: '0 6px', border: '1.5px solid #3B82F6', borderRadius: '4px', fontSize: '12px', width: '100%', marginTop: '2px', backgroundColor: '#FFFFFF' }}
+                        >
+                          <option value="">-- Select Officer --</option>
+                          {prOfficers.map((o) => (
+                            <option key={o.id} value={o.id}>
+                              {stripEntityCode(o.name) || o.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <div style={{ fontWeight: 600, color: '#0F172A', marginTop: '2px' }}>
+                          {stripEntityCode(doc.prDetails.salesOfficerName)}
+                        </div>
+                      )}
                     </div>
                   )}
 
-                  {(doc.prDetails.territoryName || doc.prDetails.zoneName || doc.prDetails.regionName) && (
+                  {(isEditing || Boolean(doc.prDetails.territoryName || doc.prDetails.zoneName || doc.prDetails.regionName)) && (
                     <div>
-                      <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Market Hierarchy</div>
-                      <div style={{ fontWeight: 600, color: '#334155', marginTop: '2px' }}>
-                        {[doc.prDetails.territoryName, doc.prDetails.zoneName, doc.prDetails.regionName].filter(Boolean).join(' · ')}
+                      <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
+                        {isEditing ? 'Territory (Move 1 → 2)' : 'Market Hierarchy'}
                       </div>
+                      {isEditing ? (
+                        <select
+                          value={editTerritoryId}
+                          onChange={(e) => {
+                            const tid = e.target.value;
+                            setEditTerritoryId(tid);
+                            const terr = prTerritories.find((t) => t.id === tid);
+                            if (terr?.managerId) setEditSalesOfficerId(terr.managerId);
+                          }}
+                          style={{ height: '28px', padding: '0 6px', border: '1.5px solid #3B82F6', borderRadius: '4px', fontSize: '12px', width: '100%', marginTop: '2px', backgroundColor: '#FFFFFF' }}
+                        >
+                          <option value="">-- Select Territory --</option>
+                          {prTerritories.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {stripEntityCode(t.name) || t.name}
+                              {t.zoneName ? ` (${stripEntityCode(t.zoneName)})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <div style={{ fontWeight: 600, color: '#334155', marginTop: '2px' }}>
+                          {[doc.prDetails.territoryName, doc.prDetails.zoneName, doc.prDetails.regionName].filter(Boolean).join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {isEditing && prDealers.length > 0 && (
+                    <div style={{ gridColumn: '1 / -1' }}>
+                      <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
+                        Dealer / Party (Reassigning updates both dealers&apos; ledgers)
+                      </div>
+                      <select
+                        value={editDealerId}
+                        onChange={(e) => {
+                          const did = e.target.value;
+                          setEditDealerId(did);
+                          const d = prDealers.find((x) => x.id === did);
+                          if (d?.territoryId || d?.territory?.id) {
+                            setEditTerritoryId(d.territoryId || d.territory?.id);
+                          }
+                          if (d?.assignedFieldOfficerId) {
+                            setEditSalesOfficerId(d.assignedFieldOfficerId);
+                          }
+                        }}
+                        style={{ height: '30px', padding: '0 8px', border: '1.5px solid #3B82F6', borderRadius: '4px', fontSize: '12px', width: '100%', marginTop: '2px', backgroundColor: '#FFFFFF' }}
+                      >
+                        <option value="">-- Keep Current Dealer --</option>
+                        {prDealers
+                          .filter((d) => !editTerritoryId || d.territoryId === editTerritoryId || d.territory?.id === editTerritoryId || d.id === editDealerId)
+                          .concat(
+                            editTerritoryId
+                              ? prDealers.filter((d) => d.territoryId !== editTerritoryId && d.territory?.id !== editTerritoryId && d.id !== editDealerId)
+                              : [],
+                          )
+                          .map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {stripEntityCode(d.name) || d.name}
+                              {d.territory?.name ? ` — ${stripEntityCode(d.territory.name)}` : ''}
+                              {d.address ? ` (${d.address})` : ''}
+                            </option>
+                          ))}
+                      </select>
                     </div>
                   )}
 

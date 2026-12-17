@@ -5,6 +5,7 @@ import {
   Controller,
   Get,
   Post,
+  Put,
   Param,
   Body,
   Query,
@@ -18,6 +19,7 @@ import {
   ProvisionalReceiptsService,
   CreateProvisionalReceiptDto,
   CreatePrAllocationDto,
+  UpdateProvisionalReceiptDto,
 } from './provisional-receipts.service';
 
 @ApiTags('Provisional Receipts (PR)')
@@ -81,6 +83,13 @@ export class ProvisionalReceiptsController {
     return this.service.getSalesOfficers(resolvedCompanyId);
   }
 
+  @Get('territories')
+  @ApiOperation({ summary: 'Get active Territories in company for PR reassignment' })
+  async getTerritories(@Query('companyId') companyId?: string, @Req() req?: any) {
+    const resolvedCompanyId = companyId || req?.user?.companyId || req?.headers?.['x-company-id'];
+    return this.service.getTerritories(resolvedCompanyId);
+  }
+
   @Get('dealers-by-officer')
   @ApiOperation({ summary: 'Get dealers assigned to selected Sales Officer in company' })
   async getDealersByOfficer(
@@ -129,6 +138,18 @@ export class ProvisionalReceiptsController {
     const orgId = req.user?.organizationId || req.user?.orgId;
     const userId = req.user?.id;
     return this.service.createProvisionalReceipt(orgId, dto, userId);
+  }
+
+  @Put(':id')
+  @RequireAnyPermission('provisional_receipt:edit', 'accounting:edit')
+  @ApiOperation({ summary: 'Edit Provisional Receipt including Territory, Sales Officer, Dealer & Amounts' })
+  async updateProvisionalReceipt(
+    @Param('id') id: string,
+    @Body() dto: UpdateProvisionalReceiptDto,
+    @Req() req: any,
+  ) {
+    const userId = req.user?.id;
+    return this.service.updateProvisionalReceipt(id, dto, userId);
   }
 
   @Post(':id/allocate')

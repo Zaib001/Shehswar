@@ -81,8 +81,10 @@ export interface ResolvedSourceDocument {
     dealerId?: string;
     dealerName?: string;
     dealerAddress?: string;
+    territoryId?: string;
     territoryName?: string;
     zoneName?: string;
+    regionId?: string;
     regionName?: string;
     paymentMethod: string;
     paymentReferenceNumber?: string;
@@ -952,8 +954,10 @@ export class LedgerDrilldownService {
         dealerId: pr.partyDealerId || pr.dealer?.id || undefined,
         dealerName: pr.dealer?.name || pr.receivedFrom,
         dealerAddress: pr.dealer?.address || pr.address || undefined,
+        territoryId: pr.territoryId || pr.dealer?.territoryId || undefined,
         territoryName: pr.territory?.name || pr.dealer?.territory?.name || undefined,
         zoneName: pr.dealer?.territory?.zone?.name || undefined,
+        regionId: pr.regionId || pr.dealer?.territory?.zone?.regionId || undefined,
         regionName: pr.region?.name || pr.dealer?.territory?.zone?.region?.name || undefined,
         paymentMethod: pr.paymentMethod,
         paymentReferenceNumber: pr.paymentReferenceNumber || undefined,
@@ -1453,6 +1457,9 @@ export class LedgerDrilldownService {
       paymentMethod?: string;
       bankName?: string;
       branchName?: string;
+      salesOfficerId?: string;
+      territoryId?: string;
+      partyDealerId?: string;
       items?: Array<{ id?: string; quantity: number; unitRate: number; itemName?: string }>;
     },
     _user?: AuthUser,
@@ -1707,6 +1714,54 @@ export class LedgerDrilldownService {
         const newBranchName = dto.branchName !== undefined ? (dto.branchName || null) : pr.branchName;
         const newRemarks = dto.notes !== undefined ? (dto.notes || null) : pr.remarks;
 
+        // Support moving PR from 1 Territory / Sales Officer / Dealer to another
+        let targetDealer: any = pr.dealer;
+        let targetDealerId: string | null = pr.partyDealerId || null;
+        if (dto.partyDealerId !== undefined && dto.partyDealerId && dto.partyDealerId !== pr.partyDealerId) {
+          const foundDealer = await tx.dealer.findFirst({
+            where: { id: dto.partyDealerId, companyId: pr.companyId, deletedAt: null },
+            include: { territory: { include: { zone: true } } },
+          });
+          if (!foundDealer) {
+            throw new NotFoundException('Target Dealer not found in this company.');
+          }
+          targetDealer = foundDealer;
+          targetDealerId = foundDealer.id;
+        }
+
+        let targetTerritoryId: string | null = pr.territoryId || null;
+        let targetRegionId: string | null = pr.regionId || null;
+        let territoryManagerId: string | null = null;
+        if (dto.territoryId !== undefined && dto.territoryId) {
+          const foundTerritory = await tx.territory.findFirst({
+            where: { id: dto.territoryId, zone: { region: { companyId: pr.companyId } } },
+            include: { zone: true },
+          });
+          if (!foundTerritory) {
+            throw new NotFoundException('Target Territory not found in this company.');
+          }
+          targetTerritoryId = foundTerritory.id;
+          targetRegionId = foundTerritory.zone?.regionId || targetRegionId;
+          territoryManagerId = foundTerritory.managerId || null;
+        } else if (targetDealer && targetDealerId !== pr.partyDealerId) {
+          targetTerritoryId = targetDealer.territoryId || targetTerritoryId;
+          targetRegionId = targetDealer.territory?.zone?.regionId || targetRegionId;
+        }
+
+        let targetSalesOfficerId: string | null = pr.salesOfficerId || null;
+        if (dto.salesOfficerId !== undefined) {
+          targetSalesOfficerId = dto.salesOfficerId || null;
+        } else if (dto.territoryId && dto.territoryId !== pr.territoryId && territoryManagerId) {
+          targetSalesOfficerId = territoryManagerId;
+        }
+
+        const newReceivedFrom =
+          targetDealer && targetDealerId !== pr.partyDealerId ? targetDealer.name : pr.receivedFrom;
+        const newPartyCode =
+          targetDealer && targetDealerId !== pr.partyDealerId ? targetDealer.code : pr.partyCode;
+        const newAddress =
+          targetDealer && targetDealerId !== pr.partyDealerId ? (targetDealer.address || pr.address) : pr.address;
+
         const updatedPr = await tx.provisionalReceipt.update({
           where: { id: pr.id },
           data: {
@@ -1715,6 +1770,13 @@ export class LedgerDrilldownService {
             unallocatedAmount: pr.allocations.length > 0 ? 0 : newTotalAmount,
             receiptDate: newReceiptDate,
             issueDate: newIssueDate,
+            salesOfficerId: targetSalesOfficerId,
+            territoryId: targetTerritoryId,
+            regionId: targetRegionId,
+            partyDealerId: targetDealerId,
+            partyCode: newPartyCode,
+            receivedFrom: newReceivedFrom,
+            address: newAddress,
             paymentMethod: newPaymentMethod,
             paymentReferenceNumber: newReferenceNumber,
             bankName: newBankName,
@@ -1725,25 +1787,38 @@ export class LedgerDrilldownService {
 
         const affectedDealerIds = new Set<string>();
         if (pr.partyDealerId) affectedDealerIds.add(pr.partyDealerId);
+        if (targetDealerId) affectedDealerIds.add(targetDealerId);
 
         // Synchronize dealer allocations & dealer ledger entries
         const allocIds = pr.allocations.map((a) => a.id);
         const firstAlloc = pr.allocations[0];
         if (pr.allocations.length === 1 && firstAlloc) {
           const singleAlloc = firstAlloc;
-          affectedDealerIds.add(singleAlloc.dealerId);
+          const oldAllocDealerId = singleAlloc.dealerId;
+          const nextAllocDealerId = targetDealerId || oldAllocDealerId;
+          affectedDealerIds.add(oldAllocDealerId);
+          affectedDealerIds.add(nextAllocDealerId);
+          const dealerLabel =
+            (targetDealerId === nextAllocDealerId ? targetDealer?.name : singleAlloc.dealer?.name) ||
+            singleAlloc.dealerName ||
+            newReceivedFrom;
+
           await tx.provisionalReceiptAllocation.update({
             where: { id: singleAlloc.id },
             data: {
+              dealerId: nextAllocDealerId,
+              partyCode: targetDealerId === nextAllocDealerId ? newPartyCode : singleAlloc.partyCode,
+              dealerName: dealerLabel,
+              territoryId: targetTerritoryId,
+              regionId: targetRegionId,
               allocatedAmount: newTotalAmount,
               remarks: newRemarks,
             },
           });
 
-          const dealerLabel = singleAlloc.dealer?.name || singleAlloc.dealerName || pr.receivedFrom;
           await tx.dealerLedgerEntry.updateMany({
             where: {
-              dealerId: singleAlloc.dealerId,
+              dealerId: oldAllocDealerId,
               OR: [
                 { provisionalReceiptAllocationId: singleAlloc.id },
                 { referenceId: pr.id, entryType: 'PR_ALLOCATION' },
@@ -1751,31 +1826,47 @@ export class LedgerDrilldownService {
               ],
             },
             data: {
+              dealerId: nextAllocDealerId,
               credit: newTotalAmount,
               entryDate: newReceiptDate,
               description: `PR Allocation [${pr.prNumber}] - ${newRemarks || dealerLabel}`,
             },
           });
 
-          // Synchronize allocation journal entry lines if amount changed
-          if (singleAlloc.journalEntryId && Math.abs(newTotalAmount - oldTotalAmount) > 0.001) {
-            await tx.journalEntry.update({
-              where: { id: singleAlloc.journalEntryId },
-              data: { entryDate: newReceiptDate },
-            });
-            await tx.journalEntryLine.updateMany({
-              where: { journalEntryId: singleAlloc.journalEntryId, debit: { gt: 0 } },
-              data: { debit: newTotalAmount },
-            });
-            await tx.journalEntryLine.updateMany({
-              where: { journalEntryId: singleAlloc.journalEntryId, credit: { gt: 0 } },
-              data: { credit: newTotalAmount },
-            });
+          // Synchronize allocation journal entry lines if amount or dealer changed
+          if (singleAlloc.journalEntryId) {
+            if (Math.abs(newTotalAmount - oldTotalAmount) > 0.001) {
+              await tx.journalEntry.update({
+                where: { id: singleAlloc.journalEntryId },
+                data: { entryDate: newReceiptDate },
+              });
+              await tx.journalEntryLine.updateMany({
+                where: { journalEntryId: singleAlloc.journalEntryId, debit: { gt: 0 } },
+                data: { debit: newTotalAmount },
+              });
+              await tx.journalEntryLine.updateMany({
+                where: { journalEntryId: singleAlloc.journalEntryId, credit: { gt: 0 } },
+                data: { credit: newTotalAmount },
+              });
+            }
+            if (nextAllocDealerId !== oldAllocDealerId) {
+              await tx.journalEntryLine.updateMany({
+                where: { journalEntryId: singleAlloc.journalEntryId, dealerId: oldAllocDealerId },
+                data: { dealerId: nextAllocDealerId },
+              });
+            }
           }
         } else if (pr.allocations.length > 1) {
           for (const alloc of pr.allocations) {
             affectedDealerIds.add(alloc.dealerId);
           }
+          await tx.provisionalReceiptAllocation.updateMany({
+            where: { id: { in: allocIds } },
+            data: {
+              territoryId: targetTerritoryId,
+              regionId: targetRegionId,
+            },
+          });
           await tx.dealerLedgerEntry.updateMany({
             where: {
               OR: [
@@ -1787,20 +1878,23 @@ export class LedgerDrilldownService {
               entryDate: newReceiptDate,
             },
           });
-        } else if (pr.partyDealerId) {
+        } else if (pr.partyDealerId || targetDealerId) {
+          const oldDealerId = pr.partyDealerId || targetDealerId!;
+          const nextDealerId = targetDealerId || oldDealerId;
           // Fallback if PR has a direct ledger entry without allocation row
           await tx.dealerLedgerEntry.updateMany({
             where: {
-              dealerId: pr.partyDealerId,
+              dealerId: oldDealerId,
               OR: [
                 { referenceId: pr.id },
                 { voucherNumber: pr.prNumber, companyId: pr.companyId },
               ],
             },
             data: {
+              dealerId: nextDealerId,
               credit: newTotalAmount,
               entryDate: newReceiptDate,
-              description: `PR Allocation [${pr.prNumber}] - ${newRemarks || pr.receivedFrom}`,
+              description: `PR Allocation [${pr.prNumber}] - ${newRemarks || newReceivedFrom}`,
             },
           });
         }
@@ -1813,6 +1907,8 @@ export class LedgerDrilldownService {
             voucherNumber: `PR-TX-${pr.prNumber}`,
           },
           data: {
+            partyId: targetDealerId || pr.partyDealerId,
+            partyName: newReceivedFrom,
             amount: newTotalAmount,
             paymentMethod: newPaymentMethod,
             transactionType: isBank ? 'BANK_RECEIPT' : 'CASH_RECEIPT',

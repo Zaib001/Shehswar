@@ -80,6 +80,22 @@ export interface CreateProvisionalReceiptDto {
   autoPost?: boolean;
 }
 
+export interface UpdateProvisionalReceiptDto {
+  receiptDate?: string | Date;
+  issueDate?: string | Date;
+  salesOfficerId?: string | null;
+  territoryId?: string | null;
+  regionId?: string | null;
+  partyDealerId?: string | null;
+  receivedFrom?: string;
+  paymentMethod?: 'CASH' | 'CHEQUE' | 'DD' | 'ONLINE' | 'OTHER';
+  paymentReferenceNumber?: string | null;
+  bankName?: string | null;
+  branchName?: string | null;
+  totalAmount?: number;
+  remarks?: string | null;
+}
+
 @Injectable()
 export class ProvisionalReceiptsService {
   private readonly logger = new Logger(ProvisionalReceiptsService.name);
@@ -845,6 +861,383 @@ export class ProvisionalReceiptsService {
       });
 
       return this.getProvisionalReceiptById(prId, tx);
+    });
+  }
+
+  /**
+   * Chronological running balance recalculation for a dealer inside an existing transaction.
+   */
+  private async recalculateDealerLedgerInTx(tx: any, dealerId: string): Promise<number> {
+    const entries = await tx.dealerLedgerEntry.findMany({
+      where: { dealerId },
+      orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, debit: true, credit: true, runningBalance: true },
+    });
+
+    let running = 0;
+    for (const e of entries) {
+      running = Math.round((running + Number(e.debit || 0) - Number(e.credit || 0)) * 100) / 100;
+      if (Math.abs(Number(e.runningBalance || 0) - running) > 0.001) {
+        await tx.dealerLedgerEntry.update({
+          where: { id: e.id },
+          data: { runningBalance: running },
+        });
+      }
+    }
+
+    await tx.dealer.update({
+      where: { id: dealerId },
+      data: { currentBalance: running },
+    });
+
+    return running;
+  }
+
+  /**
+   * Fetch active Territories in company scope (with Zone, Region, and assigned Sales Officer)
+   * Used when editing a PR to reassign it from one territory to another.
+   */
+  async getTerritories(companyId?: string) {
+    if (!companyId || companyId === 'ALL') return [];
+    const territories = await this.prisma.territory.findMany({
+      where: {
+        isActive: true,
+        zone: { region: { companyId } },
+      },
+      include: {
+        salesOfficer: { select: { id: true, firstName: true, lastName: true, email: true } },
+        zone: {
+          include: {
+            region: { select: { id: true, code: true, name: true } },
+          },
+        },
+        _count: { select: { dealers: true } },
+      },
+      orderBy: [{ name: 'asc' }],
+    });
+
+    return territories.map((t) => ({
+      id: t.id,
+      code: t.code,
+      name: t.name,
+      zoneId: t.zoneId,
+      zoneName: t.zone?.name || '',
+      regionId: t.zone?.regionId || '',
+      regionName: t.zone?.region?.name || '',
+      managerId: t.managerId || undefined,
+      salesOfficerName: t.salesOfficer
+        ? `${t.salesOfficer.firstName || ''} ${t.salesOfficer.lastName || ''}`.trim() || t.salesOfficer.email
+        : '',
+      dealerCount: t._count?.dealers || 0,
+    }));
+  }
+
+  /**
+   * Edit / Reassign a Provisional Receipt (including moving from 1 Territory / Sales Officer / Dealer to another).
+   * Atomically synchronizes PR header, allocation(s), Dealer Ledger, GL dealer sub-ledger,
+   * linked FinancialTransactions, and recalculates running balances for both old and new dealers.
+   */
+  async updateProvisionalReceipt(
+    prId: string,
+    dto: UpdateProvisionalReceiptDto,
+    _userId?: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const pr = await tx.provisionalReceipt.findUnique({
+        where: { id: prId },
+        include: {
+          allocations: { include: { dealer: true } },
+          dealer: true,
+        },
+      });
+      if (!pr) throw new NotFoundException('Provisional Receipt not found');
+      if (pr.status === 'REVERSED' || pr.status === 'CANCELLED') {
+        throw new BadRequestException(`Cannot edit ${pr.status.toLowerCase()} Provisional Receipt ${pr.prNumber}.`);
+      }
+
+      const oldTotalAmount = Number(pr.totalAmount || 0);
+      const newTotalAmount =
+        dto.totalAmount !== undefined && !isNaN(Number(dto.totalAmount)) && Number(dto.totalAmount) > 0
+          ? Math.round(Number(dto.totalAmount) * 100) / 100
+          : oldTotalAmount;
+
+      // Resolve target Dealer if changed
+      let targetDealer: any = pr.dealer;
+      let targetDealerId: string | null = pr.partyDealerId || null;
+      if (dto.partyDealerId !== undefined && dto.partyDealerId !== pr.partyDealerId) {
+        if (dto.partyDealerId) {
+          const d = await tx.dealer.findFirst({
+            where: { id: dto.partyDealerId, companyId: pr.companyId, deletedAt: null },
+            include: { territory: { include: { zone: true } } },
+          });
+          if (!d) {
+            throw new NotFoundException('Selected target Dealer was not found in this company.');
+          }
+          targetDealer = d;
+          targetDealerId = d.id;
+        }
+      }
+
+      // Resolve target Territory & Region (explicit territoryId takes precedence; otherwise derive from target dealer)
+      let targetTerritoryId: string | null = pr.territoryId || null;
+      let targetRegionId: string | null = pr.regionId || null;
+      let resolvedTerritoryManagerId: string | null = null;
+
+      if (dto.territoryId !== undefined && dto.territoryId) {
+        const terr = await tx.territory.findFirst({
+          where: { id: dto.territoryId, zone: { region: { companyId: pr.companyId } } },
+          include: { zone: true },
+        });
+        if (!terr) {
+          throw new NotFoundException('Selected target Territory was not found in this company.');
+        }
+        targetTerritoryId = terr.id;
+        targetRegionId = terr.zone?.regionId || targetRegionId;
+        resolvedTerritoryManagerId = terr.managerId || null;
+      } else if (targetDealer && targetDealerId !== pr.partyDealerId) {
+        targetTerritoryId = targetDealer.territoryId || targetTerritoryId;
+        targetRegionId = targetDealer.territory?.zone?.regionId || targetRegionId;
+      } else if (dto.regionId !== undefined) {
+        targetRegionId = dto.regionId || null;
+      }
+
+      // Resolve target Sales Officer
+      let targetSalesOfficerId: string | null = pr.salesOfficerId || null;
+      if (dto.salesOfficerId !== undefined) {
+        targetSalesOfficerId = dto.salesOfficerId || null;
+      } else if (dto.territoryId && dto.territoryId !== pr.territoryId && resolvedTerritoryManagerId) {
+        targetSalesOfficerId = resolvedTerritoryManagerId;
+      }
+
+      const newReceiptDate = dto.receiptDate ? new Date(dto.receiptDate) : pr.receiptDate;
+      const newIssueDate = dto.issueDate ? new Date(dto.issueDate) : pr.issueDate;
+      const newPaymentMethod = dto.paymentMethod
+        ? String(dto.paymentMethod).trim().toUpperCase()
+        : pr.paymentMethod;
+      const newReferenceNumber =
+        dto.paymentReferenceNumber !== undefined
+          ? dto.paymentReferenceNumber || null
+          : pr.paymentReferenceNumber;
+      const newBankName =
+        dto.bankName !== undefined ? dto.bankName || null : pr.bankName;
+      const newBranchName =
+        dto.branchName !== undefined ? dto.branchName || null : pr.branchName;
+      const newRemarks = dto.remarks !== undefined ? dto.remarks || null : pr.remarks;
+      const newReceivedFrom =
+        dto.receivedFrom !== undefined && dto.receivedFrom.trim()
+          ? dto.receivedFrom.trim()
+          : targetDealer && targetDealerId !== pr.partyDealerId
+          ? targetDealer.name
+          : pr.receivedFrom;
+      const newPartyCode =
+        targetDealer && targetDealerId !== pr.partyDealerId
+          ? targetDealer.code
+          : pr.partyCode;
+      const newAddress =
+        targetDealer && targetDealerId !== pr.partyDealerId
+          ? targetDealer.address || pr.address
+          : pr.address;
+
+      const updatedPr = await tx.provisionalReceipt.update({
+        where: { id: pr.id },
+        data: {
+          receiptDate: newReceiptDate,
+          issueDate: newIssueDate,
+          salesOfficerId: targetSalesOfficerId,
+          territoryId: targetTerritoryId,
+          regionId: targetRegionId,
+          partyDealerId: targetDealerId,
+          partyCode: newPartyCode,
+          receivedFrom: newReceivedFrom,
+          address: newAddress,
+          paymentMethod: newPaymentMethod,
+          paymentReferenceNumber: newReferenceNumber,
+          bankName: newBankName,
+          branchName: newBranchName,
+          totalAmount: newTotalAmount,
+          totalAmountInWords: this.numberToWords(newTotalAmount),
+          allocatedAmount: pr.allocations.length > 0 ? newTotalAmount : pr.allocatedAmount,
+          unallocatedAmount: pr.allocations.length > 0 ? 0 : newTotalAmount,
+          remarks: newRemarks,
+        },
+      });
+
+      const affectedDealerIds = new Set<string>();
+      if (pr.partyDealerId) affectedDealerIds.add(pr.partyDealerId);
+      if (targetDealerId) affectedDealerIds.add(targetDealerId);
+
+      const firstAlloc = pr.allocations[0];
+      if (pr.allocations.length === 1 && firstAlloc) {
+        const oldAllocDealerId = firstAlloc.dealerId;
+        const nextAllocDealerId = targetDealerId || oldAllocDealerId;
+        affectedDealerIds.add(oldAllocDealerId);
+        affectedDealerIds.add(nextAllocDealerId);
+
+        const dealerLabel =
+          (targetDealerId === nextAllocDealerId ? targetDealer?.name : firstAlloc.dealer?.name) ||
+          newReceivedFrom;
+
+        await tx.provisionalReceiptAllocation.update({
+          where: { id: firstAlloc.id },
+          data: {
+            dealerId: nextAllocDealerId,
+            partyCode: targetDealerId === nextAllocDealerId ? newPartyCode : firstAlloc.partyCode,
+            dealerName: dealerLabel,
+            territoryId: targetTerritoryId,
+            regionId: targetRegionId,
+            allocatedAmount: newTotalAmount,
+            remarks: newRemarks,
+          },
+        });
+
+        await tx.dealerLedgerEntry.updateMany({
+          where: {
+            dealerId: oldAllocDealerId,
+            OR: [
+              { provisionalReceiptAllocationId: firstAlloc.id },
+              { referenceId: pr.id, entryType: 'PR_ALLOCATION' },
+              { voucherNumber: pr.prNumber, companyId: pr.companyId, entryType: 'PR_ALLOCATION' },
+            ],
+          },
+          data: {
+            dealerId: nextAllocDealerId,
+            credit: newTotalAmount,
+            entryDate: newReceiptDate,
+            description: `PR Allocation [${pr.prNumber}] - ${newRemarks || dealerLabel}`,
+          },
+        });
+
+        if (firstAlloc.journalEntryId) {
+          if (Math.abs(newTotalAmount - oldTotalAmount) > 0.001 || newReceiptDate.getTime() !== pr.receiptDate.getTime()) {
+            await tx.journalEntry.update({
+              where: { id: firstAlloc.journalEntryId },
+              data: { entryDate: newReceiptDate },
+            });
+          }
+          if (Math.abs(newTotalAmount - oldTotalAmount) > 0.001) {
+            await tx.journalEntryLine.updateMany({
+              where: { journalEntryId: firstAlloc.journalEntryId, debit: { gt: 0 } },
+              data: { debit: newTotalAmount },
+            });
+            await tx.journalEntryLine.updateMany({
+              where: { journalEntryId: firstAlloc.journalEntryId, credit: { gt: 0 } },
+              data: { credit: newTotalAmount },
+            });
+          }
+          if (nextAllocDealerId !== oldAllocDealerId) {
+            await tx.journalEntryLine.updateMany({
+              where: { journalEntryId: firstAlloc.journalEntryId, dealerId: oldAllocDealerId },
+              data: { dealerId: nextAllocDealerId },
+            });
+          }
+        }
+      } else if (pr.allocations.length > 1) {
+        const allocIds = pr.allocations.map((a) => a.id);
+        for (const alloc of pr.allocations) {
+          affectedDealerIds.add(alloc.dealerId);
+        }
+        await tx.provisionalReceiptAllocation.updateMany({
+          where: { id: { in: allocIds } },
+          data: {
+            territoryId: targetTerritoryId,
+            regionId: targetRegionId,
+          },
+        });
+        await tx.dealerLedgerEntry.updateMany({
+          where: {
+            OR: [
+              { provisionalReceiptAllocationId: { in: allocIds } },
+              { referenceId: pr.id, entryType: 'PR_ALLOCATION' },
+            ],
+          },
+          data: { entryDate: newReceiptDate },
+        });
+      } else if (pr.partyDealerId || targetDealerId) {
+        const oldDealerId = pr.partyDealerId || targetDealerId!;
+        const nextDealerId = targetDealerId || oldDealerId;
+        await tx.dealerLedgerEntry.updateMany({
+          where: {
+            dealerId: oldDealerId,
+            OR: [
+              { referenceId: pr.id },
+              { voucherNumber: pr.prNumber, companyId: pr.companyId },
+            ],
+          },
+          data: {
+            dealerId: nextDealerId,
+            credit: newTotalAmount,
+            entryDate: newReceiptDate,
+            description: `PR Allocation [${pr.prNumber}] - ${newRemarks || newReceivedFrom}`,
+          },
+        });
+      }
+
+      // Synchronize linked FinancialTransaction records
+      const isBank = ['BANK', 'CHEQUE', 'DD', 'ONLINE'].includes(newPaymentMethod);
+      await tx.financialTransaction.updateMany({
+        where: {
+          companyId: pr.companyId,
+          voucherNumber: `PR-TX-${pr.prNumber}`,
+        },
+        data: {
+          partyId: targetDealerId || pr.partyDealerId,
+          partyName: newReceivedFrom,
+          amount: newTotalAmount,
+          paymentMethod: newPaymentMethod,
+          transactionType: isBank ? 'BANK_RECEIPT' : 'CASH_RECEIPT',
+          transactionDate: newReceiptDate,
+          bankName: newBankName,
+          branchName: newBranchName,
+          remarks: `Provisional Receipt [${pr.prNumber}] - ${newRemarks || ''}`.trim(),
+        },
+      });
+
+      await tx.financialTransaction.updateMany({
+        where: {
+          companyId: pr.companyId,
+          voucherNumber: `${pr.prNumber}-EXP`,
+        },
+        data: {
+          partyId: targetDealerId || targetSalesOfficerId || pr.partyDealerId,
+          partyName: newReceivedFrom,
+          transactionDate: newReceiptDate,
+        },
+      });
+
+      if (pr.journalEntryId && (Math.abs(newTotalAmount - oldTotalAmount) > 0.001 || newReceiptDate.getTime() !== pr.receiptDate.getTime())) {
+        await tx.journalEntry.update({
+          where: { id: pr.journalEntryId },
+          data: { entryDate: newReceiptDate },
+        });
+        if (Math.abs(newTotalAmount - oldTotalAmount) > 0.001) {
+          await tx.journalEntryLine.updateMany({
+            where: { journalEntryId: pr.journalEntryId, debit: { gt: 0 } },
+            data: { debit: newTotalAmount },
+          });
+          await tx.journalEntryLine.updateMany({
+            where: { journalEntryId: pr.journalEntryId, credit: { gt: 0 } },
+            data: { credit: newTotalAmount },
+          });
+        }
+      }
+
+      const delta = Math.round((newTotalAmount - oldTotalAmount) * 100) / 100;
+      if (pr.bankAccountId && isBank && Math.abs(delta) > 0.001) {
+        await tx.bankAccount.update({
+          where: { id: pr.bankAccountId },
+          data: { currentBalance: { increment: delta } },
+        });
+      }
+
+      // Chronologically recalculate running balance & currentBalance for ALL affected dealers (old + new)
+      for (const dealerId of affectedDealerIds) {
+        await this.recalculateDealerLedgerInTx(tx, dealerId);
+      }
+
+      this.logger.log(
+        `Updated PR ${pr.prNumber} (territory=${targetTerritoryId}, officer=${targetSalesOfficerId}, dealer=${targetDealerId}, amount=${newTotalAmount})`,
+      );
+      return this.getProvisionalReceiptById(updatedPr.id, tx);
     });
   }
 
