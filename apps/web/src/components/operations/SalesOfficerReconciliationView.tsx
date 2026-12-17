@@ -196,7 +196,7 @@ export const SalesOfficerReconciliationView: React.FC = () => {
     entryDate: '',
     prIssueDate: '',
     paymentMethod: 'CASH' as 'CASH' | 'BANK',
-    bankAccountId: '',
+    bankName: '',
     dealerId: '',
     prNumber: '',
     referenceNumber: '',
@@ -211,7 +211,7 @@ export const SalesOfficerReconciliationView: React.FC = () => {
     entryDate: getTodayIso(),
     salesOfficerId: '',
     paymentMethod: 'BANK' as 'CASH' | 'BANK',
-    bankAccountId: '',
+    bankName: '',
     amount: '',
     referenceNumber: '',
     remarks: '',
@@ -368,7 +368,7 @@ export const SalesOfficerReconciliationView: React.FC = () => {
       entryDate: getTodayIso(),
       salesOfficerId: selectedOfficerId || '',
       paymentMethod: 'BANK',
-      bankAccountId: '',
+      bankName: '',
       amount: '',
       referenceNumber: '',
       remarks: '',
@@ -426,8 +426,8 @@ export const SalesOfficerReconciliationView: React.FC = () => {
       showToast({ title: 'Validation', message: 'Please select a Sales Officer.', type: 'warning' });
       return;
     }
-    if (paymentForm.paymentMethod === 'BANK' && !paymentForm.bankAccountId) {
-      showToast({ title: 'Validation', message: 'Please select a Bank Account.', type: 'warning' });
+    if (paymentForm.paymentMethod === 'BANK' && !paymentForm.bankName.trim()) {
+      showToast({ title: 'Validation', message: 'Please enter a Bank Name.', type: 'warning' });
       return;
     }
     const amt = parseFloat(paymentForm.amount);
@@ -436,6 +436,12 @@ export const SalesOfficerReconciliationView: React.FC = () => {
       return;
     }
 
+    const cleanBankName = paymentForm.bankName.trim();
+    const matchedBankAccount =
+      paymentForm.paymentMethod === 'BANK'
+        ? banks.find((b) => b.bankName.trim().toLowerCase() === cleanBankName.toLowerCase())
+        : undefined;
+
     setIsSavingPayment(true);
     try {
       await ApiClient.post('/api/v1/sales-officer-reconciliation/payments', {
@@ -443,7 +449,8 @@ export const SalesOfficerReconciliationView: React.FC = () => {
         salesOfficerId: paymentForm.salesOfficerId,
         entryDate: `${paymentForm.entryDate}T00:00:00`,
         paymentMethod: paymentForm.paymentMethod,
-        bankAccountId: paymentForm.paymentMethod === 'BANK' ? paymentForm.bankAccountId : undefined,
+        bankAccountId: matchedBankAccount ? matchedBankAccount.id : undefined,
+        bankName: paymentForm.paymentMethod === 'BANK' ? cleanBankName : undefined,
         amount: amt,
         referenceNumber: paymentForm.referenceNumber.trim() || undefined,
         remarks: paymentForm.remarks.trim() || undefined,
@@ -462,7 +469,7 @@ export const SalesOfficerReconciliationView: React.FC = () => {
         entryDate: keptDate,
         salesOfficerId: keptOfficer,
         paymentMethod: paymentForm.paymentMethod,
-        bankAccountId: '',
+        bankName: '',
         amount: '',
         referenceNumber: '',
         remarks: '',
@@ -625,7 +632,7 @@ export const SalesOfficerReconciliationView: React.FC = () => {
         entryDate: detail.entryDate ? new Date(detail.entryDate).toISOString().slice(0, 10) : getTodayIso(),
         prIssueDate: detail.prIssueDate ? new Date(detail.prIssueDate).toISOString().slice(0, 10) : '',
         paymentMethod: (detail.paymentMethod === 'CASH' ? 'CASH' : 'BANK') as 'CASH' | 'BANK',
-        bankAccountId: detail.bankAccountId || '',
+        bankName: detail.paymentMethod === 'BANK' ? (detail.bankName || '') : '',
         dealerId: detail.dealerId || '',
         prNumber: detail.prNumber || '',
         referenceNumber: detail.referenceNumber || '',
@@ -653,9 +660,10 @@ export const SalesOfficerReconciliationView: React.FC = () => {
         entryDate: `${detailEditForm.entryDate}T00:00:00`,
         prIssueDate: detailEditForm.prIssueDate ? `${detailEditForm.prIssueDate}T00:00:00` : undefined,
         paymentMethod: selectedEntryDetail.entryType === 'PAYMENT' ? detailEditForm.paymentMethod : undefined,
-        bankAccountId:
+        bankAccountId: null,
+        bankName:
           selectedEntryDetail.entryType === 'PAYMENT' && detailEditForm.paymentMethod === 'BANK'
-            ? detailEditForm.bankAccountId || undefined
+            ? detailEditForm.bankName.trim() || undefined
             : null,
         dealerId: selectedEntryDetail.entryType === 'PR' ? detailEditForm.dealerId || undefined : undefined,
         prNumber: selectedEntryDetail.entryType === 'PR' ? detailEditForm.prNumber.trim() : undefined,
@@ -741,16 +749,18 @@ export const SalesOfficerReconciliationView: React.FC = () => {
     [officers],
   );
 
-  const bankComboboxOptions = useMemo(
-    () =>
-      banks.map((b) => ({
-        value: b.id,
-        label: b.bankName,
-        subtext: `${b.accountTitle}${b.accountNumber ? ` • ${b.accountNumber}` : ''}`,
-        searchTerms: `${b.bankName} ${b.accountTitle} ${b.accountNumber} ${b.branchName || ''}`,
-      })),
-    [banks],
-  );
+  const bankNameSuggestions = useMemo(() => {
+    const set = new Set<string>();
+    for (const b of banks) {
+      if (b.bankName && b.bankName.trim()) set.add(b.bankName.trim());
+    }
+    for (const row of ledgerData?.entries || []) {
+      if (row.entryType === 'PAYMENT' && row.paymentMethod === 'BANK' && row.bankName && row.bankName.trim()) {
+        set.add(row.bankName.trim());
+      }
+    }
+    return Array.from(set).sort();
+  }, [banks, ledgerData]);
 
   const visibleLedgerRows = useMemo(
     () => (ledgerData?.entries || []).filter((e) => e.entryType !== 'OPENING_BALANCE'),
@@ -1461,7 +1471,7 @@ export const SalesOfficerReconciliationView: React.FC = () => {
                   setPaymentForm({
                     ...paymentForm,
                     paymentMethod: m,
-                    bankAccountId: m === 'CASH' ? '' : paymentForm.bankAccountId,
+                    bankName: m === 'CASH' ? '' : paymentForm.bankName,
                   });
                 }}
                 onKeyDown={(e) => {
@@ -1504,18 +1514,30 @@ export const SalesOfficerReconciliationView: React.FC = () => {
             ]}
           />
 
-          {/* Bank field shown ONLY when Payment Method is Bank */}
+          {/* Bank Name field shown ONLY when Payment Method is Bank */}
           {paymentForm.paymentMethod === 'BANK' && (
-            <SearchableCombobox
-              id="recon-pay-bank"
-              label="Bank Account *"
-              required
-              placeholder={banks.length > 0 ? 'Search company bank account...' : 'No active bank accounts in company'}
-              value={paymentForm.bankAccountId}
-              options={bankComboboxOptions}
-              onChange={(val) => setPaymentForm({ ...paymentForm, bankAccountId: val })}
-              nextFocusId="recon-pay-amount"
-            />
+            <div>
+              <Input
+                id="recon-pay-bank"
+                label="Bank Name *"
+                required
+                list="recon-bank-name-suggestions"
+                placeholder="Enter bank name (e.g. UBL, HBL, MCB, Meezan Bank)"
+                value={paymentForm.bankName}
+                onChange={(e) => setPaymentForm({ ...paymentForm, bankName: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    focusFirstValidId(['recon-pay-amount']);
+                  }
+                }}
+              />
+              <datalist id="recon-bank-name-suggestions">
+                {bankNameSuggestions.map((bn) => (
+                  <option key={bn} value={bn} />
+                ))}
+              </datalist>
+            </div>
           )}
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
@@ -1863,11 +1885,12 @@ export const SalesOfficerReconciliationView: React.FC = () => {
                       </select>
                     </div>
                     {detailEditForm.paymentMethod === 'BANK' && (
-                      <SearchableCombobox
-                        label="Bank Account"
-                        value={detailEditForm.bankAccountId}
-                        options={bankComboboxOptions}
-                        onChange={(val) => setDetailEditForm({ ...detailEditForm, bankAccountId: val })}
+                      <Input
+                        label="Bank Name *"
+                        list="recon-bank-name-suggestions"
+                        placeholder="e.g. UBL, HBL, MCB"
+                        value={detailEditForm.bankName}
+                        onChange={(e) => setDetailEditForm({ ...detailEditForm, bankName: e.target.value })}
                       />
                     )}
                     <Input
