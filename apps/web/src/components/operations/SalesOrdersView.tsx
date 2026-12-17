@@ -307,8 +307,14 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
   }, [products, activeCompanyId]);
 
   const companySchemes = React.useMemo(() => {
-    return schemes;
-  }, [schemes]);
+    return schemes.filter((s) => {
+      if (activeCompanyId && activeCompanyId !== 'ALL' && s.companyId && s.companyId !== activeCompanyId) {
+        return false;
+      }
+      const st = String(s.computedStatus || s.status || 'ACTIVE').toUpperCase();
+      return !['ARCHIVED', 'CANCELLED', 'INACTIVE'].includes(st);
+    });
+  }, [schemes, activeCompanyId]);
 
   const productOptions = React.useMemo(() => {
     return companyProducts.map((p) => {
@@ -580,7 +586,11 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
 
     try {
       const targetRateListId = overrideRateListId !== undefined ? overrideRateListId : (formData.rateListId || undefined);
-      const effectiveCompanyId = activeCompanyId && activeCompanyId !== 'ALL' ? activeCompanyId : undefined;
+      const selectedDealerObj = formData.dealerId ? dealers.find((d) => d.id === formData.dealerId) : undefined;
+      const effectiveCompanyId =
+        (activeCompanyId && activeCompanyId !== 'ALL' ? activeCompanyId : undefined) ||
+        selectedDealerObj?.companyId ||
+        undefined;
       const res = await ApiClient.post<any>('/api/v1/pricing/resolve', {
         companyId: effectiveCompanyId,
         dealerId: formData.dealerId || undefined,

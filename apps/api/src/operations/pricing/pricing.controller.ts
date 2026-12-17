@@ -369,10 +369,15 @@ export class PricingController {
     @CurrentUser() user: AuthUser,
     @CurrentContext() ctx?: SecurityContext,
   ) {
+    const isAllView =
+      dto.companyId === 'ALL' ||
+      dto.companyId === 'all' ||
+      ctx?.companyId === 'ALL' ||
+      ctx?.companyId === 'all';
     const effectiveCompanyId =
-      (dto.companyId && dto.companyId !== 'ALL' ? dto.companyId : undefined) ||
-      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
-      user.companyId;
+      (dto.companyId && dto.companyId !== 'ALL' && dto.companyId !== 'all' ? dto.companyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' && ctx.companyId !== 'all' ? ctx.companyId : undefined) ||
+      (isAllView ? undefined : user.companyId);
     return this.pricingService.resolvePrice({ ...dto, companyId: effectiveCompanyId }, user);
   }
 }

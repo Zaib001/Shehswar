@@ -2480,7 +2480,11 @@ export class PricingService {
         cashDiscountPct: discountVal,
         effectiveFrom: invStart || scheme.effectiveFrom,
         effectiveTo: invEnd !== undefined ? invEnd : scheme.effectiveTo,
-        status: dto.status || scheme.status,
+        status:
+          dto.status ||
+          (String(scheme.status || '').toUpperCase() === 'EXPIRED' && (!invEnd || invEnd >= new Date())
+            ? 'ACTIVE'
+            : scheme.status),
       },
     });
 
@@ -2538,11 +2542,15 @@ export class PricingService {
    */
   async resolvePrice(dto: ResolvePriceDto, actor?: AuthUser): Promise<ResolvedPriceResult> {
     let companyId =
-      (dto.companyId && dto.companyId !== 'ALL' ? dto.companyId : undefined) ||
-      (actor?.companyId && actor.companyId !== 'ALL' ? actor.companyId : undefined);
+      dto.companyId && dto.companyId !== 'ALL' && dto.companyId !== 'all'
+        ? dto.companyId
+        : undefined;
     if (!companyId && dto.dealerId) {
       const d = await this.prisma.dealer.findUnique({ where: { id: dto.dealerId }, select: { companyId: true } });
       if (d?.companyId) companyId = d.companyId;
+    }
+    if (!companyId && actor?.companyId && actor.companyId !== 'ALL' && actor.companyId !== 'all') {
+      companyId = actor.companyId;
     }
     if (!companyId) throw new BadRequestException('Company ID is required for price resolution');
 
@@ -2633,20 +2641,45 @@ export class PricingService {
       const schemeRecord = await this.prisma.pricingScheme.findFirst({
         where: {
           id: dto.requestedSchemeId,
-          companyId,
-          status: { in: ['ACTIVE', 'SCHEDULED'] },
         },
-        include: { schemeTypeRef: true },
+        include: {
+          schemeTypeRef: true,
+          company: { select: { id: true, name: true, code: true } },
+        },
       });
 
       if (!schemeRecord) {
         this.logger.warn(
-          `[resolvePrice] Scheme not found or inactive in company=${companyId} schemeId=${dto.requestedSchemeId} productId=${product.id}`,
+          `[resolvePrice] Scheme ID not found: company=${companyId} schemeId=${dto.requestedSchemeId} productId=${product.id}`,
         );
         return buildNotFoundResponse(
           'No applicable rate found for this product under the selected scheme.',
           undefined,
-          'Scheme is inactive or not in active company',
+          'Selected scheme no longer exists',
+        );
+      }
+
+      // Enforce strict company isolation: NEVER allow Parent Company or other company's scheme in active company
+      if (schemeRecord.companyId !== companyId) {
+        this.logger.warn(
+          `[resolvePrice] Scheme company mismatch: scheme=${schemeRecord.code} belongs to ${schemeRecord.company?.name || schemeRecord.companyId}, active company=${companyId}`,
+        );
+        return buildNotFoundResponse(
+          'No applicable rate found for this product under the selected scheme.',
+          schemeRecord,
+          `Scheme "${schemeRecord.shortCode || schemeRecord.code}" belongs to ${schemeRecord.company?.name || 'another company'}, not the active company`,
+        );
+      }
+
+      const rawStatus = String(schemeRecord.status || 'ACTIVE').trim().toUpperCase();
+      if (['INACTIVE', 'ARCHIVED', 'CANCELLED', 'DRAFT'].includes(rawStatus)) {
+        this.logger.warn(
+          `[resolvePrice] Scheme status blocked: scheme=${schemeRecord.code} status=${rawStatus} company=${companyId}`,
+        );
+        return buildNotFoundResponse(
+          'No applicable rate found for this product under the selected scheme.',
+          schemeRecord,
+          `Scheme "${schemeRecord.shortCode || schemeRecord.code}" status is ${rawStatus}`,
         );
       }
 
@@ -2715,6 +2748,12 @@ export class PricingService {
             `Scheme "${schemeRecord.shortCode || schemeRecord.code}" ended on ${endIso}, order date is ${ordIso}`,
           );
         }
+      } else if (rawStatus === 'EXPIRED') {
+        return buildNotFoundResponse(
+          'No applicable rate found for this product under the selected scheme.',
+          schemeRecord,
+          `Scheme "${schemeRecord.shortCode || schemeRecord.code}" is marked EXPIRED`,
+        );
       }
 
       resolvedScheme = schemeRecord;
