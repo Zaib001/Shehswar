@@ -917,6 +917,13 @@ export class PricingService {
         if (dto.effectiveFrom) versionUpdateData.effectiveFrom = new Date(dto.effectiveFrom);
         if (dto.effectiveTo !== undefined) versionUpdateData.effectiveTo = dto.effectiveTo ? new Date(dto.effectiveTo) : null;
         if (dto.notes !== undefined) versionUpdateData.notes = dto.notes;
+        const resultingStatus = String(dto.status || rateList.status || '').toUpperCase();
+        if (resultingStatus === 'ACTIVE' && String(activeVersion.status || '').toUpperCase() !== 'ACTIVE') {
+          versionUpdateData.status = 'ACTIVE';
+          if (!activeVersion.publishedAt) {
+            versionUpdateData.publishedAt = new Date();
+          }
+        }
 
         if (Object.keys(versionUpdateData).length > 0) {
           await tx.rateListVersion.update({
@@ -2496,6 +2503,41 @@ export class PricingService {
         schemeShortCode: dto.shortCode !== undefined ? (dto.shortCode ? dto.shortCode.trim().toUpperCase() : null) : scheme.shortCode,
       },
     });
+
+    // When a Scheme is activated, also activate its attached DRAFT Rate Lists and their DRAFT versions
+    // so Sale Order price resolution immediately picks up the scheme's rate list without leaving it stranded in DRAFT.
+    const nextSchemeStatus = String(
+      dto.status ||
+        (String(scheme.status || '').toUpperCase() === 'EXPIRED' && (!invEnd || invEnd >= new Date())
+          ? 'ACTIVE'
+          : scheme.status || ''),
+    ).toUpperCase();
+
+    if (nextSchemeStatus === 'ACTIVE') {
+      const draftRateLists = await this.prisma.rateList.findMany({
+        where: {
+          companyId: scheme.companyId,
+          status: 'DRAFT',
+          OR: [
+            { schemeId: id },
+            ...(scheme.baseRateListId ? [{ id: scheme.baseRateListId }] : []),
+          ],
+        },
+        select: { id: true },
+      });
+
+      if (draftRateLists.length > 0) {
+        const draftIds = draftRateLists.map((r) => r.id);
+        await this.prisma.rateList.updateMany({
+          where: { id: { in: draftIds } },
+          data: { status: 'ACTIVE' },
+        });
+        await this.prisma.rateListVersion.updateMany({
+          where: { rateListId: { in: draftIds }, status: 'DRAFT' },
+          data: { status: 'ACTIVE', publishedAt: new Date() },
+        });
+      }
+    }
 
     return this.getPricingSchemeById(id, actor.companyId);
   }

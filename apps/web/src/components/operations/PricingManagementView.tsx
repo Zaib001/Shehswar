@@ -355,6 +355,7 @@ export const PricingManagementView: React.FC = () => {
     priority: 10,
     effectiveFrom: new Date().toISOString().split('T')[0],
     effectiveTo: '',
+    status: 'ACTIVE',
     notes: 'Initial Published Version',
   });
   const [rateListItems, setRateListItems] = useState<any[]>([]);
@@ -846,6 +847,50 @@ export const PricingManagementView: React.FC = () => {
    * Primary User Flow:
    * Click "+ Create Rate List" -> Select Scheme First -> Auto Load Finished Products
    */
+  const handleActivateRateList = async (rl: any) => {
+    try {
+      const effectiveCompId = activeCompanyId || activeCompany?.id;
+      await ApiClient.put(`/api/v1/pricing/rate-lists/${rl.id}`, {
+        companyId: effectiveCompId || undefined,
+        status: 'ACTIVE',
+      });
+      showToast({
+        title: 'Rate List Activated',
+        message: `Rate list '${rl.code || rl.name}' is now ACTIVE and live for Sale Orders.`,
+        type: 'success',
+      });
+      loadData();
+    } catch (err: any) {
+      showToast({
+        title: 'Activation Failed',
+        message: err?.message || 'Failed to activate rate list.',
+        type: 'error',
+      });
+    }
+  };
+
+  const handleActivateScheme = async (sc: any) => {
+    try {
+      const effectiveCompId = activeCompanyId || activeCompany?.id;
+      await ApiClient.put(`/api/v1/pricing/schemes/${sc.id}`, {
+        companyId: effectiveCompId || undefined,
+        status: 'ACTIVE',
+      });
+      showToast({
+        title: 'Scheme Activated',
+        message: `Scheme '${sc.shortCode || sc.name}' (and any attached Draft Rate List) is now ACTIVE.`,
+        type: 'success',
+      });
+      loadData();
+    } catch (err: any) {
+      showToast({
+        title: 'Activation Failed',
+        message: err?.message || 'Failed to activate scheme.',
+        type: 'error',
+      });
+    }
+  };
+
   const handleOpenCreateRateList = (preselectedSchemeId?: string) => {
     setEditingRateList(null);
     setRateListForm({
@@ -864,6 +909,7 @@ export const PricingManagementView: React.FC = () => {
       priority: 10,
       effectiveFrom: new Date().toISOString().split('T')[0],
       effectiveTo: '',
+      status: 'ACTIVE',
       notes: 'Initial Published Version',
     });
     const effectiveCompId = activeCompanyId || activeCompany?.id;
@@ -968,6 +1014,7 @@ export const PricingManagementView: React.FC = () => {
         priority: rl.priority ?? 10,
         effectiveFrom: effFrom || '',
         effectiveTo: effTo || '',
+        status: rl.status || 'ACTIVE',
         notes: activeVersion.notes || '',
       });
 
@@ -1456,6 +1503,7 @@ export const PricingManagementView: React.FC = () => {
         priority: rateListForm.priority,
         effectiveFrom: rateListForm.effectiveFrom,
         effectiveTo: rateListForm.effectiveTo || undefined,
+        status: rateListForm.status || 'ACTIVE',
         notes: rateListForm.notes,
         items: rateListItems.map((it) => ({
           finishedProductId: it.finishedProductId,
@@ -1745,13 +1793,13 @@ export const PricingManagementView: React.FC = () => {
         prev.map((it, idx) =>
           idx === existsIdx
             ? {
-                ...it,
-                baseRate,
-                discountPercent,
-                schemeRate,
-                rateType: discountPercent > 0 ? 'DISCOUNT' : it.rateType || 'DIRECT',
-                minAllowedRate: Math.round((schemeRate || baseRate) * 0.8),
-              }
+              ...it,
+              baseRate,
+              discountPercent,
+              schemeRate,
+              rateType: discountPercent > 0 ? 'DISCOUNT' : it.rateType || 'DIRECT',
+              minAllowedRate: Math.round((schemeRate || baseRate) * 0.8),
+            }
             : it,
         ),
       );
@@ -2361,6 +2409,17 @@ export const PricingManagementView: React.FC = () => {
                         </td>
                         <td style={{ padding: '14px 16px', textAlign: 'right' }}>
                           <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
+                            {canEditPricing && String(rl.status || '').toUpperCase() !== 'ACTIVE' && (
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={() => handleActivateRateList(rl)}
+                                title="Activate this Rate List for Sale Orders"
+                                style={{ backgroundColor: '#059669', borderColor: '#059669', color: '#ffffff' }}
+                              >
+                                <IconCheck size={14} /> Activate
+                              </Button>
+                            )}
                             {canEditPricing && (
                               <Button
                                 variant="secondary"
@@ -2620,6 +2679,17 @@ export const PricingManagementView: React.FC = () => {
                         </td>
                         <td style={{ padding: '14px 16px', textAlign: 'right' }}>
                           <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
+                            {canEditPricing && String(status || '').toUpperCase() !== 'ACTIVE' && (
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={() => handleActivateScheme(sc)}
+                                title="Activate this Scheme (and any attached Draft Rate List)"
+                                style={{ backgroundColor: '#059669', borderColor: '#059669', color: '#ffffff' }}
+                              >
+                                <IconCheck size={14} /> Activate
+                              </Button>
+                            )}
                             {canEditPricing && (
                               <Button variant="secondary" size="sm" onClick={() => handleOpenEditScheme(sc)} title="Edit Scheme">
                                 <IconEdit size={14} /> Edit
@@ -3535,6 +3605,23 @@ export const PricingManagementView: React.FC = () => {
                     }
                   }
                 }}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: '12px', fontWeight: 700, display: 'block', marginBottom: '4px' }}>
+                Status
+              </label>
+              <Select
+                value={rateListForm.status || 'ACTIVE'}
+                onChange={(valOrEvent: any) => {
+                  const val = typeof valOrEvent === 'string' ? valOrEvent : valOrEvent?.target?.value || 'ACTIVE';
+                  setRateListForm({ ...rateListForm, status: val });
+                }}
+                options={[
+                  { value: 'ACTIVE', label: 'Active' },
+                  { value: 'DRAFT', label: 'Draft' },
+                  { value: 'INACTIVE', label: 'Inactive' },
+                ]}
               />
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingTop: '20px' }}>
