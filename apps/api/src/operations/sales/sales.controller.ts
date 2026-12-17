@@ -727,8 +727,19 @@ export class SalesReturnsController {
 
   @Post()
   @RequireAnyPermission('invoice:create', 'sales_order:create', 'accounting:create')
-  async create(@Body() dto: CreateSalesReturnDto, @CurrentUser() user: AuthUser) {
-    return this.salesService.createSalesReturn(dto, user);
+  async create(
+    @Body() dto: CreateSalesReturnDto,
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+  ) {
+    const effectiveCompanyId =
+      (dto.companyId && dto.companyId !== 'ALL' ? dto.companyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.createSalesReturn(
+      { ...dto, companyId: effectiveCompanyId },
+      user,
+    );
   }
 
   @Post(':id/post')

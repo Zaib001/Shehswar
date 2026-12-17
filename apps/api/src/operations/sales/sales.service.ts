@@ -4019,7 +4019,7 @@ export class SalesService {
     }
   }
 
-  private async executeSalesReturnInventoryPostingInTx(tx: any, sr: any) {
+  private async executeSalesReturnInventoryPostingInTx(tx: any, sr: any, batchAdjustments?: Array<{ batchId?: string; quantity: number }>) {
     const existingStock = await tx.stockLedgerEntry.count({
       where: {
         companyId: sr.companyId,
@@ -4034,9 +4034,10 @@ export class SalesService {
       );
     }
 
-    for (const item of sr.items || []) {
+    for (let idx = 0; idx < (sr.items || []).length; idx++) {
+      const item = sr.items[idx];
       if (item.finishedProductId) {
-        await this.inventoryService.applyMovement(tx, {
+        const move = await this.inventoryService.applyMovement(tx, {
           organizationId: sr.organizationId,
           companyId: sr.companyId,
           warehouseId: sr.warehouseId,
@@ -4048,29 +4049,74 @@ export class SalesService {
           referenceNumber: sr.voucherNumber,
           notes: sr.reason ?? 'Sales return',
         });
+        if ((move as any)?.ledgerEntry?.id) {
+          await tx.stockLedgerEntry.update({
+            where: { id: (move as any).ledgerEntry.id },
+            data: { salesReturnId: sr.id },
+          });
+        }
+      }
+
+      // Restore quantified batch stock if a batch was specified on the return line
+      const batchId = batchAdjustments?.[idx]?.batchId;
+      if (batchId) {
+        const batch = await tx.productBatch.findUnique({ where: { id: batchId } });
+        if (batch && (Number(batch.initialQuantity || 0) > 0 || Number(batch.availableQuantity || 0) > 0)) {
+          await tx.productBatch.update({
+            where: { id: batch.id },
+            data: { availableQuantity: { increment: Number(item.quantity) } },
+          });
+        }
       }
     }
   }
 
   async createSalesReturn(dto: CreateSalesReturnDto, actor: AuthUser) {
     const organizationId = dto.organizationId || actor.organizationId;
-    const companyId = dto.companyId || actor.companyId;
+    let companyId = dto.companyId && dto.companyId !== 'ALL' ? dto.companyId : actor.companyId;
     const postImmediately = dto.postImmediately !== false;
 
-    const dealer = await this.prisma.dealer.findFirst({ where: { id: dto.dealerId, companyId } });
-    if (!dealer) throw new NotFoundException('Dealer not found');
+    let dealer = await this.prisma.dealer.findFirst({ where: { id: dto.dealerId, companyId } });
+    if (!dealer) {
+      // Allow parent/super admin resolving dealer within allowed company scope
+      const allowedCompanyIds = await this.resolveAllowedCompanyIds(companyId);
+      dealer = await this.prisma.dealer.findFirst({
+        where: {
+          id: dto.dealerId,
+          ...(allowedCompanyIds.length > 0 ? { companyId: { in: allowedCompanyIds } } : { organizationId }),
+        },
+      });
+      if (dealer) {
+        companyId = dealer.companyId;
+      }
+    }
+    if (!dealer) throw new NotFoundException('Dealer not found in active company');
+
+    const warehouse = await this.prisma.warehouse.findFirst({
+      where: { id: dto.warehouseId, companyId },
+    });
+    if (!warehouse) {
+      const anyWh = await this.prisma.warehouse.findUnique({
+        where: { id: dto.warehouseId },
+      });
+      if (!anyWh) throw new NotFoundException('Receiving warehouse not found');
+    }
+
+    if (!Array.isArray(dto.items) || dto.items.length === 0) {
+      throw new BadRequestException('At least one returned product line is required');
+    }
+
+    const headerCommPct = Number(dto.returnCommissionPercent ?? 0);
+    if (isNaN(headerCommPct) || headerCommPct < 0 || headerCommPct > 100) {
+      throw new BadRequestException('Return commission percentage must be between 0% and 100%.');
+    }
+    const headerCommPctDec = new Decimal(headerCommPct);
 
     const voucherNumber = await this.documentNumbering.getNextDocumentNumber({
       organizationId,
       companyId,
       documentType: 'SRET',
     });
-
-    const netAmountDec = dto.items.reduce(
-      (sum: Decimal, i: any) => sum.plus(new Decimal(i.netAmount || 0)),
-      new Decimal(0),
-    );
-    const netAmount = Number(netAmountDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2));
 
     const parsedDate = dto.returnDate ? new Date(dto.returnDate) : new Date();
     const returnDate = isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
@@ -4120,6 +4166,10 @@ export class SalesService {
       }
     }
 
+    let totalGrossBeforeCommDec = new Decimal(0);
+    let totalCommissionDec = new Decimal(0);
+    let totalNetDec = new Decimal(0);
+
     const resolvedItems = await Promise.all(
       dto.items.map(async (item: any) => {
         let fId = item.finishedProductId ?? null;
@@ -4129,12 +4179,62 @@ export class SalesService {
           });
           if (match) fId = match.id;
         }
+        const qtyDec = new Decimal(item.quantity || 0);
+        if (qtyDec.lessThanOrEqualTo(0)) {
+          throw new BadRequestException(`Return quantity must be greater than 0 for "${item.productName || 'item'}".`);
+        }
+
+        const itemCommPctRaw = item.returnCommissionPercent !== undefined && item.returnCommissionPercent !== null
+          ? Number(item.returnCommissionPercent)
+          : headerCommPct;
+        if (isNaN(itemCommPctRaw) || itemCommPctRaw < 0 || itemCommPctRaw > 100) {
+          throw new BadRequestException('Return commission percentage must be between 0% and 100%.');
+        }
+        const itemCommPctDec = new Decimal(itemCommPctRaw);
+
+        // Compute net unit rate (before commission) from rate or baseRate + discountPercent
+        let unitRateDec = new Decimal(item.rate ?? 0);
+        if (unitRateDec.lessThanOrEqualTo(0) && Number(item.baseRate || 0) > 0) {
+          const baseDec = new Decimal(item.baseRate);
+          const discPctDec = new Decimal(item.discountPercent || 0);
+          unitRateDec = baseDec.minus(baseDec.mul(discPctDec).div(100));
+        }
+
+        const lineBeforeCommDec = unitRateDec.greaterThan(0)
+          ? qtyDec.mul(unitRateDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+          : new Decimal(item.netAmount || 0).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        const lineCommDec = lineBeforeCommDec.mul(itemCommPctDec).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        const lineNetDec = lineBeforeCommDec.minus(lineCommDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+        totalGrossBeforeCommDec = totalGrossBeforeCommDec.plus(lineBeforeCommDec);
+        totalCommissionDec = totalCommissionDec.plus(lineCommDec);
+        totalNetDec = totalNetDec.plus(lineNetDec);
+
+        const effectiveRateAfterComm = qtyDec.greaterThan(0)
+          ? Number(lineNetDec.div(qtyDec).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4))
+          : Number(unitRateDec.toFixed(4));
+
         return {
           ...item,
           finishedProductId: fId,
+          quantity: Number(qtyDec.toFixed(4)),
+          rate: itemCommPctDec.greaterThan(0) ? effectiveRateAfterComm : Number(unitRateDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4)),
+          netAmount: Number(lineNetDec.toFixed(2)),
         };
       }),
     );
+
+    const netAmount = Number(totalNetDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2));
+    if (netAmount <= 0) {
+      throw new BadRequestException('Net sales return credit amount must be greater than zero.');
+    }
+
+    const baseReason = (dto.reason || dto.notes || '').trim();
+    const commAuditSuffix =
+      totalCommissionDec.greaterThan(0)
+        ? `Return Commission: ${headerCommPctDec.toString()}% (-PKR ${Number(totalCommissionDec.toFixed(2)).toLocaleString()})`
+        : '';
+    const finalReason = [baseReason, commAuditSuffix].filter(Boolean).join(' | ') || null;
 
     return this.transactionService.runInTransaction(async (tx) => {
       const now = new Date();
@@ -4158,7 +4258,7 @@ export class SalesService {
           postingMode: postImmediately ? (dto.postingMode || 'NORMAL') : null,
           createdById: actor.id,
           netAmount,
-          reason: dto.reason ?? null,
+          reason: finalReason,
           postedAt: postImmediately ? now : null,
           items: {
             create: resolvedItems.map((item: any) => ({
@@ -4175,7 +4275,11 @@ export class SalesService {
       });
 
       if (postImmediately) {
-        await this.executeSalesReturnInventoryPostingInTx(tx, sr);
+        await this.executeSalesReturnInventoryPostingInTx(
+          tx,
+          sr,
+          resolvedItems.map((i: any) => ({ batchId: i.batchId, quantity: Number(i.quantity) })),
+        );
         await this.executeSalesReturnFinancialPostingInTx(tx, sr, actor, { mode: 'NORMAL' });
         await this.recordPostingAudit(tx, {
           organizationId,
@@ -4192,11 +4296,17 @@ export class SalesService {
           previousInventoryStatus: 'PENDING',
           newInventoryStatus: 'POSTED',
           actor,
-          reason: dto.reason ?? 'Sales return created & posted',
+          reason: finalReason ?? 'Sales return created & posted',
         });
       }
 
-      return sr;
+      return {
+        ...sr,
+        grossAmount: Number(totalGrossBeforeCommDec.toFixed(2)),
+        returnCommissionPercent: headerCommPct,
+        returnCommissionAmount: Number(totalCommissionDec.toFixed(2)),
+        netAmount,
+      };
     });
   }
 
@@ -4643,7 +4753,7 @@ export class SalesService {
       this.prisma.salesReturn.findMany({
         where,
         include: {
-          dealer: { select: { id: true, name: true, code: true } },
+          dealer: { select: { id: true, name: true, code: true, address: true, city: true } },
           warehouse: { select: { id: true, name: true, code: true } },
           items: true,
         },

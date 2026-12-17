@@ -310,13 +310,23 @@ export interface CreateSalesReturnDto {
   returnDate?: string;
   reason?: string;
   notes?: string;
+  returnCommissionPercent?: number;
+  returnCommissionAmount?: number;
   postImmediately?: boolean;
   postingMode?: PostingMode | string;
   items: {
     finishedProductId?: string;
+    batchId?: string;
+    batchNumber?: string;
+    schemeId?: string;
+    schemeCode?: string;
     productName: string;
     quantity: number;
+    baseRate?: number;
+    discountPercent?: number;
+    discountAmount?: number;
     rate: number;
+    returnCommissionPercent?: number;
     netAmount: number;
   }[];
 }
