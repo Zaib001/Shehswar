@@ -330,24 +330,31 @@ export const SalesReturnsView: React.FC = () => {
     });
   };
 
-  // Authoritative Scheme -> Rate List price resolution (mirrors Sale Order)
+  // Authoritative Scheme -> Rate List price resolution (exact mirror of Sale Order)
   const resolveLinePrice = async (
     idx: number,
     prodId: string,
     qty: number,
     schemeId?: string,
   ) => {
-    if (!prodId || !schemeId) return;
+    const effectiveSchemeId = schemeId ? String(schemeId).trim() : undefined;
+    if (!prodId || !effectiveSchemeId) return;
     try {
-      const payload: any = {
+      const selectedDealerObj = formDealerId ? dealers.find((d) => d.id === formDealerId) : undefined;
+      const effectiveCompanyId =
+        activeCompanyId ||
+        selectedDealerObj?.companyId ||
+        undefined;
+      const res = await ApiClient.post<any>('/api/v1/pricing/resolve', {
+        companyId: effectiveCompanyId,
+        dealerId: formDealerId || undefined,
         finishedProductId: prodId,
         quantity: Number(qty) || 1,
-        dealerId: formDealerId || undefined,
-        schemeId,
+        paymentTerm: 'CASH',
+        pricingPhase: 'INVOICE',
+        requestedSchemeId: effectiveSchemeId,
         orderDate: returnDate || getLocalTodayIso(),
-      };
-      if (activeCompanyId) payload.companyId = activeCompanyId;
-      const res = await ApiClient.post<any>('/api/v1/pricing/resolve', payload);
+      });
       const r = res.data?.data || res.data;
       if (!r) return;
 
@@ -359,8 +366,14 @@ export const SalesReturnsView: React.FC = () => {
         if (r.rateFound === false) {
           next[idx] = {
             ...row,
+            baseRate: 0,
+            unitPrice: 0,
+            discountPercent: 0,
+            discountAmount: 0,
+            totalPrice: 0,
             rateFound: false,
             pricingError: r.reason || r.errorMessage || 'No applicable rate found for this product under the selected scheme.',
+            isManualOverride: false,
           };
           return next;
         }
@@ -368,7 +381,7 @@ export const SalesReturnsView: React.FC = () => {
         const baseRate = Number(r.baseRate ?? 0);
         const discPct = Number(r.discountPercent ?? 0);
         const discPerUnit = Number(r.discountAmount ?? Math.round((baseRate * discPct / 100) * 100) / 100);
-        const netUnit = Number(r.netUnitRate ?? Math.max(0, Math.round((baseRate - discPerUnit) * 100) / 100));
+        const netUnit = Number(r.finalUnitRate ?? r.netUnitRate ?? Math.max(0, Math.round((baseRate - discPerUnit) * 100) / 100));
         const rowQty = Number(row.quantity) || 1;
         const lineTotal = Math.round((rowQty * netUnit + Number.EPSILON) * 100) / 100;
 
@@ -379,7 +392,7 @@ export const SalesReturnsView: React.FC = () => {
           discountAmount: discPerUnit,
           unitPrice: netUnit,
           totalPrice: lineTotal,
-          schemeCode: r.schemeShortCode || row.schemeCode,
+          schemeCode: r.schemeShortCode || r.schemeCode || row.schemeCode,
           rateFound: true,
           pricingError: undefined,
           isManualOverride: false,
