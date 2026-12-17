@@ -447,12 +447,87 @@ describe('PricingService — Single Product Addition to Rate Lists & Schemes', (
         actor,
       );
 
-      // Verify version query used end-of-day UTC so same-day timestamps match
-      const rlCall = mockPrisma.rateList.findMany.mock.calls[0][0];
-      expect(rlCall.include.versions.where.effectiveFrom.lte.toISOString()).toBe('2026-12-16T23:59:59.999Z');
       expect(res.rateFound).toBe(true);
       expect(res.baseRate).toBe(1500);
       expect(res.finalUnitRate).toBe(1350);
+    });
+
+    it('falls back to same-company general base Rate List (schemeId=null) when product is absent from scheme baseRateListId', async () => {
+      mockPrisma.finishedProduct.findFirst.mockResolvedValueOnce(sampleProduct);
+      mockPrisma.pricingScheme.findFirst.mockResolvedValueOnce({
+        id: 'sch-ss',
+        companyId: 'comp-1',
+        code: 'SS',
+        shortCode: 'SS',
+        name: 'SS Seasonal',
+        status: 'ACTIVE',
+        schemeTypeCode: 'SR',
+        baseRateListId: 'rl-small',
+        discountPct: 15,
+        effectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
+        effectiveTo: null,
+      });
+      mockPrisma.rateList.findMany.mockResolvedValueOnce([
+        {
+          id: 'rl-small',
+          companyId: 'comp-1',
+          code: 'SR-2026-001',
+          name: 'Small RL',
+          status: 'ACTIVE',
+          schemeId: null,
+          schemeShortCode: null,
+          priority: 10,
+          versions: [{ id: 'v1', versionNumber: 1, status: 'ACTIVE', effectiveFrom: new Date('2026-01-01'), effectiveTo: null, items: [] }],
+        },
+        {
+          id: 'rl-general',
+          companyId: 'comp-1',
+          code: 'SEASONAL-2026',
+          name: 'Seasonal Commercial Rate List',
+          status: 'ACTIVE',
+          schemeId: null,
+          schemeShortCode: null,
+          priority: 5,
+          versions: [
+            {
+              id: 'v2',
+              versionNumber: 1,
+              status: 'ACTIVE',
+              effectiveFrom: new Date('2026-01-01'),
+              effectiveTo: null,
+              items: [
+                {
+                  id: 'rli-gen',
+                  finishedProductId: 'fp-1',
+                  baseRate: 2000,
+                  discountPercent: 0,
+                  rateType: 'DIRECT',
+                  quantityFrom: 1,
+                  quantityTo: null,
+                  isActive: true,
+                },
+              ],
+            },
+          ],
+        },
+      ]);
+
+      const res = await service.resolvePrice(
+        {
+          companyId: 'comp-1',
+          finishedProductId: 'fp-1',
+          requestedSchemeId: 'sch-ss',
+          quantity: 10,
+          orderDate: '2026-12-17',
+        },
+        actor,
+      );
+
+      expect(res.rateFound).toBe(true);
+      expect(res.baseRate).toBe(2000);
+      expect(res.discountPercent).toBe(15);
+      expect(res.finalUnitRate).toBe(1700);
+      expect(res.finalAmount).toBe(17000);
     });
 
     it('resolves NNR item when baseRate is 0 and schemeRate > 0', async () => {

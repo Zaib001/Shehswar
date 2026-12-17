@@ -85,6 +85,16 @@ export class PricingService {
     });
 
     if (count === 0) {
+      let resolvedOrgId = organizationId;
+      if (!resolvedOrgId) {
+        const comp = await this.prisma.company.findUnique({
+          where: { id: companyId },
+          select: { organizationId: true },
+        });
+        resolvedOrgId = comp?.organizationId || '';
+      }
+      if (!resolvedOrgId) return;
+
       const defaults = [
         { roleCode: 'SALES_OFFICER', maxDiscountPct: 5.0, canSetNetRate: false, canApplySpecialRate: false, canApproveOwnOverride: false, requiresApproval: true },
         { roleCode: 'AREA_MANAGER', maxDiscountPct: 15.0, canSetNetRate: false, canApplySpecialRate: true, canApproveOwnOverride: false, requiresApproval: true },
@@ -93,21 +103,25 @@ export class PricingService {
       ];
 
       for (const def of defaults) {
-        await this.prisma.pricingAuthorityLimit.create({
-          data: {
-            id: uuidv7(),
-            organizationId,
-            companyId,
-            roleCode: def.roleCode,
-            maxDiscountPct: def.maxDiscountPct,
-            canSetNetRate: def.canSetNetRate,
-            canApplySpecialRate: def.canApplySpecialRate,
-            canApproveOwnOverride: def.canApproveOwnOverride,
-            requiresApproval: def.requiresApproval,
-            companyScope: 'COMPANY',
-            status: 'ACTIVE',
-          },
-        });
+        try {
+          await this.prisma.pricingAuthorityLimit.create({
+            data: {
+              id: uuidv7(),
+              organizationId: resolvedOrgId,
+              companyId,
+              roleCode: def.roleCode,
+              maxDiscountPct: def.maxDiscountPct,
+              canSetNetRate: def.canSetNetRate,
+              canApplySpecialRate: def.canApplySpecialRate,
+              canApproveOwnOverride: def.canApproveOwnOverride,
+              requiresApproval: def.requiresApproval,
+              companyScope: 'COMPANY',
+              status: 'ACTIVE',
+            },
+          });
+        } catch {
+          // Concurrent request already seeded this company's default authority limit
+        }
       }
     }
   }
@@ -2575,7 +2589,7 @@ export class PricingService {
       }
     }
 
-    const buildNotFoundResponse = (message: string, scheme?: any): ResolvedPriceResult => ({
+    const buildNotFoundResponse = (message: string, scheme?: any, detail?: string): ResolvedPriceResult => ({
       rateFound: false,
       errorMessage: message,
       finishedProductId: product.id,
@@ -2600,7 +2614,7 @@ export class PricingService {
       approvalRequired: false,
       isCustomRate: false,
       isAuthorized: false,
-      reason: message,
+      reason: detail ? `${message} (${detail})` : message,
       commercialCondition: dto.requestedCondition || scheme?.name || undefined,
     });
 
@@ -2629,7 +2643,11 @@ export class PricingService {
         this.logger.warn(
           `[resolvePrice] Scheme not found or inactive in company=${companyId} schemeId=${dto.requestedSchemeId} productId=${product.id}`,
         );
-        return buildNotFoundResponse('No applicable rate found for this product under the selected scheme.');
+        return buildNotFoundResponse(
+          'No applicable rate found for this product under the selected scheme.',
+          undefined,
+          'Scheme is inactive or not in active company',
+        );
       }
 
       // Validate scheme validity window for orderDate / invoiceDate.
@@ -2671,19 +2689,31 @@ export class PricingService {
       if (validStart) {
         const startDay = toUtcDayStart(new Date(validStart));
         if (orderDayEnd < startDay) {
+          const startIso = startDay.toISOString().split('T')[0];
+          const ordIso = orderDayStart.toISOString().split('T')[0];
           this.logger.warn(
-            `[resolvePrice] Order date ${orderDayStart.toISOString()} before scheme start ${startDay.toISOString()} (scheme=${schemeRecord.code})`,
+            `[resolvePrice] Order date ${ordIso} before scheme start ${startIso} (scheme=${schemeRecord.code})`,
           );
-          return buildNotFoundResponse('No applicable rate found for this product under the selected scheme.', schemeRecord);
+          return buildNotFoundResponse(
+            'No applicable rate found for this product under the selected scheme.',
+            schemeRecord,
+            `Scheme "${schemeRecord.shortCode || schemeRecord.code}" starts on ${startIso}, order date is ${ordIso}`,
+          );
         }
       }
       if (validEnd) {
         const endDay = toUtcDayEnd(new Date(validEnd));
         if (orderDayStart > endDay) {
+          const endIso = endDay.toISOString().split('T')[0];
+          const ordIso = orderDayStart.toISOString().split('T')[0];
           this.logger.warn(
-            `[resolvePrice] Order date ${orderDayStart.toISOString()} after scheme end ${endDay.toISOString()} (scheme=${schemeRecord.code})`,
+            `[resolvePrice] Order date ${ordIso} after scheme end ${endIso} (scheme=${schemeRecord.code})`,
           );
-          return buildNotFoundResponse('No applicable rate found for this product under the selected scheme.', schemeRecord);
+          return buildNotFoundResponse(
+            'No applicable rate found for this product under the selected scheme.',
+            schemeRecord,
+            `Scheme "${schemeRecord.shortCode || schemeRecord.code}" ended on ${endIso}, order date is ${ordIso}`,
+          );
         }
       }
 
@@ -2703,13 +2733,20 @@ export class PricingService {
       if (resolvedScheme.code && resolvedScheme.code !== resolvedScheme.shortCode) {
         rlOrConditions.push({ schemeShortCode: { equals: resolvedScheme.code, mode: 'insensitive' } });
       }
+      if (resolvedScheme.name) {
+        rlOrConditions.push({ schemeName: { equals: resolvedScheme.name, mode: 'insensitive' } });
+      }
       if (targetRateListId) {
         rlOrConditions.push({ id: targetRateListId });
       }
+      // Also allow company's own ACTIVE general/unlinked base rate lists (schemeId: null, schemeShortCode: null)
+      // as lowest-priority fallback ONLY within the same active company (NEVER parent company, NEVER another scheme's list)
+      rlOrConditions.push({ AND: [{ schemeId: null }, { schemeShortCode: null }] });
     } else if (targetRateListId) {
       rlOrConditions.push({ id: targetRateListId });
     }
 
+    let diagnosticDetail = '';
     if (rlOrConditions.length > 0) {
       // Deterministic priority + creation order; only ACTIVE rate lists & valid non-expired ACTIVE versions
       const candidateRateLists = await this.prisma.rateList.findMany({
@@ -2724,12 +2761,17 @@ export class PricingService {
           versions: {
             where: {
               status: 'ACTIVE',
-              effectiveFrom: { lte: orderDayEnd },
             },
             orderBy: { versionNumber: 'desc' },
             include: {
               items: {
-                where: { finishedProductId: product.id, isActive: true },
+                where: {
+                  isActive: true,
+                  OR: [
+                    { finishedProductId: product.id },
+                    ...(product.productCode ? [{ finishedProduct: { productCode: product.productCode, companyId } }] : []),
+                  ],
+                },
                 orderBy: { quantityFrom: 'desc' },
               },
             },
@@ -2738,27 +2780,38 @@ export class PricingService {
       });
 
       const matchesShortCode = (rl: any, sc: any) => {
-        if (!rl?.schemeShortCode || !sc) return false;
-        const rlSc = String(rl.schemeShortCode).trim().toLowerCase();
-        return (
-          (sc.shortCode && rlSc === String(sc.shortCode).trim().toLowerCase()) ||
-          (sc.code && rlSc === String(sc.code).trim().toLowerCase())
-        );
+        if (!sc) return false;
+        if (rl?.schemeShortCode) {
+          const rlSc = String(rl.schemeShortCode).trim().toLowerCase();
+          if (
+            (sc.shortCode && rlSc === String(sc.shortCode).trim().toLowerCase()) ||
+            (sc.code && rlSc === String(sc.code).trim().toLowerCase())
+          ) {
+            return true;
+          }
+        }
+        if (rl?.schemeName && sc.name && String(rl.schemeName).trim().toLowerCase() === String(sc.name).trim().toLowerCase()) {
+          return true;
+        }
+        return false;
       };
 
       // Deterministic preference:
-      // 3) Dedicated Rate List directly linked via rl.schemeId === resolvedScheme.id
-      // 2) Scheme's configured baseRateListId
-      // 1) Scheme shortCode match
-      // 0) Explicitly requested compatible rateListId
+      // 4) Dedicated Rate List directly linked via rl.schemeId === resolvedScheme.id
+      // 3) Scheme's configured baseRateListId
+      // 2) Scheme shortCode / schemeName match
+      // 1) Explicitly requested compatible rateListId
+      // 0) Same-company general/base rate list (schemeId: null & schemeShortCode: null)
       // Tie-break by priority DESC, versionNumber DESC
       const scoreRateList = (rl: any) => {
         if (resolvedScheme) {
-          if (rl.schemeId === resolvedScheme.id) return 3;
-          if (resolvedScheme.baseRateListId && rl.id === resolvedScheme.baseRateListId) return 2;
-          if (matchesShortCode(rl, resolvedScheme)) return 1;
+          if (rl.schemeId === resolvedScheme.id) return 4;
+          if (resolvedScheme.baseRateListId && rl.id === resolvedScheme.baseRateListId) return 3;
+          if (matchesShortCode(rl, resolvedScheme)) return 2;
         }
-        return targetRateListId && rl.id === targetRateListId ? 0 : -1;
+        if (targetRateListId && rl.id === targetRateListId) return 1;
+        if (!rl.schemeId && !rl.schemeShortCode) return 0;
+        return -1;
       };
 
       const prioritizedLists = [...candidateRateLists].sort((a, b) => {
@@ -2766,6 +2819,9 @@ export class PricingService {
         if (diff !== 0) return diff;
         return (b.priority || 0) - (a.priority || 0);
       });
+
+      const checkedListNames: string[] = [];
+      let dateMismatchHint = '';
 
       for (const rl of prioritizedLists) {
         // Guard against an unrelated explicit rateListId overriding a selected scheme
@@ -2779,6 +2835,7 @@ export class PricingService {
           continue;
         }
 
+        checkedListNames.push(rl.code || rl.name);
         const isDirectlyLinkedToScheme = Boolean(
           resolvedScheme &&
           (rl.schemeId === resolvedScheme.id ||
@@ -2787,35 +2844,51 @@ export class PricingService {
         );
 
         const validVersion = rl.versions.find((v) => {
-          if (!v.items || v.items.length === 0) return false;
-          if (!v.effectiveTo) return true;
-          const verEndDay = toUtcDayEnd(new Date(v.effectiveTo));
-          if (orderDayStart <= verEndDay) return true;
-
-          // Backward-compatibility safeguard: older rate lists auto-filled effectiveTo from scheme.endDate (= collectionEndDate)
-          // while scheme.invoiceEndDate extends further. Respect scheme.invoiceEndDate if directly linked.
-          if (
-            isDirectlyLinkedToScheme &&
-            resolvedScheme?.invoiceEndDate &&
-            resolvedScheme?.collectionEndDate
-          ) {
-            const colEndDay = toUtcDayEnd(new Date(resolvedScheme.collectionEndDate));
-            const invEndDay = toUtcDayEnd(new Date(resolvedScheme.invoiceEndDate));
-            if (verEndDay.getTime() === colEndDay.getTime() && orderDayStart <= invEndDay) {
-              return true;
+          const verStartDay = v.effectiveFrom ? toUtcDayStart(new Date(v.effectiveFrom)) : null;
+          if (verStartDay && orderDayEnd < verStartDay) {
+            if (!dateMismatchHint) {
+              dateMismatchHint = `Rate List "${rl.code || rl.name}" starts on ${verStartDay.toISOString().split('T')[0]} (order date is ${orderDayStart.toISOString().split('T')[0]})`;
+            }
+            return false;
+          }
+          if (v.effectiveTo) {
+            const verEndDay = toUtcDayEnd(new Date(v.effectiveTo));
+            if (orderDayStart > verEndDay) {
+              let extendedByInvoice = false;
+              if (
+                isDirectlyLinkedToScheme &&
+                resolvedScheme?.invoiceEndDate &&
+                resolvedScheme?.collectionEndDate
+              ) {
+                const colEndDay = toUtcDayEnd(new Date(resolvedScheme.collectionEndDate));
+                const invEndDay = toUtcDayEnd(new Date(resolvedScheme.invoiceEndDate));
+                if (verEndDay.getTime() === colEndDay.getTime() && orderDayStart <= invEndDay) {
+                  extendedByInvoice = true;
+                }
+              }
+              if (!extendedByInvoice) {
+                if (!dateMismatchHint) {
+                  dateMismatchHint = `Rate List "${rl.code || rl.name}" expired on ${verEndDay.toISOString().split('T')[0]} (order date is ${orderDayStart.toISOString().split('T')[0]})`;
+                }
+                return false;
+              }
             }
           }
-          return false;
+          return Boolean(v.items && v.items.length > 0);
         });
 
         if (validVersion) {
+          // Prefer exact finishedProductId match before same-company productCode fallback
+          const exactItems = validVersion.items.filter((it) => it.finishedProductId === product.id);
+          const matchingItems = exactItems.length > 0 ? exactItems : validVersion.items;
+
           // Pick slab matching quantity if quantity slabs exist, else highest matching active item
           const slabItem =
-            validVersion.items.find((it) => {
+            matchingItems.find((it) => {
               const qFrom = Number(it.quantityFrom || 1);
               const qTo = it.quantityTo !== null && it.quantityTo !== undefined ? Number(it.quantityTo) : Infinity;
               return quantity >= qFrom && quantity <= qTo;
-            }) || validVersion.items[0];
+            }) || matchingItems[0];
 
           const effectiveBase =
             slabItem && Number(slabItem.baseRate || 0) > 0
@@ -2838,17 +2911,28 @@ export class PricingService {
           }
         }
       }
+
+      if (!resolvedItem) {
+        if (checkedListNames.length === 0) {
+          diagnosticDetail = 'No active Rate List is linked to this scheme in the active company';
+        } else if (dateMismatchHint) {
+          diagnosticDetail = dateMismatchHint;
+        } else {
+          diagnosticDetail = `Product "${product.productName}" has no active rate (> 0) in Rate List(s): ${checkedListNames.join(', ')}`;
+        }
+      }
     }
 
     // If no valid Rate List pricing exists for this company + scheme + product + date,
     // DO NOT silently use Product Master / Product Costing / hardcoded 1200 / unrelated Rate List!
     if (!resolvedItem || resolvedBaseRate <= 0) {
       this.logger.warn(
-        `[resolvePrice] No applicable rate item found: companyId=${companyId}, schemeId=${resolvedScheme?.id || dto.requestedSchemeId || 'none'}, productId=${product.id} (${product.productName}), orderDate=${orderDayStart.toISOString()}`,
+        `[resolvePrice] No applicable rate item found: companyId=${companyId}, schemeId=${resolvedScheme?.id || dto.requestedSchemeId || 'none'}, productId=${product.id} (${product.productName}), orderDate=${orderDayStart.toISOString()} | detail=${diagnosticDetail}`,
       );
       return buildNotFoundResponse(
         'No applicable rate found for this product under the selected scheme.',
         resolvedScheme,
+        diagnosticDetail || undefined,
       );
     }
 

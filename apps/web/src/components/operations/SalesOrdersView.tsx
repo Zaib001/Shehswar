@@ -612,7 +612,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
               freeQuantity: 0,
               totalPrice: 0,
               rateFound: false,
-              pricingError: r.errorMessage || 'No applicable rate found for this product under the selected scheme.',
+              pricingError: r.reason || r.errorMessage || 'No applicable rate found for this product under the selected scheme.',
               rateListId: '',
               rateListName: undefined,
               isManualOverride: false,
@@ -643,7 +643,10 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
         });
       }
     } catch (err: any) {
-      const msg = err?.response?.data?.message || 'No applicable rate found for this product under the selected scheme.';
+      const msg =
+        err?.message ||
+        err?.response?.data?.message ||
+        'No applicable rate found for this product under the selected scheme.';
       setFormItems((prev) => {
         const next = [...prev];
         if (next[idx] && next[idx].finishedProductId === prodId) {
