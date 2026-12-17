@@ -3714,7 +3714,14 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
           </div>
           <div class="account-row">
             <span class="account-label">Station / Address:</span>
-            <span class="account-val">${dealer.city || dealer.address || 'Pakistan'}</span>
+            <span class="account-val">${(() => {
+              const addr = (dealer.address || '').trim();
+              const cty = (dealer.city || '').trim();
+              if (addr && cty && !addr.toLowerCase().includes(cty.toLowerCase())) {
+                return `${addr}, ${cty}`;
+              }
+              return addr || cty || 'Pakistan';
+            })()}</span>
           </div>
         </div>
 
@@ -3757,16 +3764,16 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
           <tr>
             <th style="width: 6.5%;" class="text-center">Date</th>
             <th style="width: 6.5%;">Reference</th>
-            <th style="width: 6.5%;">Type</th>
+            <th style="width: 6.5%;">Scheme</th>
             <th style="width: 5.5%;" class="text-center">Ack</th>
-            <th style="width: 12%;">Product Name</th>
-            <th style="width: 9.5%;">Description</th>
+            <th style="width: 12.5%;">Product Name</th>
+            <th style="width: 10%;">Description</th>
             <th style="width: 5.5%;">Pack Size</th>
             <th style="width: 3.5%;" class="text-center">CTN</th>
             <th style="width: 5.5%;">Batch</th>
             <th style="width: 3.5%;" class="text-center">Qty</th>
             <th style="width: 5.5%;" class="text-right">Price</th>
-            <th style="width: 8%;">Scheme</th>
+            <th style="width: 7%;" class="text-right">Discount (%)</th>
             <th style="width: 5.5%;" class="text-right">Debit</th>
             <th style="width: 5.5%;" class="text-right">Credit</th>
             <th style="width: 5.5%;" class="text-right">Collection</th>
@@ -3815,10 +3822,53 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
     return itemsToRender.map((it, i) => {
       const isFirst = i === 0;
       const isLast = i === rowSpanCount - 1;
-      const codePart = it.schemeCode && it.schemeCode !== '—' ? `<span style="font-weight: 700; color: #1d4ed8; background: #eff6ff; padding: 1px 4px; border-radius: 3px; font-size: 6.8pt;">${it.schemeCode}</span>` : '';
-      const pctPart = Number(it.discountPercent || 0) > 0 ? `<span style="font-weight: 700; color: #047857; font-size: 7pt;">${it.discountPercent}%</span>` : '';
-      const rsPart = Number(it.discountRupees || 0) > 0 ? `<span style="font-size: 6.8pt; color: #059669;">Rs.${Number(it.discountRupees).toLocaleString()}</span>` : '';
-      const schemeContent = [codePart, pctPart, rsPart].filter(Boolean).join(' ') || '<span style="color: #94a3b8;">—</span>';
+      const isPaymentRow =
+        entry.entryType?.includes('PAYMENT') ||
+        entry.entryType?.includes('RECEIPT') ||
+        entry.entryType === 'PR_ALLOCATION';
+      const rawScheme = (it.schemeCode || '').trim();
+      const hasExactScheme = !!rawScheme && rawScheme !== '—' && rawScheme.toUpperCase() !== 'RETURN';
+      const schemeLabel = hasExactScheme
+        ? rawScheme
+        : entry.entryType?.includes('REVERSAL')
+        ? 'Reversal'
+        : entry.entryType?.includes('RETURN')
+        ? 'Return'
+        : isPaymentRow
+        ? 'Payment'
+        : entry.entryType === 'OPENING_BALANCE'
+        ? 'Opening'
+        : entry.entryType?.includes('ADJUSTMENT') || entry.entryType?.includes('NOTE')
+        ? 'Adjustment'
+        : '—';
+      const schemeBg = entry.entryType?.includes('REVERSAL')
+        ? '#fef2f2'
+        : entry.entryType?.includes('RETURN')
+        ? '#fef3c7'
+        : hasExactScheme
+        ? '#eff6ff'
+        : isPaymentRow
+        ? '#ecfdf5'
+        : '#f1f5f9';
+      const schemeColor = entry.entryType?.includes('REVERSAL')
+        ? '#b91c1c'
+        : entry.entryType?.includes('RETURN')
+        ? '#b45309'
+        : hasExactScheme
+        ? '#1d4ed8'
+        : isPaymentRow
+        ? '#047857'
+        : '#475569';
+      const schemeCellHtml = schemeLabel !== '—'
+        ? `<span style="font-weight: 700; color: ${schemeColor}; background: ${schemeBg}; padding: 1px 5px; border-radius: 3px; font-size: 6.8pt; white-space: nowrap;">${schemeLabel}</span>`
+        : '<span style="color: #94a3b8;">—</span>';
+      const discountPctNum = Number(it.discountPercent || 0);
+      const isProductLine = Number(it.price || 0) > 0 || (!isPaymentRow && entry.entryType !== 'OPENING_BALANCE');
+      const discountPctHtml = discountPctNum > 0
+        ? `<span style="font-weight: 700; color: #047857; background: #ecfdf5; padding: 1px 4px; border-radius: 3px; font-size: 7pt;">${discountPctNum}%</span>`
+        : isProductLine
+        ? '<span style="color: #94a3b8; font-size: 7pt;">0%</span>'
+        : '<span style="color: #94a3b8; font-size: 7pt;">—</span>';
       const cleanDesc = formatDisplayRemarks(it.description, '—');
       const ctnText = it.ctn !== undefined && it.ctn !== null && it.ctn !== '—' ? Number(it.ctn).toLocaleString() : '—';
       const qtyText = it.quantity !== undefined && it.quantity !== null && it.quantity !== '—' && !isNaN(Number(it.quantity)) ? Number(it.quantity).toLocaleString() : (it.quantity || '—');
@@ -3829,7 +3879,9 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
                 ${isFirst ? `
                 <td rowspan="${rowSpanCount}" class="text-center mono voucher-cell" style="color: #475569; white-space: nowrap;">${dateStr}</td>
                 <td rowspan="${rowSpanCount}" class="mono voucher-cell" style="font-weight: 700; color: #1d4ed8; white-space: nowrap;" title="${entry.voucherNumber || ''}">${smallVoucher}</td>
-                <td rowspan="${rowSpanCount}" class="voucher-cell"><span style="font-weight: 600; font-size: 7.2pt;">${entry.entryType.replace(/_/g, ' ')}</span></td>
+                ` : ''}
+                <td>${schemeCellHtml}</td>
+                ${isFirst ? `
                 <td rowspan="${rowSpanCount}" class="text-center voucher-cell">${ackHtml}</td>
                 ` : ''}
                 <td style="font-weight: 600; color: #0f172a;">${stripEntityCode(it.productName)}</td>
@@ -3839,7 +3891,7 @@ export const exportDealerLedgerToPdf = (data: DealerLedgerExportData) => {
                 <td class="mono" style="font-size: 7pt; color: #0284c7; white-space: nowrap;">${it.batchNumber || '—'}</td>
                 <td class="text-center mono" style="font-weight: 700; white-space: nowrap;">${qtyText}</td>
                 <td class="text-right mono" style="white-space: nowrap;">${priceText}</td>
-                <td>${schemeContent}</td>
+                <td class="text-right mono" style="white-space: nowrap;">${discountPctHtml}</td>
                 ${isFirst ? `
                 <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="white-space: nowrap;">${debitNum > 0 ? debitNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
                 <td rowspan="${rowSpanCount}" class="text-right mono voucher-cell" style="white-space: nowrap;">${creditNum > 0 ? creditNum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}</td>
@@ -5951,6 +6003,7 @@ export interface DealersListPdfData {
     businessName?: string;
     phone?: string;
     city?: string;
+    address?: string;
     creditLimit?: number;
     currentBalance?: number;
     status: string;
@@ -6126,7 +6179,7 @@ export const exportDealersListPdf = (report: DealersListPdfData) => {
               <td>
                 <div style="font-weight: 700;">${d.name}</div>
                 ${d.businessName ? `<div style="font-size: 6.8pt; color: #64748b;">${d.businessName}</div>` : ''}
-                ${d.city ? `<div style="font-size: 6.8pt; color: #94a3b8;">${d.city}</div>` : ''}
+                ${(d.address || d.city) ? `<div style="font-size: 6.8pt; color: #64748b;">${d.address && d.city && !d.address.toLowerCase().includes(d.city.toLowerCase()) ? `${d.address}, ${d.city}` : (d.address || d.city)}</div>` : ''}
               </td>
               <td>
                 <div style="font-weight: 600;">${terr?.name || 'Unassigned'}</div>

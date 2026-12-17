@@ -718,7 +718,7 @@ export const MarketPerformanceView: React.FC = () => {
         ],
         rows: [
           ...rowsList.map((d: any) => [
-            { text: stripEntityCode(d.dealerName), bold: true },
+            { text: `${stripEntityCode(d.dealerName)}${d.address ? ` — ${d.address}` : d.city ? ` — ${d.city}` : ''}`, bold: true },
             { text: fmtPKR(d.target || d.monthlyTarget), align: 'right' as const },
             { text: fmtPKR(d.actualSales), align: 'right' as const, bold: true },
             { text: fmtPKR(d.totalCollection), align: 'right' as const, bold: true },
@@ -1913,8 +1913,13 @@ export const MarketPerformanceView: React.FC = () => {
                               <div style={{ fontWeight: 700, color: '#1d4ed8' }} className="hover:underline">
                                 {stripEntityCode(d.dealerName)}
                               </div>
-                              <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                                {d.city || '—'} • SO: {d.assignedOfficer || performanceData.territory?.assignedOfficer || 'Assigned'}
+                              {(d.address || d.city) && (
+                                <div style={{ fontSize: '11px', color: '#475569', marginTop: '2px' }}>
+                                  {d.address || d.city}{d.address && d.city && !d.address.toLowerCase().includes(d.city.toLowerCase()) ? `, ${d.city}` : ''}
+                                </div>
+                              )}
+                              <div style={{ fontSize: '11px', color: '#64748b', marginTop: '1px' }}>
+                                SO: {d.assignedOfficer || performanceData.territory?.assignedOfficer || 'Assigned'}
                               </div>
                             </td>
                             <td style={{ padding: '12px 16px', textAlign: 'right', fontFamily: 'monospace', color: '#475569' }}>
@@ -1949,6 +1954,7 @@ export const MarketPerformanceView: React.FC = () => {
                                     code: d.dealerCode,
                                     phone: d.phone,
                                     city: d.city,
+                                    address: d.address,
                                     creditLimit: d.creditLimit,
                                     currentBalance: d.currentBalance ?? usedCr,
                                     usedCredit: usedCr,
@@ -2404,7 +2410,7 @@ export const MarketPerformanceView: React.FC = () => {
                       ],
                       rows: [
                         ...dealersList.map((d: any) => [
-                          { text: stripEntityCode(d.dealerName), bold: true },
+                          { text: `${stripEntityCode(d.dealerName)}${d.address ? ` — ${d.address}` : d.city && d.city !== '—' ? ` — ${d.city}` : ''}`, bold: true },
                           { text: fmtPKR(d.target), align: 'right' as const },
                           { text: fmtPKR(d.actualSales), align: 'right' as const, bold: true },
                           { text: fmtPKR(d.totalCollection), align: 'right' as const, bold: true },
@@ -2497,7 +2503,14 @@ export const MarketPerformanceView: React.FC = () => {
                       <tbody>
                         {dealersList.map((d: any) => (
                           <tr key={d.dealerId} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                            <td style={{ padding: '10px 12px', fontWeight: 700, color: '#0f172a' }}>{stripEntityCode(d.dealerName)}</td>
+                            <td style={{ padding: '10px 12px' }}>
+                              <div style={{ fontWeight: 700, color: '#0f172a' }}>{stripEntityCode(d.dealerName)}</div>
+                              {(d.address || (d.city && d.city !== '—')) && (
+                                <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
+                                  {d.address || d.city}
+                                </div>
+                              )}
+                            </td>
                             <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace' }}>{fmtPKR(d.target)}</td>
                             <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#2563eb' }}>{fmtPKR(d.actualSales)}</td>
                             <td style={{ padding: '10px 12px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#047857' }}>{fmtPKR(d.totalCollection)}</td>

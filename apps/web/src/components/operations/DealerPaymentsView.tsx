@@ -193,6 +193,11 @@ export const DealerPaymentsView: React.FC = () => {
       render: (p) => (
         <div>
           <div style={{ fontWeight: 600 }}>{p.dealer?.name || 'Dealer'}</div>
+          {((p.dealer as any)?.address || (p.dealer as any)?.city) && (
+            <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '1px' }}>
+              {(p.dealer as any).address || (p.dealer as any).city}
+            </div>
+          )}
         </div>
       ),
     },

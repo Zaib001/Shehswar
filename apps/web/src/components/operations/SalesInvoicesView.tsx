@@ -449,12 +449,18 @@ export const SalesInvoicesView: React.FC<SalesInvoicesViewProps> = ({ onNavigate
       header: 'Dealer Shop',
       render: (inv) => {
         const shopName = inv.dealer?.businessName || inv.dealer?.name || 'Walk-in / Cash';
+        const dealerAddress = inv.dealer?.address;
         const territoryOrCity = inv.dealer?.territory?.name || inv.territoryName || inv.dealer?.city;
         return (
           <div>
             <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{shopName}</div>
+            {dealerAddress && (
+              <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '1px' }}>
+                {dealerAddress}
+              </div>
+            )}
             {territoryOrCity && (
-              <div style={{ fontSize: '12px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
                 <IconMapPin size={11} /> {territoryOrCity}
               </div>
             )}

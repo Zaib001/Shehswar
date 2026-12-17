@@ -1080,7 +1080,14 @@ export const EmployeeCostView: React.FC = () => {
                         <tbody>
                           {(drilldownData.dealers || drilldownData.breakdown?.dealers).map((d: any) => (
                             <tr key={d.dealerId} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                              <td style={{ padding: '8px', fontWeight: 600 }}>{stripEntityCode(d.dealerName)}</td>
+                              <td style={{ padding: '8px' }}>
+                                <div style={{ fontWeight: 600 }}>{stripEntityCode(d.dealerName)}</div>
+                                {(d.address || (d.city && d.city !== '—')) && (
+                                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '1px' }}>
+                                    {d.address || d.city}
+                                  </div>
+                                )}
+                              </td>
                               <td style={{ padding: '8px', textAlign: 'right' }}>{formatPkr(d.target)}</td>
                               <td style={{ padding: '8px', textAlign: 'right', fontWeight: 600, color: '#2563EB' }}>{formatPkr(d.sales)}</td>
                               <td style={{ padding: '8px', textAlign: 'right', fontWeight: 700, color: '#047857' }}>{formatPkr(d.collection)}</td>

@@ -42,7 +42,7 @@ export interface SalesReturnRecord {
   id: string;
   voucherNumber: string;
   returnDate: string;
-  dealer?: { id: string; name: string };
+  dealer?: { id: string; name: string; address?: string; city?: string };
   warehouse?: { id: string; name: string };
   netAmount: number;
   postingStatus: string;
@@ -245,7 +245,20 @@ export const SalesReturnsView: React.FC = () => {
   const columns: ColumnDef<SalesReturnRecord>[] = [
     { key: 'voucherNumber', header: 'Return Voucher', render: (r) => <span style={{ fontWeight: 600 }}>{r.voucherNumber}</span> },
     { key: 'returnDate', header: 'Date', render: (r) => new Date(r.returnDate).toLocaleDateString() },
-    { key: 'dealer', header: 'Dealer', render: (r) => r.dealer?.name || '-' },
+    {
+      key: 'dealer',
+      header: 'Dealer',
+      render: (r) => (
+        <div>
+          <div style={{ fontWeight: 600 }}>{r.dealer?.name || '-'}</div>
+          {(r.dealer?.address || r.dealer?.city) && (
+            <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '1px' }}>
+              {r.dealer.address || r.dealer.city}
+            </div>
+          )}
+        </div>
+      ),
+    },
     { key: 'warehouse', header: 'Receiving Warehouse', render: (r) => r.warehouse?.name || '-' },
     { key: 'netAmount', header: 'Credit Amount', render: (r) => `PKR ${Number(r.netAmount || 0).toLocaleString()}` },
     { key: 'postingStatus', header: 'Financial & Inventory Status', render: (r) => <PostingStatusSummaryCell doc={r} /> },

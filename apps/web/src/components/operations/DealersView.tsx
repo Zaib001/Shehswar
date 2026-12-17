@@ -962,9 +962,9 @@ export const DealersView: React.FC<DealersViewProps> = ({ onNavigateToCreateOrde
               {d.businessName}
             </div>
           )}
-          {d.city && (
-            <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '1px' }}>
-              📍 {d.city}
+          {(d.address || d.city) && (
+            <div style={{ fontSize: '11px', color: '#64748b', marginTop: '1px' }}>
+              {d.address || d.city}{d.address && d.city && !d.address.toLowerCase().includes(d.city.toLowerCase()) ? `, ${d.city}` : ''}
             </div>
           )}
         </div>

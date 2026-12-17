@@ -149,6 +149,11 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
   const [entries, setEntries] = useState<LedgerEntryRecord[]>([]);
   const [currentBalance, setCurrentBalance] = useState<number>(Number(dealer?.currentBalance || 0));
   const [dealerCreditLimit, setDealerCreditLimit] = useState<number>(Number(dealer?.creditLimit || 0));
+  const [dealerProfile, setDealerProfile] = useState<{ address?: string; city?: string; phone?: string }>({
+    address: dealer?.address,
+    city: dealer?.city,
+    phone: dealer?.phone,
+  });
   const [ledgerSummary, setLedgerSummary] = useState<{
     openingBalance: number;
     totalSales: number;
@@ -166,6 +171,11 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
     if (dealer) {
       setDealerCreditLimit(Number(dealer.creditLimit || 0));
       setCurrentBalance(Number(dealer.currentBalance || 0));
+      setDealerProfile({
+        address: dealer.address,
+        city: dealer.city,
+        phone: dealer.phone,
+      });
     }
   }, [dealer]);
   const [isRegenerating, setIsRegenerating] = useState<boolean>(false);
@@ -200,6 +210,13 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
       setCurrentBalance(closing);
       const lim = Number(data.creditLimit ?? data.dealer?.creditLimit ?? dealer.creditLimit ?? 0);
       if (lim > 0) setDealerCreditLimit(lim);
+      if (data.dealer) {
+        setDealerProfile({
+          address: data.dealer.address || dealer.address,
+          city: data.dealer.city || dealer.city,
+          phone: data.dealer.phone || dealer.phone,
+        });
+      }
       if (data.summary) {
         setLedgerSummary(data.summary);
       } else {
@@ -363,9 +380,9 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
       dealer: {
         name: stripEntityCode(dealer.name),
         code: dealer.code,
-        phone: dealer.phone,
-        city: dealer.city,
-        address: dealer.address,
+        phone: dealerProfile.phone || dealer.phone,
+        city: dealerProfile.city || dealer.city,
+        address: dealerProfile.address || dealer.address,
         creditLimit,
         currentBalance,
         usedCredit,
@@ -437,6 +454,18 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                 <div style={{ fontSize: '11px', color: '#64748b' }}>
                   Dealer Sub-Ledger & Statement of Account • Authoritative Accounting Records
                 </div>
+                {(dealerProfile.address || dealerProfile.city || dealer.address || dealer.city) && (
+                  <div style={{ fontSize: '11.5px', color: '#334155', fontWeight: 600, marginTop: '2px' }}>
+                    Address: {(() => {
+                      const addr = (dealerProfile.address || dealer.address || '').trim();
+                      const cty = (dealerProfile.city || dealer.city || '').trim();
+                      if (addr && cty && !addr.toLowerCase().includes(cty.toLowerCase())) {
+                        return `${addr}, ${cty}`;
+                      }
+                      return addr || cty;
+                    })()}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -784,7 +813,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '32px', textAlign: 'center' }}>#</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '85px' }}>Date</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '80px' }}>Voucher</th>
-                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '85px' }}>Type</th>
+                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '90px' }}>Scheme</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '90px', textAlign: 'center' }}>Ack</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, minWidth: '140px' }}>Product Name</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, minWidth: '110px' }}>Description</th>
@@ -793,7 +822,7 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '75px' }}>Batch</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '60px', textAlign: 'center' }}>Qty</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '80px', textAlign: 'right' }}>Price (PKR)</th>
-                    <th style={{ padding: '10px 10px', fontWeight: 700, minWidth: '120px' }}>Scheme</th>
+                    <th style={{ padding: '10px 10px', fontWeight: 700, width: '95px', textAlign: 'right' }}>Discount (%)</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '90px', textAlign: 'right' }}>Debit (PKR)</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '90px', textAlign: 'right' }}>Credit (PKR)</th>
                     <th style={{ padding: '10px 10px', fontWeight: 700, width: '95px', textAlign: 'right', color: '#6ee7b7' }}>Collection (PKR)</th>
@@ -835,9 +864,26 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                           const isFirst = itemIdx === 0;
                           const isLast = itemIdx === rowSpanCount - 1;
                           const itemBorderBottom = isLast ? '1.5px solid #cbd5e1' : '1px dashed #e2e8f0';
-                          const hasCode = it.schemeCode && it.schemeCode !== '—';
-                          const hasPct = Number(it.discountPercent || 0) > 0;
-                          const hasRs = Number(it.discountRupees || 0) > 0;
+                          const rawScheme = (it.schemeCode || '').trim();
+                          const hasExactScheme = !!rawScheme && rawScheme !== '—' && rawScheme.toUpperCase() !== 'RETURN';
+                          const schemeDisplayLabel = hasExactScheme
+                            ? rawScheme
+                            : e.entryType?.includes('REVERSAL') || e.isReversed
+                            ? 'Reversal'
+                            : e.entryType?.includes('RETURN')
+                            ? 'Return'
+                            : isPaymentRow
+                            ? 'Payment'
+                            : e.entryType === 'OPENING_BALANCE'
+                            ? 'Opening'
+                            : e.entryType?.includes('ADJUSTMENT') || e.entryType?.includes('NOTE')
+                            ? 'Adjustment'
+                            : '—';
+                          const discountPctNum = Number(it.discountPercent || 0);
+                          const discountRsNum = Number(it.discountRupees || 0);
+                          const hasPct = discountPctNum > 0;
+                          const hasRs = discountRsNum > 0;
+                          const isProductLine = Number(it.price || 0) > 0 || (!isPaymentRow && e.entryType !== 'OPENING_BALANCE');
                           const cleanDesc = formatDisplayRemarks(it.description, '—');
 
                           return (
@@ -915,22 +961,24 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                                       {formatSmallVoucherCode(e.voucherNumber)}
                                     </button>
                                   </td>
+                                </>
+                              )}
 
-                                  {/* Type */}
-                                  <td
-                                    rowSpan={rowSpanCount}
-                                    style={{
-                                      padding: '8px 10px',
-                                      verticalAlign: 'top',
-                                      borderBottom: '1.5px solid #cbd5e1',
-                                    }}
-                                  >
+                              {/* Exact Scheme per line item (replaces generic Type column) */}
+                              <td
+                                style={{
+                                  padding: '6px 10px',
+                                  verticalAlign: 'top',
+                                }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                                  {schemeDisplayLabel !== '—' ? (
                                     <span
                                       style={{
                                         display: 'inline-block',
-                                        padding: '2px 6px',
+                                        padding: '2px 7px',
                                         borderRadius: '4px',
-                                        fontSize: '10px',
+                                        fontSize: '10.5px',
                                         fontWeight: 700,
                                         whiteSpace: 'nowrap',
                                         backgroundColor:
@@ -938,9 +986,9 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                                             ? '#fef2f2'
                                             : e.entryType?.includes('RETURN')
                                             ? '#fef3c7'
-                                            : (e.entryType?.includes('SALE') && !e.entryType?.includes('RETURN')) || e.entryType === 'DEBIT'
+                                            : hasExactScheme
                                             ? '#eff6ff'
-                                            : e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT') || e.entryType === 'CREDIT'
+                                            : isPaymentRow
                                             ? '#ecfdf5'
                                             : '#f1f5f9',
                                         color:
@@ -948,34 +996,48 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                                             ? '#b91c1c'
                                             : e.entryType?.includes('RETURN')
                                             ? '#b45309'
-                                            : (e.entryType?.includes('SALE') && !e.entryType?.includes('RETURN')) || e.entryType === 'DEBIT'
+                                            : hasExactScheme
                                             ? '#1d4ed8'
-                                            : e.entryType?.includes('PAYMENT') || e.entryType?.includes('RECEIPT') || e.entryType === 'CREDIT'
+                                            : isPaymentRow
                                             ? '#047857'
                                             : '#475569',
+                                        border:
+                                          hasExactScheme && !e.entryType?.includes('RETURN') && !e.entryType?.includes('REVERSAL')
+                                            ? '1px solid #bfdbfe'
+                                            : undefined,
                                       }}
+                                      title={
+                                        hasExactScheme
+                                          ? `${e.entryType?.replace(/_/g, ' ')} • Scheme: ${schemeDisplayLabel}`
+                                          : e.entryType?.replace(/_/g, ' ')
+                                      }
                                     >
-                                      {e.entryType?.replace(/_/g, ' ')}
+                                      {schemeDisplayLabel}
                                     </span>
-                                    {(e as any).postingMode === 'HISTORICAL' && (
-                                      <span
-                                        style={{
-                                          display: 'inline-block',
-                                          marginLeft: '4px',
-                                          padding: '2px 5px',
-                                          borderRadius: '4px',
-                                          fontSize: '9px',
-                                          fontWeight: 700,
-                                          backgroundColor: '#ede9fe',
-                                          color: '#6d28d9',
-                                        }}
-                                        title={(e as any).migrationRef || 'Historical financial posting'}
-                                      >
-                                        HIST
-                                      </span>
-                                    )}
-                                  </td>
+                                  ) : (
+                                    <span style={{ color: '#94a3b8', fontSize: '11px' }}>—</span>
+                                  )}
+                                  {isFirst && (e as any).postingMode === 'HISTORICAL' && (
+                                    <span
+                                      style={{
+                                        display: 'inline-block',
+                                        padding: '2px 5px',
+                                        borderRadius: '4px',
+                                        fontSize: '9px',
+                                        fontWeight: 700,
+                                        backgroundColor: '#ede9fe',
+                                        color: '#6d28d9',
+                                      }}
+                                      title={(e as any).migrationRef || 'Historical financial posting'}
+                                    >
+                                      HIST
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
 
+                              {isFirst && (
+                                <>
                                   {/* Acknowledgement Status */}
                                   <td
                                     rowSpan={rowSpanCount}
@@ -1111,53 +1173,43 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                                 {Number(it.price) > 0 ? Number(it.price).toLocaleString() : '—'}
                               </td>
 
-                              {/* Scheme: code, discount in %, discount in rupees */}
-                              <td style={{ padding: '6px 10px', verticalAlign: 'top' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
-                                  {hasCode && (
-                                    <span
-                                      style={{
-                                        fontSize: '10px',
-                                        fontWeight: 700,
-                                        padding: '1px 5px',
-                                        borderRadius: '4px',
-                                        background: '#eff6ff',
-                                        color: '#1d4ed8',
-                                        border: '1px solid #bfdbfe',
-                                      }}
-                                      title={`Scheme Code: ${it.schemeCode}`}
-                                    >
-                                      {it.schemeCode}
-                                    </span>
-                                  )}
-                                  {hasPct && (
-                                    <span
-                                      style={{
-                                        fontSize: '10.5px',
-                                        fontWeight: 700,
-                                        color: '#047857',
-                                      }}
-                                      title={`Discount: ${it.discountPercent}%`}
-                                    >
-                                      {it.discountPercent}%
-                                    </span>
-                                  )}
-                                  {hasRs && (
-                                    <span
-                                      style={{
-                                        fontSize: '10px',
-                                        fontWeight: 600,
-                                        color: '#059669',
-                                      }}
-                                      title={`Discount: Rs. ${Number(it.discountRupees).toLocaleString()}`}
-                                    >
-                                      Rs. {Number(it.discountRupees).toLocaleString()}
-                                    </span>
-                                  )}
-                                  {!hasCode && !hasPct && !hasRs && (
-                                    <span style={{ color: '#94a3b8', fontSize: '11px' }}>—</span>
-                                  )}
-                                </div>
+                              {/* Discount (%) per line item */}
+                              <td
+                                style={{
+                                  padding: '6px 10px',
+                                  verticalAlign: 'top',
+                                  textAlign: 'right',
+                                  fontFamily: 'monospace',
+                                  whiteSpace: 'nowrap',
+                                }}
+                                title={
+                                  hasPct && hasRs
+                                    ? `Discount: ${discountPctNum}% (Rs. ${discountRsNum.toLocaleString()})`
+                                    : hasPct
+                                    ? `Discount: ${discountPctNum}%`
+                                    : undefined
+                                }
+                              >
+                                {hasPct ? (
+                                  <span
+                                    style={{
+                                      display: 'inline-block',
+                                      fontSize: '11.5px',
+                                      fontWeight: 700,
+                                      color: '#047857',
+                                      backgroundColor: '#ecfdf5',
+                                      border: '1px solid #a7f3d0',
+                                      padding: '1px 6px',
+                                      borderRadius: '4px',
+                                    }}
+                                  >
+                                    {discountPctNum}%
+                                  </span>
+                                ) : isProductLine ? (
+                                  <span style={{ color: '#94a3b8', fontSize: '11px' }}>0%</span>
+                                ) : (
+                                  <span style={{ color: '#94a3b8', fontSize: '11px' }}>—</span>
+                                )}
                               </td>
 
                               {isFirst && (

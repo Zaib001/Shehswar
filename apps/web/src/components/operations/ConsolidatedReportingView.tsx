@@ -538,6 +538,9 @@ export const ConsolidatedReportingView: React.FC = () => {
                       <tr key={d.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                         <td style={{ padding: '12px' }}>
                           <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{stripEntityCode(d.name)}</div>
+                          {(d.address || d.city) && (
+                            <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '1px' }}>{d.address || d.city}</div>
+                          )}
                           <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>SO: {d.salesOfficer}</div>
                         </td>
                         <td style={{ padding: '12px', textAlign: 'right', color: 'var(--text-secondary)' }}>

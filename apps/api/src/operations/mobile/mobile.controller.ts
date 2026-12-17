@@ -210,6 +210,7 @@ export class MobileController {
         businessName: stripInternalEntityCode(dealer.businessName) || dealer.businessName,
         phone: dealer.phone,
         city: dealer.city,
+        address: dealer.address || null,
         creditLimit,
         currentOutstanding,
         outstandingBalance: Math.max(0, currentOutstanding),

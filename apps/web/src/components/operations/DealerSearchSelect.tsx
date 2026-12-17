@@ -78,10 +78,7 @@ export const DealerSearchSelect: React.FC<DealerSearchSelectProps> = ({
     }
 
     const opts: ComboboxOption[] = (dealers || []).map((d) => {
-      const f = extractDealerSearchFields(d);
-      const nameKey = (f.dealerName || f.shopName || '').toLowerCase().trim();
-      const showAddress = dupSet.has(nameKey);
-      return formatDealerDisplayOption(d, { showAddress, showBalanceBadge });
+      return formatDealerDisplayOption(d, { showAddress: true, showBalanceBadge });
     });
 
     return { dealerById: map, duplicateNames: dupSet, options: opts };
@@ -91,10 +88,7 @@ export const DealerSearchSelect: React.FC<DealerSearchSelectProps> = ({
     (_opts: ComboboxOption[], query: string): ComboboxOption[] => {
       const ranked = filterAndRankDealers(dealers || [], query);
       return ranked.map((d) => {
-        const f = extractDealerSearchFields(d);
-        const nameKey = (f.dealerName || f.shopName || '').toLowerCase().trim();
-        const showAddress = duplicateNames.has(nameKey) || Boolean(f.address && query.trim().length >= 3);
-        return formatDealerDisplayOption(d, { showAddress, showBalanceBadge });
+        return formatDealerDisplayOption(d, { showAddress: true, showBalanceBadge });
       });
     },
     [dealers, duplicateNames, showBalanceBadge],

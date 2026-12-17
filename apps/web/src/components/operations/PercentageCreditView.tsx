@@ -56,6 +56,8 @@ interface PercentageCreditItem {
   dealerId: string;
   dealerCode: string;
   dealerName: string;
+  city?: string;
+  address?: string;
   officerName: string;
   territoryName: string;
   regionName: string;
@@ -464,6 +466,11 @@ export const PercentageCreditView: React.FC = () => {
                   >
                     <td style={{ padding: '12px 14px' }}>
                       <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{item.dealerName}</div>
+                      {(item.address || item.city) && (
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '1px' }}>
+                          {item.address || item.city}
+                        </div>
+                      )}
                     </td>
 
                     <td style={{ padding: '12px 14px' }}>

@@ -1128,6 +1128,8 @@ export class CreditControlService {
           id: d.id,
           dealerName: stripInternalEntityCode(d.name) || d.name,
           dealerCode: d.code,
+          city: d.city || '',
+          address: d.address || '',
           officerId: d.assignedOfficer?.id || null,
           officerName: d.assignedOfficer ? `${d.assignedOfficer.firstName} ${d.assignedOfficer.lastName}` : 'Unassigned',
           territoryId: d.territoryId,

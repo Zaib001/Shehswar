@@ -640,6 +640,8 @@ export class ConsolidatedReportingService {
         id: d.id,
         name: stripInternalEntityCode(d.name) || d.name,
         code: d.code,
+        city: d.city || '',
+        address: d.address || '',
         salesOfficer: d.assignedOfficer ? `${d.assignedOfficer.firstName} ${d.assignedOfficer.lastName}` : 'Direct',
         target: dTarget,
         salesTarget: dTarget,

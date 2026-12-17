@@ -590,20 +590,82 @@ export class DealerLedgerService {
 
       let mappedItems: any[] = [];
 
+      const parseLegacyItems = (rawText?: string | null): any[] => {
+        if (!rawText || !rawText.includes('{')) return [];
+        try {
+          const m = rawText.match(/\{[\s\S]*\}/);
+          if (!m) return [];
+          const parsed = JSON.parse(m[0]);
+          if (Array.isArray(parsed?.invoice?.items)) return parsed.invoice.items;
+          if (Array.isArray(parsed?.items)) return parsed.items;
+        } catch {
+          // ignore non-JSON notes
+        }
+        return [];
+      };
+
+      const matchLegacyItem = (legacyItems: any[], it: any, idx: number) => {
+        if (!legacyItems.length) return null;
+        const targetName = stripInternalEntityCode(it.productName || it.finishedProduct?.productName || '').toLowerCase();
+        const byIndex = legacyItems[idx];
+        if (
+          byIndex &&
+          (!targetName ||
+            stripInternalEntityCode(byIndex.productName || '').toLowerCase() === targetName)
+        ) {
+          return byIndex;
+        }
+        return (
+          legacyItems.find(
+            (li: any) =>
+              li?.productName &&
+              stripInternalEntityCode(li.productName).toLowerCase() === targetName,
+          ) || byIndex || null
+        );
+      };
+
       if (e.salesInvoice?.items && e.salesInvoice.items.length > 0) {
-        mappedItems = e.salesInvoice.items.map((it: any) => {
+        const legacyInvItems = parseLegacyItems(e.salesInvoice.notes);
+        mappedItems = e.salesInvoice.items.map((it: any, idx: number) => {
           const fp = it.finishedProduct;
           const soItem = e.salesInvoice?.salesOrder?.items?.find(
             (soi: any) => soi.finishedProductId === it.finishedProductId
           );
+          const legacyIt = matchLegacyItem(legacyInvItems, it, idx);
           const orderScheme = soItem?.scheme || e.salesInvoice?.salesOrder?.scheme;
           const ppc = Number(fp?.ppc ?? 1) > 0 ? Number(fp?.ppc) : 1;
           const qty = Number(it.quantity || 0);
           const ctn = Math.ceil(qty / ppc);
           const rate = Number(it.rate || soItem?.unitPrice || 0);
-          const discPct = Number(soItem?.discountPercent ?? orderScheme?.discountPct ?? orderScheme?.defaultDiscountPct ?? 0);
-          const discRupees = Number(it.discountAmount ?? soItem?.discountAmount ?? 0);
-          const schemeCode = orderScheme?.shortCode || orderScheme?.code || e.salesInvoice?.pricingPhase || '';
+          const grossAmt = Number(it.grossAmount || qty * rate);
+          const discRupees = Number(it.discountAmount ?? soItem?.discountAmount ?? legacyIt?.discountAmount ?? 0);
+          const computedDiscPct =
+            grossAmt > 0 && Math.abs(discRupees) > 0
+              ? Math.round((Math.abs(discRupees) / Math.abs(grossAmt)) * 10000) / 100
+              : 0;
+          const soDiscPct = Number(soItem?.discountPercent || 0);
+          const legacyDiscPct = Number(legacyIt?.sourceDiscountPercent || 0);
+          const discPct =
+            soDiscPct > 0
+              ? soDiscPct
+              : computedDiscPct > 0
+                ? computedDiscPct
+                : legacyDiscPct > 0
+                  ? legacyDiscPct
+                  : Number(orderScheme?.discountPct ?? orderScheme?.defaultDiscountPct ?? 0);
+
+          const rawCommCond =
+            e.salesInvoice?.commercialCondition && e.salesInvoice.commercialCondition.trim().length <= 24
+              ? e.salesInvoice.commercialCondition.trim()
+              : '';
+          const schemeCode =
+            orderScheme?.shortCode ||
+            orderScheme?.code ||
+            orderScheme?.name ||
+            (legacyIt?.scheme ? String(legacyIt.scheme).trim() : '') ||
+            rawCommCond ||
+            e.salesInvoice?.pricingPhase ||
+            '';
           const packRaw = it.packing || fp?.packSize?.name || (fp?.packingQuantity ? `${fp.packingQuantity} ${fp.packingUnit || ''}` : '');
           const cleanName = stripInternalEntityCode(it.productName || fp?.productName || 'Finished Product');
 
@@ -620,7 +682,7 @@ export class DealerLedgerService {
             batchNumber: it.batchNumber || it.batch?.batchNumber || e.salesInvoice?.batchNumber || '—',
             quantity: qty,
             price: rate,
-            grossAmount: Number(it.grossAmount || (qty * rate)),
+            grossAmount: grossAmt,
             discountPercent: discPct,
             discountRupees: discRupees,
             netAmount: Number(it.netAmount || 0),
@@ -659,10 +721,30 @@ export class DealerLedgerService {
           // fallback
         }
       } else if (e.salesReturn?.items && e.salesReturn.items.length > 0) {
-        mappedItems = e.salesReturn.items.map((it: any) => {
+        const legacyRetItems = parseLegacyItems(e.salesReturn.reason || (e.salesReturn as any).notes);
+        mappedItems = e.salesReturn.items.map((it: any, idx: number) => {
           const fp = it.finishedProduct;
+          const legacyIt = matchLegacyItem(legacyRetItems, it, idx);
           const qty = Number(it.quantity || 0);
           const ppc = Number(fp?.ppc || 1);
+          const rate = Number(it.rate || 0);
+          const netAmt = Number(it.netAmount || 0);
+          const grossAmt = Math.abs(Number(legacyIt?.grossAmount || qty * rate || netAmt));
+          const discAmt = Math.abs(
+            Number(
+              legacyIt?.discountAmount !== undefined && legacyIt?.discountAmount !== null
+                ? legacyIt.discountAmount
+                : Math.max(0, grossAmt - Math.abs(netAmt)),
+            ),
+          );
+          const discPct =
+            Number(legacyIt?.sourceDiscountPercent || 0) > 0
+              ? Number(legacyIt.sourceDiscountPercent)
+              : grossAmt > 0 && discAmt > 0
+                ? Math.round((discAmt / grossAmt) * 10000) / 100
+                : 0;
+          const schemeCode = legacyIt?.scheme ? String(legacyIt.scheme).trim() : 'RETURN';
+
           return {
             productName: stripInternalEntityCode(it.productName || fp?.productName || 'Returned Product') || 'Returned Product',
             productCode: fp?.productCode || '',
@@ -672,12 +754,12 @@ export class DealerLedgerService {
             ctn: Math.ceil(qty / ppc),
             batchNumber: it.batchNumber || '—',
             quantity: qty,
-            price: Number(it.rate || 0),
-            grossAmount: Number(it.netAmount || 0),
-            discountPercent: 0,
-            discountRupees: 0,
-            netAmount: Number(it.netAmount || 0),
-            schemeCode: 'RETURN',
+            price: rate,
+            grossAmount: grossAmt,
+            discountPercent: discPct,
+            discountRupees: discAmt,
+            netAmount: netAmt,
+            schemeCode,
           };
         });
       }

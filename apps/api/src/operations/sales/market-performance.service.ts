@@ -46,6 +46,7 @@ interface DealerFinancialMetrics {
   dealerName: string;
   phone: string;
   city: string;
+  address: string;
   territoryId: string | null;
   zoneId: string | null;
   regionId: string | null;
@@ -252,6 +253,7 @@ export class MarketPerformanceService {
           name: true,
           phone: true,
           city: true,
+          address: true,
           creditLimit: true,
           currentBalance: true,
           monthlySalesTarget: true,
@@ -342,6 +344,7 @@ export class MarketPerformanceService {
         dealerName: stripInternalEntityCode(d.name || 'Unnamed Dealer') || d.name || 'Unnamed Dealer',
         phone: d.phone || '',
         city: d.city || '',
+        address: d.address || '',
         territoryId: d.territoryId || null,
         zoneId: d.territory?.zoneId || null,
         regionId: d.territory?.zone?.regionId || null,
@@ -1232,7 +1235,7 @@ export class MarketPerformanceService {
           dealerId: true,
           salesOfficerId: true,
           territoryId: true,
-          dealer: { select: { id: true, code: true, name: true, assignedFieldOfficerId: true } },
+          dealer: { select: { id: true, code: true, name: true, city: true, address: true, assignedFieldOfficerId: true } },
           salesOfficer: { select: { id: true, firstName: true, lastName: true } },
           items: { select: { quantity: true, productName: true, packing: true, netAmount: true, rate: true } },
         },
@@ -1279,6 +1282,7 @@ export class MarketPerformanceService {
         dealerName: dm.dealerName,
         phone: dm.phone,
         city: dm.city,
+        address: dm.address,
         assignedOfficerId: dm.assignedOfficerId,
         assignedOfficer: dm.assignedOfficerName,
         grossSales: 0,
@@ -1371,7 +1375,8 @@ export class MarketPerformanceService {
             dealerCode: (inv.dealer as any)?.code || '',
             dealerName: stripInternalEntityCode((inv.dealer as any)?.name || 'Direct Dealer') || 'Direct Dealer',
             phone: '',
-            city: '',
+            city: (inv.dealer as any)?.city || '',
+            address: (inv.dealer as any)?.address || '',
             assignedOfficerId: inv.salesOfficerId || null,
             assignedOfficer: inv.salesOfficer ? `${inv.salesOfficer.firstName} ${inv.salesOfficer.lastName}`.trim() : 'Unassigned',
             grossSales: 0,
@@ -1572,6 +1577,7 @@ export class MarketPerformanceService {
               code: true,
               name: true,
               city: true,
+              address: true,
               creditLimit: true,
               currentBalance: true,
               annualAgreementTarget: true,
@@ -1596,6 +1602,7 @@ export class MarketPerformanceService {
           code: true,
           name: true,
           city: true,
+          address: true,
           creditLimit: true,
           currentBalance: true,
           annualAgreementTarget: true,
@@ -1737,6 +1744,7 @@ export class MarketPerformanceService {
         dealerCode: d.dealer?.code,
         dealerName: stripInternalEntityCode(d.dealer?.name) || d.dealer?.name,
         city: d.dealer?.city || '—',
+        address: d.dealer?.address || '',
         target: monthlyTarget,
         monthlyTarget,
         actualSales: dSales,

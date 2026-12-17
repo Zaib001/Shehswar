@@ -2067,6 +2067,11 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       render: (o) => (
         <div>
           <div style={{ fontWeight: 700, color: '#0f172a' }}>{o.dealer?.name || 'Dealer'}</div>
+          {(o.dealer?.address || o.dealer?.city) && (
+            <div style={{ fontSize: '11px', color: '#475569', marginTop: '1px' }}>
+              {o.dealer.address || o.dealer.city}
+            </div>
+          )}
           <div style={{ fontSize: '11px', color: '#64748b' }}>
             {o.dealer?.businessName && o.dealer.businessName !== o.dealer?.name && (
               <span>{o.dealer.businessName}</span>
