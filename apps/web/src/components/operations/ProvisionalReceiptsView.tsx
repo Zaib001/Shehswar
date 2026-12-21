@@ -96,11 +96,13 @@ export const ProvisionalReceiptsView: React.FC = () => {
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [isAllocateOpen, setIsAllocateOpen] = useState(false);
   const [isReverseOpen, setIsReverseOpen] = useState(false);
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
 
   const [selectedPr, setSelectedPr] = useState<any | null>(null);
   const [prDetail, setPrDetail] = useState<any | null>(null);
   const [prAudit, setPrAudit] = useState<any[]>([]);
   const [reversalReason, setReversalReason] = useState('');
+  const [deleteReason, setDeleteReason] = useState('');
 
   // Edit PR modal states (allows moving PR from 1 Territory / Sales Officer / Dealer to another)
   const [territories, setTerritories] = useState<any[]>([]);
@@ -979,6 +981,43 @@ export const ProvisionalReceiptsView: React.FC = () => {
     }
   };
 
+  // Open Permanent Delete Modal
+  const handleOpenDelete = (pr: any) => {
+    setSelectedPr(pr);
+    setDeleteReason('');
+    setIsDeleteOpen(true);
+  };
+
+  // Permanently Delete PR Completely From Everywhere
+  const handleDeleteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPr) return;
+
+    setIsSubmitting(true);
+    try {
+      await ApiClient.delete(`/api/v1/provisional-receipts/${selectedPr.id}`, {
+        reason: deleteReason.trim() || 'Permanent deletion requested by authorized admin',
+      });
+
+      notify(
+        `PR ${selectedPr.prNumber} permanently deleted from PRs, Dealer Ledger, Cash/Bank, GL, Reports & SO Reconciliation. All balances recalculated.`,
+        'success',
+      );
+      setIsDeleteOpen(false);
+      setSelectedPr(null);
+      if (isDetailOpen) {
+        setIsDetailOpen(false);
+        setPrDetail(null);
+      }
+      fetchDashboard();
+      fetchPrs();
+    } catch (err: any) {
+      notify(err?.message || 'Error deleting Provisional Receipt', 'error');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   // Open Edit PR Modal (move Territory 1 -> Territory 2, change Sales Officer, Dealer, Date, Amount, etc.)
   const handleOpenEditPr = async (pr: any) => {
     const compId = pr.companyId || effectiveCompanyId;
@@ -1425,10 +1464,22 @@ export const ProvisionalReceiptsView: React.FC = () => {
                               variant="secondary"
                               size="sm"
                               onClick={() => handleOpenReverse(pr)}
-                              style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)' }}
-                              title="Reverse PR & Rollback Ledger"
+                              style={{ color: '#d97706', borderColor: 'rgba(217, 119, 6, 0.4)' }}
+                              title="Reverse PR (keeps audit record with REVERSED status)"
                             >
-                              <IconTrash size={13} /> Reverse
+                              Reverse
+                            </Button>
+                          )}
+
+                          {canReversePr && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => handleOpenDelete(pr)}
+                              style={{ color: '#dc2626', borderColor: 'rgba(220, 38, 38, 0.45)', backgroundColor: '#fef2f2' }}
+                              title="Permanently Delete PR completely from everywhere (Dealer Ledger, GL, Cash/Bank, Reports & SO Reconciliation)"
+                            >
+                              <IconTrash size={13} /> Delete
                             </Button>
                           )}
                         </div>
@@ -2852,6 +2903,17 @@ export const ProvisionalReceiptsView: React.FC = () => {
                     <IconEdit size={14} /> Edit / Change Territory
                   </Button>
                 )}
+                {canReversePr && (
+                  <Button
+                    variant="danger"
+                    onClick={() => {
+                      handleOpenDelete(prDetail);
+                    }}
+                    title="Permanently delete this PR completely from everywhere"
+                  >
+                    <IconTrash size={14} /> Delete Permanently
+                  </Button>
+                )}
               </div>
               <Button variant="secondary" onClick={() => setIsDetailOpen(false)}>
                 Close
@@ -3085,6 +3147,65 @@ export const ProvisionalReceiptsView: React.FC = () => {
               style={{ backgroundColor: '#2563eb', borderColor: '#2563eb', color: '#fff' }}
             >
               <IconCheck size={14} /> {isSubmitting ? 'Saving...' : 'Save PR Changes'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+      {/* MODAL 6: PERMANENTLY DELETE PROVISIONAL RECEIPT COMPLETELY FROM EVERYWHERE */}
+      <Modal
+        isOpen={isDeleteOpen && !!selectedPr}
+        onClose={() => setIsDeleteOpen(false)}
+        title={`Permanently Delete PR: ${selectedPr?.prNumber || ''}`}
+        size="md"
+      >
+        <form onSubmit={handleDeleteSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div
+            style={{
+              padding: '14px 16px',
+              background: '#fef2f2',
+              border: '1.5px solid #fca5a5',
+              borderRadius: '8px',
+              color: '#991b1b',
+              fontSize: '13px',
+              lineHeight: 1.55,
+            }}
+          >
+            <div style={{ fontWeight: 800, marginBottom: '6px' }}>
+              Permanent &amp; Complete Removal Across Entire ERP
+            </div>
+            <div>
+              Deleting <strong>{selectedPr?.prNumber}</strong> (PKR{' '}
+              <strong>{Number(selectedPr?.totalAmount || 0).toLocaleString()}</strong> —{' '}
+              {stripEntityCode(selectedPr?.receivedFrom)}) will permanently remove it from:
+            </div>
+            <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
+              <li>Provisional Receipts &amp; Collections (PR number will become reusable)</li>
+              <li>Dealer Ledger &amp; Scheme-Wise Ledger (dealer balance recalculated automatically)</li>
+              <li>Cash &amp; Bank Receipts, Bank Account Balance &amp; PR Expense Entries</li>
+              <li>General Ledger Journal Entries &amp; Area Accounts Reports</li>
+              <li>Sales Officer Payment &amp; PR Reconciliation Ledger (running balance recalculated)</li>
+              <li>Uploaded PR pictures &amp; attachments</li>
+            </ul>
+            <div style={{ marginTop: '8px', fontWeight: 700 }}>
+              This action cannot be undone.
+            </div>
+          </div>
+
+          <div>
+            <label className="label">Reason for Permanent Deletion (Optional)</label>
+            <Input
+              value={deleteReason}
+              onChange={(e) => setDeleteReason(e.target.value)}
+              placeholder="e.g., Duplicate entry / Wrong PR entered by mistake"
+            />
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '4px' }}>
+            <Button type="button" variant="secondary" onClick={() => setIsDeleteOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="danger" disabled={isSubmitting}>
+              <IconTrash size={14} /> {isSubmitting ? 'Deleting Everywhere...' : 'Confirm Permanent Delete'}
             </Button>
           </div>
         </form>

@@ -1173,6 +1173,109 @@ async function main() {
       return 'Company B isolated, SO-1 blocked from SO-2 (403), RM-South strictly scoped to South region';
     });
 
+    // =========================================================================
+    // SCENARIO 10: Permanent Delete PR Completely From Everywhere
+    // =========================================================================
+    await runStep('Scenario 10: Permanent Delete PR completely from everywhere (PR, DL, Bank, GL, FT, Recon, Reports) + RBAC', async () => {
+      // 10a. Unauthorized Sales Officer & Child Company B user MUST be blocked (403)
+      const soDelAttempt = await apiJson('DELETE', `/api/v1/provisional-receipts/${prCaId}`, {
+        token: tokSo1,
+        companyId: seed.companyA,
+        body: { reason: 'Unauthorized SO delete' },
+      });
+      assert(soDelAttempt.status === 403, `Expected 403 for SO delete PR, got ${soDelAttempt.status}`);
+
+      const childDelAttempt = await apiJson('DELETE', `/api/v1/provisional-receipts/${prCaId}`, {
+        token: tokChildB,
+        companyId: seed.companyA,
+        body: { reason: 'Cross-company delete' },
+      });
+      assert(childDelAttempt.status === 403, `Expected 403 for Child Company B delete PR, got ${childDelAttempt.status}`);
+
+      // Snapshot balances BEFORE deleting posted Bank PR PR-SC1-CA (PKR 120,000)
+      const bankBefore = await prisma.bankAccount.findUnique({ where: { id: seed.bankA.id } });
+      const dealerBefore = await prisma.dealer.findUnique({ where: { id: seed.dealerShj.id } });
+
+      // 10b. Admin permanently deletes posted Bank PR PR-SC1-CA
+      const delCa = await apiJson('DELETE', `/api/v1/provisional-receipts/${prCaId}`, {
+        token: tokAdminA,
+        companyId: seed.companyA,
+        body: { reason: 'Entered by mistake — permanent delete test' },
+      });
+      assert(delCa.ok && delCa.data?.deleted === true, `Permanent delete CA PR failed: ${JSON.stringify(delCa.raw)}`);
+      assert(delCa.data.deletedLedgerEntries >= 1, `Expected deletedLedgerEntries >= 1, got ${delCa.data.deletedLedgerEntries}`);
+      assert(delCa.data.deletedJournalEntries >= 1, `Expected deletedJournalEntries >= 1, got ${delCa.data.deletedJournalEntries}`);
+      assert(delCa.data.deletedFinancialTransactions >= 1, `Expected deletedFinancialTransactions >= 1, got ${delCa.data.deletedFinancialTransactions}`);
+      assert(delCa.data.deletedReconciliationEntries >= 1, `Expected deletedReconciliationEntries >= 1, got ${delCa.data.deletedReconciliationEntries}`);
+
+      // Verify zero traces across ALL tables
+      const prRowAfter = await prisma.provisionalReceipt.findUnique({ where: { id: prCaId } });
+      const dlRowsAfter = await prisma.dealerLedgerEntry.count({ where: { companyId: seed.companyA, voucherNumber: 'PR-SC1-CA' } });
+      const ftRowsAfter = await prisma.financialTransaction.count({ where: { companyId: seed.companyA, voucherNumber: 'PR-TX-PR-SC1-CA' } });
+      const jeRowsAfter = await prisma.journalEntry.count({ where: { companyId: seed.companyA, referenceNumber: 'PR-SC1-CA' } });
+      const reconRowsAfter = await prisma.salesOfficerReconciliationEntry.count({ where: { companyId: seed.companyA, sourceProvisionalReceiptId: prCaId } });
+      assert(!prRowAfter && dlRowsAfter === 0 && ftRowsAfter === 0 && jeRowsAfter === 0 && reconRowsAfter === 0,
+        `Orphaned records remain! pr=${!!prRowAfter} dl=${dlRowsAfter} ft=${ftRowsAfter} je=${jeRowsAfter} recon=${reconRowsAfter}`);
+
+      // Verify Bank Account balance decremented by 120,000 and Dealer balance increased by 120,000
+      const bankAfter = await prisma.bankAccount.findUnique({ where: { id: seed.bankA.id } });
+      const dealerAfter = await prisma.dealer.findUnique({ where: { id: seed.dealerShj.id } });
+      assert(Math.abs((Number(bankBefore.currentBalance) - 120000) - Number(bankAfter.currentBalance)) < 0.01,
+        `Bank balance mismatch: before=${bankBefore.currentBalance}, after=${bankAfter.currentBalance}`);
+      assert(Math.abs((Number(dealerBefore.currentBalance) + 120000) - Number(dealerAfter.currentBalance)) < 0.01,
+        `Dealer balance mismatch: before=${dealerBefore.currentBalance}, after=${dealerAfter.currentBalance}`);
+
+      // Verify SO-1 Reconciliation daily report recalculated cleanly (120k PR-SC1-CA gone; remaining = 30k PR-SC1-UN + 70k manual PR-AMBIG-99 = 100k)
+      const dailyAfterDel = await apiJson(
+        'GET',
+        `/api/v1/sales-officer-reconciliation/daily-report?companyId=${seed.companyA}&datePreset=TODAY&salesOfficerId=${seed.so1.id}`,
+        { token: tokAdminA, companyId: seed.companyA },
+      );
+      assert(dailyAfterDel.data.grandTotals.approvedPrAmount === 100000, `Expected approvedPrAmount=100000 after deleting 120k CA PR, got ${dailyAfterDel.data.grandTotals.approvedPrAmount}`);
+      assert(!(dailyAfterDel.data.officers?.[0]?.entries || []).some((e) => e.prNumber === 'PR-SC1-CA'), 'Deleted PR-SC1-CA still present in SO reconciliation entries!');
+
+      // Verify Area Reports no longer include PR-SC1-CA
+      const prListAfter = await apiJson('GET', `/api/v1/area-reporting/reports/COLL_PR_LIST?companyId=${seed.companyA}&exportAll=true`, {
+        token: tokAdminA,
+        companyId: seed.companyA,
+      });
+      assert(!(prListAfter.data.rows || []).some((r) => r.cells?.prNumber === 'PR-SC1-CA'), 'Deleted PR still appeared in Area Reports!');
+
+      // 10c. Delete ALREADY-REVERSED PR (mobPrId) -> bank balance unchanged (no double-decrement), all REV-* entries wiped!
+      const delMobRev = await apiJson('DELETE', `/api/v1/provisional-receipts/${mobPrId}`, {
+        token: tokAdminA,
+        companyId: seed.companyA,
+        body: { reason: 'Purge reversed test PR' },
+      });
+      assert(delMobRev.ok && delMobRev.data?.deleted === true, `Permanent delete reversed PR failed: ${JSON.stringify(delMobRev.raw)}`);
+      const revDlRemain = await prisma.dealerLedgerEntry.count({
+        where: { companyId: seed.companyA, voucherNumber: { in: ['PR-MOB-001', 'REV-PR-MOB-001'] } },
+      });
+      const revReconRemain = await prisma.salesOfficerReconciliationEntry.count({
+        where: { companyId: seed.companyA, sourceProvisionalReceiptId: mobPrId },
+      });
+      assert(revDlRemain === 0 && revReconRemain === 0, `Reversed PR traces remain: dl=${revDlRemain}, recon=${revReconRemain}`);
+
+      // 10d. Verify deleted PR number PR-SC1-CA can now be cleanly re-used
+      const recreate = await apiJson('POST', '/api/v1/provisional-receipts', {
+        token: tokAdminA,
+        companyId: seed.companyA,
+        body: {
+          prNumber: 'PR-SC1-CA',
+          receiptDate: todayIso,
+          partyDealerId: seed.dealerShj.id,
+          receivedFrom: seed.dealerShj.name,
+          salesOfficerId: seed.so1.id,
+          paymentMethod: 'CASH',
+          totalAmount: 10000,
+          submittedFrom: 'WEB',
+          autoPost: false,
+        },
+      });
+      assert(recreate.ok, `Reusing deleted PR number failed: ${JSON.stringify(recreate.raw)}`);
+      return 'Posted Bank PR & Reversed PR wiped across all tables, balances restored accurately, unauthorized deletes blocked (403), PR# reusable';
+    });
+
     console.log(`\n========================================================================`);
     console.log(` ALL ${results.length}/${results.length} E2E ACCEPTANCE CHECKS PASSED!`);
     console.log(`========================================================================\n`);

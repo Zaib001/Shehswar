@@ -2244,6 +2244,63 @@ export class SalesOfficerReconciliationService {
   }
 
   /**
+   * Permanently remove all Sales Officer Reconciliation entries linked to a deleted Provisional Receipt
+   * inside the caller's Prisma transaction, and recalculate chronological running balances for every affected officer.
+   */
+  async removeEntriesForProvisionalReceiptInTx(
+    tx: any,
+    companyId: string,
+    prId: string,
+    prNumber?: string | null,
+    financialTransactionIds: string[] = [],
+  ): Promise<{ deletedCount: number; recalculatedOfficers: string[] }> {
+    const cleanPrNumber = (prNumber || '').trim();
+    const orClauses: any[] = [{ sourceProvisionalReceiptId: prId }];
+    if (cleanPrNumber) {
+      orClauses.push({
+        entryType: 'PR',
+        sourceType: 'PROVISIONAL_RECEIPT',
+        prNumber: { equals: cleanPrNumber, mode: 'insensitive' },
+      });
+    }
+    if (financialTransactionIds.length > 0) {
+      orClauses.push({
+        sourceFinancialTransactionId: { in: financialTransactionIds },
+      });
+    }
+
+    const matching = await tx.salesOfficerReconciliationEntry.findMany({
+      where: {
+        companyId,
+        OR: orClauses,
+      },
+      select: { id: true, salesOfficerId: true },
+    });
+
+    if (matching.length === 0) {
+      return { deletedCount: 0, recalculatedOfficers: [] };
+    }
+
+    const affectedOfficerIds = Array.from(
+      new Set<string>(matching.map((m: any) => m.salesOfficerId).filter(Boolean)),
+    );
+    const entryIds = matching.map((m: any) => m.id);
+
+    await tx.salesOfficerReconciliationEntry.deleteMany({
+      where: { id: { in: entryIds } },
+    });
+
+    for (const officerId of affectedOfficerIds) {
+      await this.recalculateRunningBalancesInTx(tx, companyId, officerId);
+    }
+
+    return {
+      deletedCount: entryIds.length,
+      recalculatedOfficers: affectedOfficerIds,
+    };
+  }
+
+  /**
    * Detailed Daily & Consolidated Sales Officer Payment & PR Reconciliation Report.
    * Supports:
    * - Today / Yesterday / Custom Date Range / All Time
