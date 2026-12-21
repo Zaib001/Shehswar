@@ -93,16 +93,16 @@ export const UsersView: React.FC = () => {
   // Wizard Step state: 1 to 5
   const [wizardStep, setWizardStep] = useState<number>(1);
 
-interface MarketAssignmentItem {
-  roleScope: string;
-  regionId: string;
-  zoneId: string;
-  territoryId: string;
-  isPrimary: boolean;
-  effectiveFrom: string;
-  effectiveTo?: string;
-  tempId?: string;
-}
+  interface MarketAssignmentItem {
+    roleScope: string;
+    regionId: string;
+    zoneId: string;
+    territoryId: string;
+    isPrimary: boolean;
+    effectiveFrom: string;
+    effectiveTo?: string;
+    tempId?: string;
+  }
 
   // Form State
   const [formData, setFormData] = useState({
@@ -756,10 +756,10 @@ interface MarketAssignmentItem {
                   {isBusinessManagerRole
                     ? 'Business Manager (Region Scope)'
                     : isAreaManagerRole
-                    ? 'Area Manager (Zone Scope)'
-                    : isSalesOfficerRole
-                    ? 'Sales Officer / Field Officer (Territory Scope)'
-                    : 'Non-Sales Function (Company / Plant / Department Scope)'}
+                      ? 'Area Manager (Zone Scope)'
+                      : isSalesOfficerRole
+                        ? 'Sales Officer / Field Officer (Territory Scope)'
+                        : 'Non-Sales Function (Company / Plant / Department Scope)'}
                 </span>
               </div>
 
@@ -1376,48 +1376,48 @@ interface MarketAssignmentItem {
               variant="outline"
               icon={<IconEdit size={16} />}
               onClick={() => {
-              setFormData({
-                employeeOption: 'existing',
-                employeeId: selectedUser.employeeId || '',
-                newEmployeeCode: '',
-                newEmployeeFirstName: '',
-                newEmployeeLastName: '',
-                newEmployeePosition: '',
-                newEmployeeDepartment: '',
-                firstName: selectedUser.firstName,
-                lastName: selectedUser.lastName,
-                email: selectedUser.email,
-                phone: selectedUser.phone || '',
-                password: '',
-                companyId: selectedUser.companyId,
-                roleId: selectedUser.roleId,
-                status: selectedUser.status,
-                creditLimit: selectedUser.creditLimit ? String(selectedUser.creditLimit) : '',
-                targetAmount: selectedUser.targetAmount ? String(selectedUser.targetAmount) : '',
-                marketAssignments: (selectedUser.marketAssignments || []).map((ma: any) => ({
-                  roleScope: ma.roleScope || 'SALES_OFFICER',
-                  regionId: ma.regionId || '',
-                  zoneId: ma.zoneId || '',
-                  territoryId: ma.territoryId || '',
-                  isPrimary: Boolean(ma.isPrimary),
-                  effectiveFrom: ma.effectiveFrom ? String(ma.effectiveFrom).slice(0, 10) : new Date().toISOString().slice(0, 10),
-                  effectiveTo: ma.effectiveTo ? String(ma.effectiveTo).slice(0, 10) : undefined,
-                  tempId: ma.id || Math.random().toString(),
-                })),
-              });
-              setMode('edit');
-            }}
-          >
-            Edit User
-          </Button>
-          <Button
-            variant="outline"
-            icon={<IconTrash size={16} />}
-            style={{ color: '#ef4444', borderColor: '#fca5a5' }}
-            onClick={() => handleDeleteUser(selectedUser)}
-          >
-            Delete User
-          </Button>
+                setFormData({
+                  employeeOption: 'existing',
+                  employeeId: selectedUser.employeeId || '',
+                  newEmployeeCode: '',
+                  newEmployeeFirstName: '',
+                  newEmployeeLastName: '',
+                  newEmployeePosition: '',
+                  newEmployeeDepartment: '',
+                  firstName: selectedUser.firstName,
+                  lastName: selectedUser.lastName,
+                  email: selectedUser.email,
+                  phone: selectedUser.phone || '',
+                  password: '',
+                  companyId: selectedUser.companyId,
+                  roleId: selectedUser.roleId,
+                  status: selectedUser.status,
+                  creditLimit: selectedUser.creditLimit ? String(selectedUser.creditLimit) : '',
+                  targetAmount: selectedUser.targetAmount ? String(selectedUser.targetAmount) : '',
+                  marketAssignments: (selectedUser.marketAssignments || []).map((ma: any) => ({
+                    roleScope: ma.roleScope || 'SALES_OFFICER',
+                    regionId: ma.regionId || '',
+                    zoneId: ma.zoneId || '',
+                    territoryId: ma.territoryId || '',
+                    isPrimary: Boolean(ma.isPrimary),
+                    effectiveFrom: ma.effectiveFrom ? String(ma.effectiveFrom).slice(0, 10) : new Date().toISOString().slice(0, 10),
+                    effectiveTo: ma.effectiveTo ? String(ma.effectiveTo).slice(0, 10) : undefined,
+                    tempId: ma.id || Math.random().toString(),
+                  })),
+                });
+                setMode('edit');
+              }}
+            >
+              Edit User
+            </Button>
+            <Button
+              variant="outline"
+              icon={<IconTrash size={16} />}
+              style={{ color: '#ef4444', borderColor: '#fca5a5' }}
+              onClick={() => handleDeleteUser(selectedUser)}
+            >
+              Delete User
+            </Button>
           </div>
         }
       >

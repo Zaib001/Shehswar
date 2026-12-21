@@ -513,6 +513,32 @@ export class DealerLedgerService {
       }
     }
 
+    // Batch-resolve linked Provisional Receipt scheme metadata for PR_ALLOCATION / PR_REVERSAL rows
+    const prIdsToLookup = Array.from(
+      new Set(
+        entries
+          .map((e) => {
+            const cMeta = collectionData.byLedgerEntryId.get(e.id);
+            const et = (e.entryType || '').toUpperCase();
+            if (et === 'PR_ALLOCATION' || et === 'PR_REVERSAL' || e.voucherNumber.startsWith('PR-')) {
+              return cMeta?.prId || e.referenceId || e.sourceId || null;
+            }
+            return null;
+          })
+          .filter((v): v is string => Boolean(v && /^[0-9a-f-]{36}$/i.test(v))),
+      ),
+    );
+    const prSchemeMap = new Map<string, { schemeId: string | null; schemeName: string | null }>();
+    if (prIdsToLookup.length > 0 && (this.prisma as any).provisionalReceipt?.findMany) {
+      const prRows = await this.prisma.provisionalReceipt.findMany({
+        where: { id: { in: prIdsToLookup } },
+        select: { id: true, schemeId: true, schemeName: true },
+      });
+      for (const p of prRows) {
+        prSchemeMap.set(p.id, { schemeId: p.schemeId || null, schemeName: p.schemeName || null });
+      }
+    }
+
     // Calculate authoritative summary totals matching:
     // Closing Receivable = Opening Receivable + Posted Sales - Posted Collections - Sales Returns + Financial Adjustments
     let openingBalance = priorEntries.reduce(
@@ -882,7 +908,12 @@ export class DealerLedgerService {
         salesOrderId: e.salesInvoice?.salesOrderId || e.salesInvoice?.salesOrder?.id || null,
         salesOrderNumber: e.salesInvoice?.salesOrder?.orderNumber || '—',
         salesOrderStatus: e.salesInvoice?.salesOrder?.status || null,
-        schemeCode: firstItem?.schemeCode || e.salesInvoice?.pricingPhase || '—',
+        schemeId: (isPrEntry && sourceId ? prSchemeMap.get(sourceId)?.schemeId : null) || e.salesInvoice?.salesOrder?.schemeId || null,
+        schemeCode:
+          firstItem?.schemeCode ||
+          (isPrEntry && sourceId ? prSchemeMap.get(sourceId)?.schemeName : null) ||
+          e.salesInvoice?.pricingPhase ||
+          '—',
         discountPercent: firstItem?.discountPercent || 0,
         discountRupees: firstItem?.discountRupees || 0,
         returnCommissionPercent,

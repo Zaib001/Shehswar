@@ -163,17 +163,49 @@ export function generateAreaReportHtml(
             ? `<tr><td colspan="${tableCols.length}" style="text-align:center;padding:18px;color:#64748b">No records found for selected filters.</td></tr>`
             : tableRows
                 .map((row, idx) => {
-                  const mainTr = `<tr class="${idx % 2 === 1 ? 'alt' : ''}">
+                  const hasChildren = Boolean(row.children && row.children.length > 0 && row.childColumns && row.childColumns.length > 0);
+                  const mainTr = `<tr class="${idx % 2 === 1 ? 'alt' : ''} ${hasChildren ? 'group-parent-row' : ''}">
                     ${tableCols
                       .map((c) => {
                         const raw = row.cells?.[c.key];
                         const formatted = formatAreaReportCell(raw, c.format);
                         const isNum = c.format === 'currency' || c.format === 'number' || c.format === 'percent';
-                        return `<td style="text-align:${c.align || 'left'};${isNum ? 'font-family:monospace;white-space:nowrap;' : ''}">${esc(formatted)}</td>`;
+                        return `<td style="text-align:${c.align || 'left'};${isNum ? 'font-family:monospace;white-space:nowrap;' : ''}${hasChildren ? 'font-weight:700;' : ''}">${esc(formatted)}</td>`;
                       })
                       .join('')}
                   </tr>`;
-                  return mainTr;
+                  if (!hasChildren) return mainTr;
+
+                  const cCols = row.childColumns!;
+                  const childTable = `
+                    <tr class="child-container-row">
+                      <td colspan="${tableCols.length}" style="padding:4px 8px 8px 18px;background:#fafcff;">
+                        <table class="child-table">
+                          <thead>
+                            <tr>
+                              ${cCols.map((cc) => `<th style="text-align:${cc.align || 'left'}">${esc(cc.label)}</th>`).join('')}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            ${row.children!
+                              .map(
+                                (ch, cIdx) => `<tr class="${cIdx % 2 === 1 ? 'child-alt' : ''}">
+                                  ${cCols
+                                    .map((cc) => {
+                                      const cRaw = ch.cells?.[cc.key];
+                                      const cFmt = formatAreaReportCell(cRaw, cc.format);
+                                      const cNum = cc.format === 'currency' || cc.format === 'number' || cc.format === 'percent';
+                                      return `<td style="text-align:${cc.align || 'left'};${cNum ? 'font-family:monospace;white-space:nowrap;' : ''}">${esc(cFmt)}</td>`;
+                                    })
+                                    .join('')}
+                                </tr>`,
+                              )
+                              .join('')}
+                          </tbody>
+                        </table>
+                      </td>
+                    </tr>`;
+                  return mainTr + childTable;
                 })
                 .join('')
         }
@@ -258,17 +290,32 @@ export function generateAreaReportHtml(
     .kpi-label { font-size: 6.8pt; text-transform: uppercase; font-weight: 700; color: #64748b; }
     .kpi-val { font-size: 9.5pt; font-weight: 800; color: #0f172a; font-family: monospace; margin-top: 2px; }
     .data-table { width: 100%; border-collapse: collapse; font-size: 7.8pt; }
+    .data-table thead { display: table-header-group; }
+    .data-table tfoot { display: table-footer-group; }
+    .data-table tr { page-break-inside: avoid; break-inside: avoid; }
     .data-table th { background: #1e293b; color: #f8fafc; padding: 5px 6px; font-weight: 700; border: 1px solid #1e293b; }
     .data-table td { padding: 4.5px 6px; border: 1px solid #e2e8f0; vertical-align: top; }
     .data-table tr.alt { background: #f8fafc; }
+    .data-table tr.group-parent-row { background: #eff6ff; border-top: 1.5px solid #94a3b8; }
     .data-table tr.opening-row { background: #eff6ff; }
+    .data-table tr.child-container-row { page-break-inside: auto; break-inside: auto; }
+    .child-table { width: 100%; border-collapse: collapse; font-size: 7.2pt; margin: 2px 0; }
+    .child-table thead { display: table-header-group; }
+    .child-table th { background: #e2e8f0; color: #1e293b; padding: 3.5px 5px; font-weight: 700; border: 1px solid #cbd5e1; }
+    .child-table td { padding: 3.5px 5px; border: 1px solid #e2e8f0; vertical-align: top; }
+    .child-table tr.child-alt { background: #f8fafc; }
     .data-table tfoot td { background: #f1f5f9; font-weight: 800; border-top: 2px solid #475569; color: #0f172a; }
     .notes-box { margin-top: 10px; padding: 6px 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 7.3pt; color: #475569; line-height: 1.5; }
     .page-break { page-break-after: always; }
     .footer-line { margin-top: 10px; display: flex; justify-content: space-between; font-size: 7pt; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 5px; }
+    .screen-toolbar { position: sticky; top: 0; background: #0f172a; color: #fff; padding: 8px 14px; display: flex; justify-content: space-between; align-items: center; margin: -12px -12px 12px -12px; z-index: 50; }
+    .screen-toolbar button { background: #059669; color: #fff; border: none; border-radius: 5px; padding: 5px 12px; font-weight: 700; font-size: 11px; cursor: pointer; margin-left: 6px; }
+    .screen-toolbar .btn-close { background: #475569; }
+    @media print { .screen-toolbar { display: none !important; } body { padding: 0; } }
   </style>
 </head>
 <body>
+  ${autoPrint ? `<div class="screen-toolbar"><div><strong>${esc(payload.title)}</strong> — ${esc(payload.companyName)} (${payload.rows.length} group/record row(s))</div><div><button onclick="window.print()">Download / Print PDF</button><button class="btn-close" onclick="window.close()">Close</button></div></div>` : ''}
   ${bodyHtml}
   <div class="footer-line">
     <span>SHEHSWAR ONE360 ERP — Authoritative Geographical Financial Report</span>

@@ -6440,6 +6440,10 @@ export const exportProvisionalReceiptToPdf = (pr: any) => {
         <div class="info-label">Bank & Branch</div>
         <div class="info-val">${bankDetails}</div>
       </div>
+      <div class="info-item">
+        <div class="info-label">Commercial Scheme</div>
+        <div class="info-val">${pr.schemeName ? String(pr.schemeName) : 'Unassigned'}</div>
+      </div>
     </div>
 
     <!-- Products Section -->
@@ -8068,6 +8072,309 @@ export const exportSalesOfficerReconciliationToPdf = (data: SalesOfficerReconcil
     printWindow.document.open();
     printWindow.document.write(html);
     printWindow.document.close();
+  }
+};
+
+export interface DailyReconciliationReportData {
+  company: { name: string; legalName?: string; logoUrl?: string | null };
+  mode: 'INDIVIDUAL' | 'CONSOLIDATED';
+  period: { startDate?: string | null; endDate?: string | null; label: string };
+  appliedFilters: Array<{ label: string; value: string }>;
+  generatedAt: string;
+  grandTotals: {
+    officerCount: number;
+    openingBalance: number;
+    totalPaymentsReceived: number;
+    totalPrsSubmitted: number;
+    pendingPrAmount: number;
+    pendingPrCount: number;
+    approvedPrAmount: number;
+    approvedPrCount: number;
+    rejectedPrAmount: number;
+    rejectedPrCount: number;
+    reversedPrAmount: number;
+    reversedPrCount: number;
+    closingBalance: number;
+  };
+  officers: Array<{
+    salesOfficerId: string;
+    salesOfficerName: string;
+    regionName: string;
+    zoneName: string;
+    territoryName: string;
+    openingBalance: number;
+    totalPaymentsReceived: number;
+    totalPrsSubmitted: number;
+    pendingPrAmount: number;
+    pendingPrCount: number;
+    approvedPrAmount: number;
+    approvedPrCount: number;
+    rejectedPrAmount: number;
+    rejectedPrCount: number;
+    reversedPrAmount: number;
+    reversedPrCount: number;
+    closingBalance: number;
+    status: string;
+    statusLabel: string;
+    entries: Array<{
+      entryType: string;
+      entryDate: string;
+      prIssueDate?: string | null;
+      receiptDate?: string | null;
+      paymentMethod?: string | null;
+      bankName?: string | null;
+      referenceNumber?: string | null;
+      receivedAmount: number;
+      prNumber?: string | null;
+      dealerName?: string | null;
+      dealerShopName?: string | null;
+      schemeName?: string | null;
+      prAmount: number;
+      prStatus?: string | null;
+      isExcludedFromTotals?: boolean;
+      runningBalance: number;
+      remarks?: string | null;
+    }>;
+  }>;
+}
+
+export const generateDailyReconciliationReportHtml = (
+  report: DailyReconciliationReportData,
+  autoPrint = false,
+): string => {
+  const branding = resolveCompanyBranding({
+    companyName: report.company?.name,
+    companyLogo: report.company?.logoUrl || undefined,
+    defaultDivision: 'Cash & Bank • Daily Sales Officer Payment & PR Reconciliation Report',
+  });
+  const fmtPKR = (n: number) =>
+    Number(n || 0).toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtDate = (iso?: string | null) => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    return isNaN(d.getTime()) ? '—' : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  };
+  const titleText =
+    report.mode === 'INDIVIDUAL' && report.officers[0]
+      ? `Daily Reconciliation Ledger — ${report.officers[0].salesOfficerName}`
+      : `Consolidated Daily Sales Officer Payment & PR Reconciliation Report`;
+
+  const filterChips = (report.appliedFilters || [])
+    .map((f) => `<span class="chip"><strong>${escapeReconHtml(f.label)}:</strong> ${escapeReconHtml(f.value)}</span>`)
+    .join('');
+
+  const statusPill = (st?: string | null) => {
+    const s = String(st || 'MANUAL').toUpperCase();
+    if (s === 'POSTED' || s === 'APPROVED') return `<span class="st-pill st-ok">Approved / Posted</span>`;
+    if (s === 'PENDING_APPROVAL' || s === 'DRAFT') return `<span class="st-pill st-pend">Pending Approval</span>`;
+    if (s === 'REJECTED') return `<span class="st-pill st-rej">Rejected (Excl.)</span>`;
+    if (s === 'REVERSED' || s === 'CANCELLED') return `<span class="st-pill st-rej">Reversed (Excl.)</span>`;
+    return `<span class="st-pill st-man">Manual Entry</span>`;
+  };
+
+  const sectionsHtml = report.officers.length === 0
+    ? `<div style="text-align:center;padding:30px;color:#64748b;border:1px solid #cbd5e1;border-radius:8px;">No Sales Officer reconciliation records found for the selected filters.</div>`
+    : report.officers
+        .map(
+          (off, idx) => `
+      <div class="officer-block ${idx > 0 && report.mode === 'CONSOLIDATED' ? 'block-sep' : ''}">
+        <div class="off-header">
+          <div>
+            <div class="off-name">${escapeReconHtml(off.salesOfficerName)}</div>
+            <div class="off-geo">Region: ${escapeReconHtml(off.regionName)} · Zone: ${escapeReconHtml(off.zoneName)} · Territory: ${escapeReconHtml(off.territoryName)}</div>
+          </div>
+          <div style="text-align:right;">
+            <span class="badge-status">${escapeReconHtml(off.statusLabel)}</span>
+            <div style="font-size:7.5pt;color:#475569;margin-top:2px;">
+              Pending PRs: <strong>${off.pendingPrCount}</strong> (PKR ${fmtPKR(off.pendingPrAmount)}) ·
+              Approved PRs: <strong>${off.approvedPrCount}</strong> (PKR ${fmtPKR(off.approvedPrAmount)}) ·
+              Rejected/Rev: <strong>${off.rejectedPrCount + off.reversedPrCount}</strong> (PKR ${fmtPKR(off.rejectedPrAmount + off.reversedPrAmount)})
+            </div>
+          </div>
+        </div>
+
+        <table class="ledger">
+          <thead>
+            <tr>
+              <th style="width:9%;">Date</th>
+              <th style="width:8%;">Issue Date</th>
+              <th style="width:17%;">Dealer / Shop or Payment</th>
+              <th style="width:11%;">PR # / Bank &amp; Ref</th>
+              <th style="width:9%;">Scheme</th>
+              <th style="width:10%;">PR Status</th>
+              <th class="num" style="width:12%;">Payment Received</th>
+              <th class="num" style="width:12%;">PR Submitted</th>
+              <th class="num" style="width:12%;">Running Balance</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="opening-row">
+              <td>${report.period.startDate ? fmtDate(report.period.startDate) : 'Opening'}</td>
+              <td>—</td>
+              <td colspan="4">Opening Reconciliation Balance Brought Forward</td>
+              <td class="num">—</td>
+              <td class="num">—</td>
+              <td class="num">${fmtPKR(off.openingBalance)}</td>
+            </tr>
+            ${
+              off.entries.length === 0
+                ? `<tr><td colspan="9" style="text-align:center;color:#64748b;padding:10px;">No transactions in selected date window.</td></tr>`
+                : off.entries
+                    .map((e) => {
+                      const isPay = e.entryType === 'PAYMENT';
+                      const partyLabel = isPay
+                        ? `Payment (${e.paymentMethod || 'CASH'}${e.bankName && e.bankName !== 'Cash' ? ` • ${e.bankName}` : ''})`
+                        : `${e.dealerName || 'Dealer'}${e.dealerShopName ? ` — ${e.dealerShopName}` : ''}`;
+                      const refLabel = isPay
+                        ? `${e.bankName || 'Cash'}${e.referenceNumber ? ` • Ref: ${e.referenceNumber}` : ''}`
+                        : `${e.prNumber || '—'}${e.paymentMethod ? ` (${e.paymentMethod}${e.bankName && e.bankName !== 'Cash' ? ` / ${e.bankName}` : ''})` : ''}`;
+                      return `<tr class="${e.isExcludedFromTotals ? 'excluded-row' : ''}">
+                        <td style="white-space:nowrap;">${fmtDate(e.entryDate)}</td>
+                        <td style="white-space:nowrap;">${isPay ? '—' : fmtDate(e.prIssueDate || e.entryDate)}</td>
+                        <td>
+                          <div style="font-weight:700;color:${isPay ? '#047857' : '#0f172a'};">${escapeReconHtml(partyLabel)}</div>
+                          ${e.remarks ? `<div style="font-size:6.8pt;color:#64748b;">${escapeReconHtml(e.remarks)}</div>` : ''}
+                        </td>
+                        <td style="font-family:monospace;">${escapeReconHtml(refLabel)}</td>
+                        <td>${isPay ? '—' : escapeReconHtml(e.schemeName || 'Unassigned')}</td>
+                        <td>${isPay ? '<span class="st-pill st-pay">Payment</span>' : statusPill(e.prStatus)}</td>
+                        <td class="num" style="color:#047857;font-weight:${e.receivedAmount > 0 ? '700' : '400'};">${e.receivedAmount > 0 ? fmtPKR(e.receivedAmount) : '—'}</td>
+                        <td class="num" style="color:${e.isExcludedFromTotals ? '#94a3b8' : '#b91c1c'};${e.isExcludedFromTotals ? 'text-decoration:line-through;' : ''}font-weight:${e.prAmount > 0 ? '700' : '400'};">${e.prAmount > 0 ? fmtPKR(e.prAmount) : '—'}</td>
+                        <td class="num" style="font-weight:700;">${fmtPKR(e.runningBalance)}</td>
+                      </tr>`;
+                    })
+                    .join('')
+            }
+          </tbody>
+          <tfoot>
+            <tr class="totals-row">
+              <td colspan="6" style="text-align:right;">OFFICER CLOSING BALANCE (${escapeReconHtml(off.statusLabel)}):</td>
+              <td class="num" style="color:#047857;">PKR ${fmtPKR(off.totalPaymentsReceived)}</td>
+              <td class="num" style="color:#b91c1c;">PKR ${fmtPKR(off.totalPrsSubmitted)}</td>
+              <td class="num">PKR ${fmtPKR(off.closingBalance)}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    `,
+        )
+        .join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeReconHtml(titleText)}</title>
+  <style>
+    @page { size: A4 landscape; margin: 10mm 10mm 12mm 10mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 0; padding: 12px; font-size: 8pt; }
+    .toolbar { position: sticky; top: 0; background: #0f172a; color: #fff; padding: 8px 14px; display: flex; justify-content: space-between; align-items: center; margin: -12px -12px 12px -12px; }
+    .toolbar button { background: #059669; color: #fff; border: none; border-radius: 5px; padding: 5px 12px; font-weight: 700; cursor: pointer; margin-left: 6px; }
+    .toolbar .close { background: #475569; }
+    @media print { .toolbar { display: none !important; } body { padding: 0; } }
+    .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 8px; }
+    .hdr-left { display: flex; gap: 10px; align-items: center; }
+    .hdr-logo { height: 42px; width: auto; max-width: 120px; object-fit: contain; }
+    .co-name { font-size: 13pt; font-weight: 800; text-transform: uppercase; }
+    .rep-title { font-size: 10.5pt; font-weight: 700; color: #1d4ed8; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .chip { background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 4px; padding: 2px 7px; font-size: 7.4pt; }
+    .kpi-row { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 10px; }
+    .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 8px; background: #f8fafc; }
+    .kpi-l { font-size: 6.5pt; font-weight: 700; text-transform: uppercase; color: #64748b; }
+    .kpi-v { font-size: 9.2pt; font-weight: 800; font-family: monospace; margin-top: 2px; }
+    .officer-block { margin-bottom: 14px; }
+    .block-sep { border-top: 2px dashed #94a3b8; padding-top: 10px; }
+    .off-header { display: flex; justify-content: space-between; align-items: center; background: #f1f5f9; border: 1px solid #cbd5e1; border-bottom: none; padding: 6px 10px; border-radius: 6px 6px 0 0; }
+    .off-name { font-size: 9.8pt; font-weight: 800; }
+    .off-geo { font-size: 7.4pt; color: #475569; }
+    .badge-status { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #0f172a; color: #fff; font-size: 7.2pt; font-weight: 700; }
+    table.ledger { width: 100%; border-collapse: collapse; font-size: 7.5pt; }
+    table.ledger thead { display: table-header-group; }
+    table.ledger tfoot { display: table-footer-group; }
+    table.ledger tr { page-break-inside: avoid; break-inside: avoid; }
+    table.ledger th { background: #1e293b; color: #fff; padding: 5px 6px; border: 1px solid #1e293b; text-align: left; }
+    table.ledger td { padding: 4.5px 6px; border: 1px solid #cbd5e1; vertical-align: top; }
+    .num { text-align: right !important; font-family: monospace; white-space: nowrap; }
+    .opening-row { background: #eff6ff; font-weight: 700; }
+    .totals-row td { background: #e2e8f0; font-weight: 800; border-top: 2px solid #0f172a; }
+    .excluded-row { background: #fef2f2; opacity: 0.85; }
+    .st-pill { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 6.8pt; font-weight: 700; }
+    .st-ok { background: #dcfce7; color: #047857; }
+    .st-pend { background: #fef3c7; color: #b45309; }
+    .st-rej { background: #fee2e2; color: #b91c1c; }
+    .st-man { background: #e2e8f0; color: #334155; }
+    .st-pay { background: #d1fae5; color: #065f46; }
+    .footer { margin-top: 10px; border-top: 1px solid #cbd5e1; padding-top: 5px; display: flex; justify-content: space-between; font-size: 7pt; color: #64748b; }
+  </style>
+</head>
+<body>
+  ${autoPrint ? `<div class="toolbar"><div><strong>${escapeReconHtml(titleText)}</strong></div><div><button onclick="window.print()">Download / Print PDF</button><button class="close" onclick="window.close()">Close</button></div></div>` : ''}
+  <div class="hdr">
+    <div class="hdr-left">
+      <img class="hdr-logo" src="${branding.logo}" alt="${escapeReconHtml(branding.name)}" />
+      <div>
+        <div class="co-name">${escapeReconHtml(branding.name)}</div>
+        <div class="rep-title">${escapeReconHtml(titleText)}</div>
+        <div style="font-size:7.3pt;color:#64748b;">Independent Operational Reconciliation Ledger (Pending PRs tracked separately from official posted collections)</div>
+      </div>
+    </div>
+    <div style="text-align:right;font-size:7.6pt;">
+      <div><strong>Period:</strong> ${escapeReconHtml(report.period.label)}</div>
+      <div><strong>Officers:</strong> ${report.grandTotals.officerCount}</div>
+      <div><strong>Generated:</strong> ${fmtDate(report.generatedAt)}</div>
+    </div>
+  </div>
+  ${filterChips ? `<div class="chips">${filterChips}</div>` : ''}
+  <div class="kpi-row">
+    <div class="kpi"><div class="kpi-l">Opening Balance</div><div class="kpi-v">PKR ${fmtPKR(report.grandTotals.openingBalance)}</div></div>
+    <div class="kpi" style="background:#ecfdf5;"><div class="kpi-l" style="color:#047857;">Payments Received</div><div class="kpi-v" style="color:#047857;">PKR ${fmtPKR(report.grandTotals.totalPaymentsReceived)}</div></div>
+    <div class="kpi" style="background:#fffbeb;"><div class="kpi-l" style="color:#b45309;">Pending PRs (${report.grandTotals.pendingPrCount})</div><div class="kpi-v" style="color:#b45309;">PKR ${fmtPKR(report.grandTotals.pendingPrAmount)}</div></div>
+    <div class="kpi" style="background:#eff6ff;"><div class="kpi-l" style="color:#1d4ed8;">Approved PRs (${report.grandTotals.approvedPrCount})</div><div class="kpi-v" style="color:#1d4ed8;">PKR ${fmtPKR(report.grandTotals.approvedPrAmount)}</div></div>
+    <div class="kpi" style="background:#fef2f2;"><div class="kpi-l" style="color:#b91c1c;">Rejected / Rev (${report.grandTotals.rejectedPrCount + report.grandTotals.reversedPrCount})</div><div class="kpi-v" style="color:#b91c1c;">PKR ${fmtPKR(report.grandTotals.rejectedPrAmount + report.grandTotals.reversedPrAmount)}</div></div>
+    <div class="kpi" style="background:#f1f5f9;"><div class="kpi-l">Closing Balance</div><div class="kpi-v">PKR ${fmtPKR(report.grandTotals.closingBalance)}</div></div>
+  </div>
+  ${sectionsHtml}
+  <div class="footer">
+    <span>${escapeReconHtml(branding.name)} — Formula: Closing Balance = Opening Balance + Payments Received − Eligible PRs Submitted (Rejected/Reversed Excluded)</span>
+    <span>Generated ${fmtDate(report.generatedAt)}</span>
+  </div>
+  ${autoPrint ? `<script>window.onload = function() { setTimeout(function() { window.print(); }, 250); };</script>` : ''}
+</body>
+</html>`;
+};
+
+export const exportDailyReconciliationToPdf = (report: DailyReconciliationReportData) => {
+  const html = generateDailyReconciliationReportHtml(report, true);
+  const w = window.open('', '_blank', 'width=1280,height=860');
+  if (w) {
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+  }
+};
+
+export const printDailyReconciliationReport = (report: DailyReconciliationReportData) => {
+  const html = generateDailyReconciliationReportHtml(report, false);
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow?.document;
+  if (doc) {
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      setTimeout(() => document.body.removeChild(iframe), 1500);
+    }, 300);
   }
 };
 

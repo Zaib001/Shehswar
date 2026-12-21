@@ -32,6 +32,7 @@ import {
   IconTrash,
   IconArrowLeft,
   IconFileText,
+  IconPrinter,
 } from '../icons';
 import { useToast } from '../../context/toast-context';
 import { useAuth } from '../../context/auth-context';
@@ -45,6 +46,10 @@ import {
   exportSalesOfficerReconciliationToPdf,
   exportSalesOfficerReconciliationToExcel,
   SalesOfficerReconciliationExportData,
+  DailyReconciliationReportData,
+  generateDailyReconciliationReportHtml,
+  exportDailyReconciliationToPdf,
+  printDailyReconciliationReport,
 } from '../../lib/pdf-export';
 
 const getTodayIso = (): string => {
@@ -95,7 +100,13 @@ interface LedgerRow {
   bankName?: string | null;
   dealerId?: string | null;
   dealerName?: string | null;
+  dealerShopName?: string | null;
+  schemeId?: string | null;
+  schemeName?: string | null;
   prNumber?: string | null;
+  prStatus?: string | null;
+  isExcludedFromTotals?: boolean;
+  reconciliationMatchStatus?: string | null;
   referenceNumber?: string | null;
   prAmount: number;
   receivedAmount: number;
@@ -103,6 +114,7 @@ interface LedgerRow {
   remarks?: string | null;
   sourceType?: string;
   sourceFinancialTransactionId?: string | null;
+  sourceProvisionalReceiptId?: string | null;
 }
 
 interface BankOption {
@@ -170,6 +182,24 @@ export const SalesOfficerReconciliationView: React.FC = () => {
   } | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [isSyncingPrs, setIsSyncingPrs] = useState<boolean>(false);
+
+  // View Mode: Operational Ledger vs Daily & Consolidated Reports
+  const [viewMode, setViewMode] = useState<'LEDGER' | 'DAILY_REPORT'>('LEDGER');
+  const [dailyPreset, setDailyPreset] = useState<'TODAY' | 'YESTERDAY' | 'CUSTOM' | 'ALL'>('TODAY');
+  const [dailyStartDate, setDailyStartDate] = useState<string>(getTodayIso());
+  const [dailyEndDate, setDailyEndDate] = useState<string>(getTodayIso());
+  const [dailyOfficerId, setDailyOfficerId] = useState<string>('ALL');
+  const [dailyRegionId, setDailyRegionId] = useState<string>('ALL');
+  const [dailyZoneId, setDailyZoneId] = useState<string>('ALL');
+  const [dailyTerritoryId, setDailyTerritoryId] = useState<string>('ALL');
+  const [dailyPaymentMethod, setDailyPaymentMethod] = useState<string>('ALL');
+  const [dailyBankName, setDailyBankName] = useState<string>('');
+  const [dailyPrStatus, setDailyPrStatus] = useState<string>('ALL');
+  const [dailyReportData, setDailyReportData] = useState<
+    (DailyReconciliationReportData & { filterOptions?: any }) | null
+  >(null);
+  const [dailyReportLoading, setDailyReportLoading] = useState<boolean>(false);
 
   // Filters
   const [startDate, setStartDate] = useState<string>('');
@@ -366,6 +396,80 @@ export const SalesOfficerReconciliationView: React.FC = () => {
       loadOverview();
     }
   }, [selectedOfficerId, loadOfficerLedger, loadOverview]);
+
+  // Load Daily & Consolidated Reconciliation Report
+  const loadDailyReport = useCallback(async () => {
+    if (!activeCompanyId) {
+      setDailyReportData(null);
+      return;
+    }
+    setDailyReportLoading(true);
+    try {
+      const p = new URLSearchParams();
+      p.set('companyId', activeCompanyId);
+      p.set('datePreset', dailyPreset);
+      if (dailyPreset === 'CUSTOM') {
+        if (dailyStartDate) p.set('startDate', dailyStartDate);
+        if (dailyEndDate) p.set('endDate', dailyEndDate);
+      }
+      if (dailyOfficerId && dailyOfficerId !== 'ALL') p.set('salesOfficerId', dailyOfficerId);
+      if (dailyRegionId && dailyRegionId !== 'ALL') p.set('regionId', dailyRegionId);
+      if (dailyZoneId && dailyZoneId !== 'ALL') p.set('zoneId', dailyZoneId);
+      if (dailyTerritoryId && dailyTerritoryId !== 'ALL') p.set('territoryId', dailyTerritoryId);
+      if (dailyPaymentMethod && dailyPaymentMethod !== 'ALL') p.set('paymentMethod', dailyPaymentMethod);
+      if (dailyBankName.trim()) p.set('bankName', dailyBankName.trim());
+      if (dailyPrStatus && dailyPrStatus !== 'ALL') p.set('prStatus', dailyPrStatus);
+
+      const res = await ApiClient.get<any>(`/api/v1/sales-officer-reconciliation/daily-report?${p.toString()}`);
+      setDailyReportData(res.data?.data || res.data || null);
+    } catch (err: any) {
+      showToast({ title: 'Error', message: err?.message || 'Failed to load daily reconciliation report', type: 'error' });
+    } finally {
+      setDailyReportLoading(false);
+    }
+  }, [
+    activeCompanyId,
+    dailyPreset,
+    dailyStartDate,
+    dailyEndDate,
+    dailyOfficerId,
+    dailyRegionId,
+    dailyZoneId,
+    dailyTerritoryId,
+    dailyPaymentMethod,
+    dailyBankName,
+    dailyPrStatus,
+    showToast,
+  ]);
+
+  useEffect(() => {
+    if (viewMode === 'DAILY_REPORT') {
+      loadDailyReport();
+    }
+  }, [viewMode, loadDailyReport]);
+
+  const handleSyncPrs = async () => {
+    if (!activeCompanyId || isSyncingPrs) return;
+    setIsSyncingPrs(true);
+    try {
+      const res = await ApiClient.post<any>(
+        `/api/v1/sales-officer-reconciliation/sync-prs?companyId=${encodeURIComponent(activeCompanyId)}`,
+        {},
+      );
+      const d = res.data?.data || res.data || {};
+      showToast({
+        title: 'PRs Synchronized',
+        message: `Scanned ${d.scanned || 0} PRs — Created: ${d.created || 0}, Updated: ${d.updated || 0}, Linked: ${d.linkedManual || 0}${d.ambiguous ? `, Flagged for Review: ${d.ambiguous}` : ''}.`,
+        type: 'success',
+      });
+      refreshActiveView();
+      if (viewMode === 'DAILY_REPORT') loadDailyReport();
+    } catch (err: any) {
+      showToast({ title: 'Sync Error', message: err?.message || 'Failed to sync Provisional Receipts', type: 'error' });
+    } finally {
+      setIsSyncingPrs(false);
+    }
+  };
 
   // Reliably focus first field whenever Add Payment or Add PR modal opens
   useEffect(() => {
@@ -865,6 +969,43 @@ export const SalesOfficerReconciliationView: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+          <div style={{ display: 'inline-flex', background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '2px' }}>
+            <button
+              type="button"
+              onClick={() => setViewMode('LEDGER')}
+              style={{
+                border: 'none',
+                borderRadius: '6px',
+                padding: '6px 12px',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: viewMode === 'LEDGER' ? '#0f172a' : 'transparent',
+                color: viewMode === 'LEDGER' ? '#ffffff' : '#475569',
+              }}
+            >
+              Reconciliation Ledger
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedOfficerId) setDailyOfficerId(selectedOfficerId);
+                setViewMode('DAILY_REPORT');
+              }}
+              style={{
+                border: 'none',
+                borderRadius: '6px',
+                padding: '6px 12px',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: viewMode === 'DAILY_REPORT' ? '#1d4ed8' : 'transparent',
+                color: viewMode === 'DAILY_REPORT' ? '#ffffff' : '#1e40af',
+              }}
+            >
+              Daily &amp; Consolidated Reports
+            </button>
+          </div>
           <Button variant="primary" size="sm" onClick={openPaymentModal} style={{ backgroundColor: '#059669', borderColor: '#059669' }}>
             <IconPlus size={14} /> Add Payment
           </Button>
@@ -876,11 +1017,294 @@ export const SalesOfficerReconciliationView: React.FC = () => {
               Opening Balance
             </Button>
           )}
+          <Button variant="outline" size="sm" onClick={handleSyncPrs} disabled={isSyncingPrs} title="Idempotently synchronize Provisional Receipts into Sales Officer Reconciliation">
+            <IconRefresh size={14} /> {isSyncingPrs ? 'Syncing PRs...' : 'Sync PRs'}
+          </Button>
           <Button variant="outline" size="sm" onClick={handleSyncRemittances} disabled={isSyncing} title="Mirror qualifying Cash/Bank Receipts marked as Sales Officer remittances">
             <IconRefresh size={14} /> {isSyncing ? 'Syncing...' : 'Sync Remittances'}
           </Button>
         </div>
       </div>
+
+      {/* MODE C: DAILY & CONSOLIDATED SALES OFFICER RECONCILIATION REPORTS */}
+      {viewMode === 'DAILY_REPORT' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <div style={{ padding: '14px 18px', background: '#fff', border: '1px solid #cbd5e1', borderRadius: '10px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {/* Date Preset Pills & Export Toolbar */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                {(['TODAY', 'YESTERDAY', 'CUSTOM', 'ALL'] as const).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setDailyPreset(preset)}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: '7px',
+                      border: dailyPreset === preset ? '1.5px solid #1d4ed8' : '1px solid #cbd5e1',
+                      background: dailyPreset === preset ? '#eff6ff' : '#ffffff',
+                      color: dailyPreset === preset ? '#1d4ed8' : '#334155',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {preset === 'TODAY' ? 'Today' : preset === 'YESTERDAY' ? 'Yesterday' : preset === 'CUSTOM' ? 'Custom Range' : 'All Historical'}
+                  </button>
+                ))}
+                {dailyPreset === 'CUSTOM' && (
+                  <>
+                    <input type="date" value={dailyStartDate} onChange={(e) => setDailyStartDate(e.target.value)} style={{ height: '32px', padding: '0 8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px' }} />
+                    <span style={{ fontSize: '12px', color: '#64748b' }}>to</span>
+                    <input type="date" value={dailyEndDate} onChange={(e) => setDailyEndDate(e.target.value)} style={{ height: '32px', padding: '0 8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px' }} />
+                  </>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <Button variant="secondary" size="sm" onClick={loadDailyReport} disabled={dailyReportLoading}>
+                  <IconRefresh size={13} /> Refresh
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={!dailyReportData || dailyReportLoading}
+                  onClick={() => {
+                    if (!dailyReportData) return;
+                    setPdfPreviewHtml(generateDailyReconciliationReportHtml(dailyReportData, false));
+                    setIsPdfPreviewOpen(true);
+                  }}
+                >
+                  <IconEye size={13} /> Preview PDF
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={!dailyReportData || dailyReportLoading}
+                  onClick={() => dailyReportData && exportDailyReconciliationToPdf(dailyReportData)}
+                >
+                  <IconDownload size={13} /> Download PDF
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={!dailyReportData || dailyReportLoading}
+                  onClick={() => dailyReportData && printDailyReconciliationReport(dailyReportData)}
+                >
+                  <IconPrinter size={13} /> Print Report
+                </Button>
+              </div>
+            </div>
+
+            {/* Filter Grid: Officer, Region, Zone, Territory, Payment Method, Bank, PR Status */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(165px, 1fr))', gap: '10px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>Sales Officer</label>
+                <select value={dailyOfficerId} onChange={(e) => setDailyOfficerId(e.target.value)} style={{ width: '100%', height: '34px', padding: '0 8px', borderRadius: '7px', border: '1px solid #cbd5e1', fontSize: '12px', background: '#fff' }}>
+                  <option value="ALL">All Sales Officers (Consolidated)</option>
+                  {(dailyReportData?.filterOptions?.officers || officers).map((o: any) => (
+                    <option key={o.id} value={o.id}>{stripEntityCode(o.name) || o.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>Region</label>
+                <select value={dailyRegionId} onChange={(e) => { setDailyRegionId(e.target.value); setDailyZoneId('ALL'); setDailyTerritoryId('ALL'); }} style={{ width: '100%', height: '34px', padding: '0 8px', borderRadius: '7px', border: '1px solid #cbd5e1', fontSize: '12px', background: '#fff' }}>
+                  <option value="ALL">All Regions</option>
+                  {(dailyReportData?.filterOptions?.regions || []).map((r: any) => (
+                    <option key={r.id} value={r.id}>{r.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>Zone</label>
+                <select value={dailyZoneId} onChange={(e) => { setDailyZoneId(e.target.value); setDailyTerritoryId('ALL'); }} style={{ width: '100%', height: '34px', padding: '0 8px', borderRadius: '7px', border: '1px solid #cbd5e1', fontSize: '12px', background: '#fff' }}>
+                  <option value="ALL">All Zones</option>
+                  {(dailyReportData?.filterOptions?.zones || []).map((z: any) => (
+                    <option key={z.id} value={z.id}>{z.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>Territory</label>
+                <select value={dailyTerritoryId} onChange={(e) => setDailyTerritoryId(e.target.value)} style={{ width: '100%', height: '34px', padding: '0 8px', borderRadius: '7px', border: '1px solid #cbd5e1', fontSize: '12px', background: '#fff' }}>
+                  <option value="ALL">All Territories</option>
+                  {(dailyReportData?.filterOptions?.territories || []).map((t: any) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>Payment Method</label>
+                <select value={dailyPaymentMethod} onChange={(e) => setDailyPaymentMethod(e.target.value)} style={{ width: '100%', height: '34px', padding: '0 8px', borderRadius: '7px', border: '1px solid #cbd5e1', fontSize: '12px', background: '#fff' }}>
+                  <option value="ALL">All Methods</option>
+                  <option value="CASH">Cash</option>
+                  <option value="BANK">Bank</option>
+                  <option value="ONLINE">Online</option>
+                  <option value="CHEQUE">Cheque</option>
+                  <option value="DD">DD</option>
+                  <option value="OTHER">Other</option>
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>Bank</label>
+                <select value={dailyBankName} onChange={(e) => setDailyBankName(e.target.value)} style={{ width: '100%', height: '34px', padding: '0 8px', borderRadius: '7px', border: '1px solid #cbd5e1', fontSize: '12px', background: '#fff' }}>
+                  <option value="">All Banks</option>
+                  {(dailyReportData?.filterOptions?.banks || []).map((b: string) => (
+                    <option key={b} value={b}>{b}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>PR Approval Status</label>
+                <select value={dailyPrStatus} onChange={(e) => setDailyPrStatus(e.target.value)} style={{ width: '100%', height: '34px', padding: '0 8px', borderRadius: '7px', border: '1px solid #cbd5e1', fontSize: '12px', background: '#fff' }}>
+                  <option value="ALL">All Statuses</option>
+                  <option value="PENDING_APPROVAL">Pending Approval (Operational)</option>
+                  <option value="POSTED">Approved / Posted (Official)</option>
+                  <option value="REJECTED">Rejected (Excluded)</option>
+                  <option value="REVERSED">Reversed (Excluded)</option>
+                  <option value="MANUAL">Manual Entry</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Grand Totals Strip (Separating Pending vs Approved vs Rejected/Reversed) */}
+          {dailyReportData && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '10px' }}>
+              <div style={{ padding: '12px 14px', background: '#fff', border: '1px solid #cbd5e1', borderRadius: '10px' }}>
+                <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Opening Balance</div>
+                <div style={{ fontSize: '16px', fontWeight: 800, fontFamily: 'monospace', marginTop: '4px' }}>PKR {formatPKR(dailyReportData.grandTotals.openingBalance)}</div>
+              </div>
+              <div style={{ padding: '12px 14px', background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '10px' }}>
+                <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#047857', textTransform: 'uppercase' }}>Payments Received</div>
+                <div style={{ fontSize: '16px', fontWeight: 800, fontFamily: 'monospace', color: '#047857', marginTop: '4px' }}>PKR {formatPKR(dailyReportData.grandTotals.totalPaymentsReceived)}</div>
+              </div>
+              <div style={{ padding: '12px 14px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '10px' }}>
+                <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#b45309', textTransform: 'uppercase' }}>Pending PRs ({dailyReportData.grandTotals.pendingPrCount})</div>
+                <div style={{ fontSize: '16px', fontWeight: 800, fontFamily: 'monospace', color: '#b45309', marginTop: '4px' }}>PKR {formatPKR(dailyReportData.grandTotals.pendingPrAmount)}</div>
+              </div>
+              <div style={{ padding: '12px 14px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px' }}>
+                <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#1d4ed8', textTransform: 'uppercase' }}>Approved/Posted PRs ({dailyReportData.grandTotals.approvedPrCount})</div>
+                <div style={{ fontSize: '16px', fontWeight: 800, fontFamily: 'monospace', color: '#1d4ed8', marginTop: '4px' }}>PKR {formatPKR(dailyReportData.grandTotals.approvedPrAmount)}</div>
+              </div>
+              <div style={{ padding: '12px 14px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '10px' }}>
+                <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#b91c1c', textTransform: 'uppercase' }}>Rejected / Rev ({dailyReportData.grandTotals.rejectedPrCount + dailyReportData.grandTotals.reversedPrCount})</div>
+                <div style={{ fontSize: '16px', fontWeight: 800, fontFamily: 'monospace', color: '#b91c1c', marginTop: '4px' }}>PKR {formatPKR(dailyReportData.grandTotals.rejectedPrAmount + dailyReportData.grandTotals.reversedPrAmount)}</div>
+              </div>
+              <div style={{ padding: '12px 14px', background: '#f8fafc', border: '1.5px solid #0f172a', borderRadius: '10px' }}>
+                <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#0f172a', textTransform: 'uppercase' }}>Closing Balance</div>
+                <div style={{ fontSize: '16px', fontWeight: 800, fontFamily: 'monospace', color: '#0f172a', marginTop: '4px' }}>PKR {formatPKR(dailyReportData.grandTotals.closingBalance)}</div>
+              </div>
+            </div>
+          )}
+
+          {/* Officer Sections */}
+          {dailyReportLoading ? (
+            <TableSkeleton rows={6} columns={8} />
+          ) : !dailyReportData || dailyReportData.officers.length === 0 ? (
+            <EmptyState title="No Reconciliation Activity" description="No Sales Officer payments or PR entries match the selected date range and filters." />
+          ) : (
+            dailyReportData.officers.map((off) => (
+              <div key={off.salesOfficerId} style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '10px', overflow: 'hidden' }}>
+                <div style={{ padding: '10px 16px', background: '#f8fafc', borderBottom: '1px solid #cbd5e1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <div>
+                    <div style={{ fontWeight: 800, fontSize: '14.5px', color: '#0f172a' }}>{off.salesOfficerName}</div>
+                    <div style={{ fontSize: '11.5px', color: '#64748b' }}>
+                      Region: {off.regionName} · Zone: {off.zoneName} · Territory: {off.territoryName}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', fontSize: '11.5px' }}>
+                    <StatusBadge status={off.status} label={off.statusLabel} />
+                    <span style={{ color: '#b45309', fontWeight: 700 }}>Pending PRs: PKR {formatPKR(off.pendingPrAmount)} ({off.pendingPrCount})</span>
+                    <span style={{ color: '#1d4ed8', fontWeight: 700 }}>Approved: PKR {formatPKR(off.approvedPrAmount)} ({off.approvedPrCount})</span>
+                    <span style={{ color: '#0f172a', fontWeight: 800 }}>Closing: PKR {formatPKR(off.closingBalance)}</span>
+                  </div>
+                </div>
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                    <thead style={{ background: '#1e293b', color: '#f8fafc' }}>
+                      <tr>
+                        <th style={{ padding: '8px 10px', textAlign: 'left' }}>Receipt Date</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'left' }}>Issue Date</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'left' }}>Dealer / Shop or Payment</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'left' }}>PR # / Bank &amp; Ref</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'left' }}>Scheme</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'center' }}>PR Status</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'right' }}>Payment Recv.</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'right' }}>PR Amount</th>
+                        <th style={{ padding: '8px 10px', textAlign: 'right' }}>Running Balance</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr style={{ background: '#eff6ff', fontWeight: 700, borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '7px 10px' }}>{dailyReportData.period.startDate ? formatDateGb(dailyReportData.period.startDate) : 'Opening'}</td>
+                        <td style={{ padding: '7px 10px' }}>—</td>
+                        <td colSpan={4} style={{ padding: '7px 10px' }}>Opening Reconciliation Balance Brought Forward</td>
+                        <td style={{ padding: '7px 10px', textAlign: 'right' }}>—</td>
+                        <td style={{ padding: '7px 10px', textAlign: 'right' }}>—</td>
+                        <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace' }}>PKR {formatPKR(off.openingBalance)}</td>
+                      </tr>
+                      {off.entries.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} style={{ padding: '14px', textAlign: 'center', color: '#64748b' }}>No entries recorded in this period.</td>
+                        </tr>
+                      ) : (
+                        off.entries.map((row: any) => {
+                          const isPay = row.entryType === 'PAYMENT';
+                          return (
+                            <tr key={row.id} style={{ borderBottom: '1px solid #e2e8f0', background: row.isExcludedFromTotals ? '#fef2f2' : '#ffffff', opacity: row.isExcludedFromTotals ? 0.78 : 1 }}>
+                              <td style={{ padding: '7px 10px', whiteSpace: 'nowrap' }}>{formatDateGb(row.entryDate)}</td>
+                              <td style={{ padding: '7px 10px', whiteSpace: 'nowrap' }}>{isPay ? '—' : formatDateGb(row.prIssueDate || row.entryDate)}</td>
+                              <td style={{ padding: '7px 10px' }}>
+                                <div style={{ fontWeight: 700, color: isPay ? '#047857' : '#0f172a' }}>
+                                  {isPay
+                                    ? `Payment (${row.paymentMethod || 'CASH'}${row.bankName && row.bankName !== 'Cash' ? ` • ${row.bankName}` : ''})`
+                                    : `${row.dealerName || 'Dealer'}${row.dealerShopName ? ` — ${row.dealerShopName}` : ''}`}
+                                </div>
+                                {row.remarks && <div style={{ fontSize: '11px', color: '#64748b' }}>{row.remarks}</div>}
+                              </td>
+                              <td style={{ padding: '7px 10px', fontFamily: 'monospace' }}>
+                                {isPay
+                                  ? `${row.bankName || 'Cash'}${row.referenceNumber ? ` • ${row.referenceNumber}` : ''}`
+                                  : `${row.prNumber || '—'}${row.paymentMethod ? ` (${row.paymentMethod})` : ''}`}
+                              </td>
+                              <td style={{ padding: '7px 10px' }}>{isPay ? '—' : (row.schemeName || 'Unassigned')}</td>
+                              <td style={{ padding: '7px 10px', textAlign: 'center' }}>
+                                <span style={{
+                                  display: 'inline-block',
+                                  padding: '2px 7px',
+                                  borderRadius: '999px',
+                                  fontSize: '10.5px',
+                                  fontWeight: 700,
+                                  background: isPay ? '#d1fae5' : row.prStatus === 'POSTED' || row.prStatus === 'APPROVED' ? '#dcfce7' : row.prStatus === 'PENDING_APPROVAL' ? '#fef3c7' : row.isExcludedFromTotals ? '#fee2e2' : '#f1f5f9',
+                                  color: isPay ? '#065f46' : row.prStatus === 'POSTED' || row.prStatus === 'APPROVED' ? '#047857' : row.prStatus === 'PENDING_APPROVAL' ? '#b45309' : row.isExcludedFromTotals ? '#b91c1c' : '#334155',
+                                }}>
+                                  {isPay ? 'Payment' : (row.prStatus || 'MANUAL')}
+                                </span>
+                              </td>
+                              <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#047857' }}>
+                                {row.receivedAmount > 0 ? formatPKR(row.receivedAmount) : '—'}
+                              </td>
+                              <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: row.isExcludedFromTotals ? '#94a3b8' : '#b91c1c', textDecoration: row.isExcludedFromTotals ? 'line-through' : 'none' }}>
+                                {row.prAmount > 0 ? formatPKR(row.prAmount) : '—'}
+                              </td>
+                              <td style={{ padding: '7px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 800 }}>
+                                {formatPKR(row.runningBalance)}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+      <>
 
       {/* Officer Selection & Filter Bar */}
       <div
@@ -1370,17 +1794,25 @@ export const SalesOfficerReconciliationView: React.FC = () => {
                             {formatDateGb(row.entryDate)}
                           </td>
                           <td style={{ padding: '10px 14px' }}>
-                            <div
+                              <div
                               style={{
                                 fontWeight: row.entryType === 'PAYMENT' ? 700 : 600,
                                 color: row.entryType === 'PAYMENT' ? '#047857' : '#0f172a',
+                                display: 'flex',
+                                alignItems: 'center',
+                                flexWrap: 'wrap',
+                                gap: '6px',
                               }}
                             >
-                              {row.displayParty}
+                              <span>
+                                {row.displayParty}
+                                {row.entryType === 'PR' && row.dealerShopName && !String(row.displayParty || '').includes(row.dealerShopName)
+                                  ? ` — ${row.dealerShopName}`
+                                  : ''}
+                              </span>
                               {row.sourceType === 'FINANCIAL_TRANSACTION' && (
                                 <span
                                   style={{
-                                    marginLeft: '6px',
                                     fontSize: '10px',
                                     fontWeight: 700,
                                     padding: '1px 5px',
@@ -1391,6 +1823,79 @@ export const SalesOfficerReconciliationView: React.FC = () => {
                                   }}
                                 >
                                   Synced Receipt
+                                </span>
+                              )}
+                              {row.sourceType === 'PROVISIONAL_RECEIPT' && (
+                                <span
+                                  style={{
+                                    fontSize: '10px',
+                                    fontWeight: 700,
+                                    padding: '1px 5px',
+                                    borderRadius: '4px',
+                                    backgroundColor: '#f0f9ff',
+                                    color: '#0369a1',
+                                    border: '1px solid #bae6fd',
+                                  }}
+                                >
+                                  Auto-Synced PR
+                                </span>
+                              )}
+                              {row.entryType === 'PR' && row.schemeName && (
+                                <span
+                                  style={{
+                                    fontSize: '10px',
+                                    fontWeight: 700,
+                                    padding: '1px 5px',
+                                    borderRadius: '4px',
+                                    backgroundColor: '#eef2ff',
+                                    color: '#3730a3',
+                                    border: '1px solid #c7d2fe',
+                                  }}
+                                >
+                                  {row.schemeName}
+                                </span>
+                              )}
+                              {row.entryType === 'PR' && row.prStatus && (
+                                <span
+                                  style={{
+                                    fontSize: '10px',
+                                    fontWeight: 700,
+                                    padding: '1px 6px',
+                                    borderRadius: '999px',
+                                    backgroundColor:
+                                      row.prStatus === 'POSTED' || row.prStatus === 'APPROVED'
+                                        ? '#dcfce7'
+                                        : row.prStatus === 'PENDING_APPROVAL'
+                                        ? '#fef3c7'
+                                        : row.isExcludedFromTotals
+                                        ? '#fee2e2'
+                                        : '#f1f5f9',
+                                    color:
+                                      row.prStatus === 'POSTED' || row.prStatus === 'APPROVED'
+                                        ? '#047857'
+                                        : row.prStatus === 'PENDING_APPROVAL'
+                                        ? '#b45309'
+                                        : row.isExcludedFromTotals
+                                        ? '#b91c1c'
+                                        : '#334155',
+                                  }}
+                                >
+                                  {row.prStatus.replace(/_/g, ' ')}
+                                </span>
+                              )}
+                              {row.reconciliationMatchStatus === 'AMBIGUOUS_REVIEW' && (
+                                <span
+                                  style={{
+                                    fontSize: '10px',
+                                    fontWeight: 700,
+                                    padding: '1px 5px',
+                                    borderRadius: '4px',
+                                    backgroundColor: '#fffbeb',
+                                    color: '#b45309',
+                                    border: '1px solid #fde68a',
+                                  }}
+                                >
+                                  Needs Match Review
                                 </span>
                               )}
                             </div>
@@ -1414,7 +1919,8 @@ export const SalesOfficerReconciliationView: React.FC = () => {
                               textAlign: 'right',
                               fontFamily: 'monospace',
                               fontWeight: row.prAmount > 0 ? 700 : 400,
-                              color: row.prAmount > 0 ? '#dc2626' : '#94a3b8',
+                              color: row.isExcludedFromTotals ? '#94a3b8' : row.prAmount > 0 ? '#dc2626' : '#94a3b8',
+                              textDecoration: row.isExcludedFromTotals ? 'line-through' : 'none',
                               whiteSpace: 'nowrap',
                             }}
                           >
@@ -1481,6 +1987,8 @@ export const SalesOfficerReconciliationView: React.FC = () => {
             )}
           </div>
         </>
+      )}
+      </>
       )}
 
       {/* ADD PAYMENT MODAL (Keyboard-first + Save & Reset without closing) */}
@@ -2268,7 +2776,11 @@ export const SalesOfficerReconciliationView: React.FC = () => {
         isOpen={isPdfPreviewOpen}
         onClose={() => setIsPdfPreviewOpen(false)}
         htmlContent={pdfPreviewHtml}
-        title={`Sales Officer Reconciliation — ${ledgerData?.officer?.name || ''}`}
+        title={
+          viewMode === 'DAILY_REPORT'
+            ? `Daily SO Reconciliation Report — ${dailyReportData?.period?.label || 'Period'}`
+            : `Sales Officer Reconciliation — ${ledgerData?.officer?.name || ''}`
+        }
       />
     </div>
   );

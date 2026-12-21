@@ -829,9 +829,9 @@ export const VehiclesView: React.FC = () => {
                 options={
                   companies.length > 0
                     ? companies.map((c) => ({
-                        label: `${c.name} (${c.code})`,
-                        value: c.id,
-                      }))
+                      label: `${c.name} (${c.code})`,
+                      value: c.id,
+                    }))
                     : [{ label: 'Loading companies...', value: '' }]
                 }
               />

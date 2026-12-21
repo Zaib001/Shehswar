@@ -133,6 +133,18 @@ export function useAreaReporting(options?: {
   }));
 
   useEffect(() => {
+    if (options?.initialCategory) {
+      setActiveCategory(options.initialCategory);
+    }
+  }, [options?.initialCategory]);
+
+  useEffect(() => {
+    if (options?.initialReportKey !== undefined) {
+      setActiveReportKey(options.initialReportKey);
+    }
+  }, [options?.initialReportKey]);
+
+  useEffect(() => {
     if (!options?.initialGeoContext) return;
     setFilters((prev) => ({
       ...prev,
@@ -141,6 +153,7 @@ export function useAreaReporting(options?: {
       territoryIds: options.initialGeoContext?.territoryId ? [options.initialGeoContext.territoryId] : [],
       dealerIds: options.initialGeoContext?.dealerId ? [options.initialGeoContext.dealerId] : [],
     }));
+    setPage(1);
   }, [
     options?.initialGeoContext?.regionId,
     options?.initialGeoContext?.zoneId,
@@ -339,64 +352,122 @@ export function useAreaReporting(options?: {
   );
   const visibleColKeys = useMemo(() => visibleColumns.map((c: any) => c.key), [visibleColumns]);
 
-  const buildFullExportPayload = useCallback(async (): Promise<AreaReportExportPayload | null> => {
-    if (!activeReportKey) return null;
-    setExporting(true);
-    try {
-      const qs = buildQueryParams(filters, { exportAll: true });
-      const res = await ApiClient.get<any>(`/api/v1/area-reporting/reports/${activeReportKey}?${qs}`);
-      const full = res.data?.data || res.data;
-      if (!full) return null;
+  const buildFullExportPayload = useCallback(
+    async (reportKeyOverride?: string): Promise<AreaReportExportPayload | null> => {
+      const targetKey = reportKeyOverride || activeReportKey || 'LEDGER_AREA_POSITION_DETAIL';
+      if (!targetKey) return null;
+      setExporting(true);
+      try {
+        const qs = buildQueryParams(filters, { exportAll: true });
+        const res = await ApiClient.get<any>(`/api/v1/area-reporting/reports/${targetKey}?${qs}`);
+        const full = res.data?.data || res.data;
+        if (!full) return null;
+        return {
+          reportKey: full.reportKey,
+          title: full.title,
+          subtitle: full.subtitle,
+          landscape: full.landscape,
+          separatePagesPdf: full.separatePagesPdf,
+          companyName: branding.name,
+          companyLogo: branding.logo,
+          scopeSummary: full.scopeSummary,
+          periodLabel: full.periodLabel,
+          appliedFilters: full.appliedFilters || [],
+          generatedAt: full.generatedAt,
+          notes: full.notes,
+          kpis: full.kpis,
+          columns: full.columns || [],
+          rows: full.rows || [],
+          totals: full.totals || {},
+          separateSections: full.separateSections,
+        };
+      } finally {
+        setExporting(false);
+      }
+    },
+    [activeReportKey, buildQueryParams, filters, branding.name, branding.logo],
+  );
+
+  const downloadPdf = useCallback(
+    async (reportKeyOverride?: string) => {
+      const payload = await buildFullExportPayload(reportKeyOverride);
+      if (!payload) return;
+      const colsArg = !reportKeyOverride && activeReportKey ? visibleColKeys : undefined;
+      exportAreaReportToPdf(payload, colsArg);
+    },
+    [buildFullExportPayload, activeReportKey, visibleColKeys],
+  );
+
+  const directPrint = useCallback(
+    async (reportKeyOverride?: string) => {
+      const payload = await buildFullExportPayload(reportKeyOverride);
+      if (!payload) return;
+      const colsArg = !reportKeyOverride && activeReportKey ? visibleColKeys : undefined;
+      directPrintAreaReport(payload, colsArg);
+    },
+    [buildFullExportPayload, activeReportKey, visibleColKeys],
+  );
+
+  const exportExcel = useCallback(
+    async (reportKeyOverride?: string) => {
+      const payload = await buildFullExportPayload(reportKeyOverride);
+      if (!payload) return;
+      const colsArg = !reportKeyOverride && activeReportKey ? visibleColKeys : undefined;
+      exportAreaReportToExcel(payload, colsArg);
+    },
+    [buildFullExportPayload, activeReportKey, visibleColKeys],
+  );
+
+  const buildPreviewHtml = useCallback(
+    async (reportKeyOverride?: string) => {
+      const payload = await buildFullExportPayload(reportKeyOverride);
+      if (!payload) return null;
+      const colsArg = !reportKeyOverride && activeReportKey ? visibleColKeys : undefined;
       return {
-        reportKey: full.reportKey,
-        title: full.title,
-        subtitle: full.subtitle,
-        landscape: full.landscape,
-        separatePagesPdf: full.separatePagesPdf,
-        companyName: branding.name,
-        companyLogo: branding.logo,
-        scopeSummary: full.scopeSummary,
-        periodLabel: full.periodLabel,
-        appliedFilters: full.appliedFilters || [],
-        generatedAt: full.generatedAt,
-        notes: full.notes,
-        kpis: full.kpis,
-        columns: full.columns || [],
-        rows: full.rows || [],
-        totals: full.totals || {},
-        separateSections: full.separateSections,
+        title: `${payload.title} — ${payload.scopeSummary}`,
+        html: generateAreaReportHtml(payload, false, colsArg),
       };
-    } finally {
-      setExporting(false);
+    },
+    [buildFullExportPayload, activeReportKey, visibleColKeys],
+  );
+
+  // Resolved Human-Readable Hierarchy Breadcrumb Path for Synced Navigation
+  const hierarchyPath = useMemo(() => {
+    const path: Array<{ level: 'REGION' | 'ZONE' | 'TERRITORY' | 'DEALER'; id: string; label: string }> = [];
+    const rId = filters.regionIds[0];
+    if (rId) {
+      const rName =
+        filterOptions?.regions?.find((r: any) => r.id === rId)?.name ||
+        (options?.initialGeoContext?.regionId === rId ? options?.initialGeoContext?.regionName : '') ||
+        'Selected Region';
+      path.push({ level: 'REGION', id: rId, label: rName });
     }
-  }, [activeReportKey, buildQueryParams, filters, branding.name, branding.logo]);
-
-  const downloadPdf = useCallback(async () => {
-    const payload = await buildFullExportPayload();
-    if (!payload) return;
-    exportAreaReportToPdf(payload, visibleColKeys);
-  }, [buildFullExportPayload, visibleColKeys]);
-
-  const directPrint = useCallback(async () => {
-    const payload = await buildFullExportPayload();
-    if (!payload) return;
-    directPrintAreaReport(payload, visibleColKeys);
-  }, [buildFullExportPayload, visibleColKeys]);
-
-  const exportExcel = useCallback(async () => {
-    const payload = await buildFullExportPayload();
-    if (!payload) return;
-    exportAreaReportToExcel(payload, visibleColKeys);
-  }, [buildFullExportPayload, visibleColKeys]);
-
-  const buildPreviewHtml = useCallback(async () => {
-    const payload = await buildFullExportPayload();
-    if (!payload) return null;
-    return {
-      title: `${payload.title} — ${payload.scopeSummary}`,
-      html: generateAreaReportHtml(payload, false, visibleColKeys),
-    };
-  }, [buildFullExportPayload, visibleColKeys]);
+    const zId = filters.zoneIds[0];
+    if (zId) {
+      const zName =
+        filterOptions?.zones?.find((z: any) => z.id === zId)?.name ||
+        (options?.initialGeoContext?.zoneId === zId ? options?.initialGeoContext?.zoneName : '') ||
+        'Selected Zone';
+      path.push({ level: 'ZONE', id: zId, label: zName });
+    }
+    const tId = filters.territoryIds[0];
+    if (tId) {
+      const tName =
+        filterOptions?.territories?.find((t: any) => t.id === tId)?.name ||
+        (options?.initialGeoContext?.territoryId === tId ? options?.initialGeoContext?.territoryName : '') ||
+        'Selected Territory';
+      path.push({ level: 'TERRITORY', id: tId, label: tName });
+    }
+    const dId = filters.dealerIds[0];
+    if (dId) {
+      const dName =
+        filterOptions?.dealers?.find((d: any) => d.id === dId)?.name ||
+        (options?.initialGeoContext?.dealerId === dId ? options?.initialGeoContext?.dealerName : '') ||
+        'Selected Dealer';
+      path.push({ level: 'DEALER', id: dId, label: dName });
+    }
+    return path;
+  }, [filters.regionIds, filters.zoneIds, filters.territoryIds, filters.dealerIds, filterOptions, options?.initialGeoContext]);
 
   const visibleCatalogReports = useMemo(() => {
     const q = directorySearch.trim().toLowerCase();
@@ -454,5 +525,6 @@ export function useAreaReporting(options?: {
     downloadPdf,
     directPrint,
     exportExcel,
+    hierarchyPath,
   };
 }

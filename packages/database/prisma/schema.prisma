@@ -3634,6 +3634,7 @@ model ProvisionalReceipt {
   @@unique([companyId, prNumber])
   @@index([organizationId])
   @@index([companyId, receiptDate])
+  @@index([companyId, schemeId])
   @@index([status])
   @@index([allocationStatus])
   @@map("provisional_receipts")
@@ -3932,14 +3933,23 @@ model SalesOfficerReconciliationEntry {
   bankName                     String?   @db.VarChar(150)
   dealerId                     String?   @db.Uuid
   dealerName                   String?   @db.VarChar(200)
+  dealerShopName               String?   @map("dealer_shop_name") @db.VarChar(200)
+  schemeId                     String?   @map("scheme_id") @db.Uuid
+  schemeName                   String?   @map("scheme_name") @db.VarChar(150)
+  regionId                     String?   @map("region_id") @db.Uuid
+  zoneId                       String?   @map("zone_id") @db.Uuid
+  territoryId                  String?   @map("territory_id") @db.Uuid
   prNumber                     String?   @db.VarChar(80)
+  prStatus                     String?   @map("pr_status") @db.VarChar(40) // PENDING_APPROVAL, POSTED, APPROVED, REJECTED, REVERSED, MANUAL
   referenceNumber              String?   @db.VarChar(120)
   receivedAmount               Decimal   @default(0) @db.Decimal(18, 2)
   prAmount                     Decimal   @default(0) @db.Decimal(18, 2)
   runningBalance               Decimal   @default(0) @db.Decimal(18, 2)
   remarks                      String?   @db.Text
-  sourceType                   String    @default("MANUAL") @db.VarChar(50) // MANUAL, FINANCIAL_TRANSACTION
+  sourceType                   String    @default("MANUAL") @db.VarChar(50) // MANUAL, FINANCIAL_TRANSACTION, PROVISIONAL_RECEIPT
   sourceFinancialTransactionId String?   @db.Uuid
+  sourceProvisionalReceiptId   String?   @map("source_provisional_receipt_id") @db.Uuid
+  reconciliationMatchStatus    String?   @map("reconciliation_match_status") @db.VarChar(40) // LINKED, MANUAL, AMBIGUOUS_REVIEW
   isDeleted                    Boolean   @default(false)
   deletedAt                    DateTime? @db.Timestamptz(6)
   deletedById                  String?   @db.VarChar(100)
@@ -3955,7 +3965,10 @@ model SalesOfficerReconciliationEntry {
   @@index([companyId, entryType, isDeleted])
   @@index([companyId, dealerId])
   @@index([companyId, prNumber])
+  @@index([companyId, prStatus])
   @@index([companyId, sourceFinancialTransactionId])
+  @@index([companyId, sourceProvisionalReceiptId])
+  @@index([companyId, regionId, zoneId, territoryId])
   @@map("sales_officer_reconciliation_entries")
 }
 

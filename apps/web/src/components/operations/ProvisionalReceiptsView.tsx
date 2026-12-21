@@ -75,7 +75,11 @@ export const ProvisionalReceiptsView: React.FC = () => {
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [allocStatusFilter, setAllocStatusFilter] = useState<string>('ALL');
+  const [schemeFilter, setSchemeFilter] = useState<string>('ALL');
+  const [fromDateFilter, setFromDateFilter] = useState<string>('');
+  const [toDateFilter, setToDateFilter] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [companySchemes, setCompanySchemes] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -115,6 +119,8 @@ export const ProvisionalReceiptsView: React.FC = () => {
     paymentReferenceNumber: '',
     bankName: '',
     branchName: '',
+    schemeId: '',
+    schemeName: '',
     totalAmount: '',
     remarks: '',
   });
@@ -180,6 +186,8 @@ export const ProvisionalReceiptsView: React.FC = () => {
     paymentReferenceNumber: '',
     bankName: '',
     branchName: '',
+    schemeId: '',
+    schemeName: '',
     totalAmount: '' as number | string,
     remarks: '',
     autoPost: true,
@@ -270,6 +278,9 @@ export const ProvisionalReceiptsView: React.FC = () => {
       if (selectedCompanyId !== 'ALL') params.set('companyId', selectedCompanyId);
       if (statusFilter !== 'ALL') params.set('status', statusFilter);
       if (allocStatusFilter !== 'ALL') params.set('allocationStatus', allocStatusFilter);
+      if (schemeFilter && schemeFilter !== 'ALL') params.set('schemeId', schemeFilter);
+      if (fromDateFilter) params.set('fromDate', fromDateFilter);
+      if (toDateFilter) params.set('toDate', toDateFilter);
       if (searchQuery.trim()) params.set('search', searchQuery.trim());
 
       const res: any = await ApiClient.get(`/api/v1/provisional-receipts?${params.toString()}`);
@@ -296,7 +307,7 @@ export const ProvisionalReceiptsView: React.FC = () => {
   useEffect(() => {
     fetchDashboard();
     fetchPrs();
-  }, [selectedCompanyId, statusFilter, allocStatusFilter]);
+  }, [selectedCompanyId, statusFilter, allocStatusFilter, schemeFilter, fromDateFilter, toDateFilter]);
 
   // Load next sequential PR number for active company
   const loadNextPrNumber = async (compId: string) => {
@@ -339,17 +350,20 @@ export const ProvisionalReceiptsView: React.FC = () => {
   const loadPrAuxiliary = async (compId: string) => {
     if (!compId || compId === 'ALL') return;
     try {
-      const [officersRes, expenseHierarchyRes, territoriesRes]: [any, any, any] = await Promise.all([
+      const [officersRes, expenseHierarchyRes, territoriesRes, schemesRes]: [any, any, any, any] = await Promise.all([
         ApiClient.get(`/api/v1/provisional-receipts/sales-officers?companyId=${compId}`).catch(() => []),
         ApiClient.get(`/api/v1/provisional-receipts/expense-hierarchy?companyId=${compId}`).catch(() => []),
         ApiClient.get(`/api/v1/provisional-receipts/territories?companyId=${compId}`).catch(() => []),
+        ApiClient.get(`/api/v1/pricing/schemes?companyId=${compId}`).catch(() => []),
       ]);
       const officers = extractArray(officersRes);
       const hierarchy = extractArray(expenseHierarchyRes);
       const terrs = extractArray(territoriesRes);
+      const schs = extractArray(schemesRes);
       setSalesOfficers(officers);
       setExpenseHeads(hierarchy);
       setTerritories(terrs);
+      setCompanySchemes(schs);
     } catch (err) {
       console.error('Failed to load PR auxiliary data:', err);
     }
@@ -614,6 +628,8 @@ export const ProvisionalReceiptsView: React.FC = () => {
       paymentReferenceNumber: '',
       bankName: '',
       branchName: '',
+      schemeId: '',
+      schemeName: '',
       totalAmount: '',
       remarks: '',
       autoPost: true,
@@ -799,6 +815,8 @@ export const ProvisionalReceiptsView: React.FC = () => {
         paymentReferenceNumber: prForm.paymentReferenceNumber || undefined,
         bankName: prForm.bankName || undefined,
         branchName: prForm.branchName || undefined,
+        schemeId: prForm.schemeId || undefined,
+        schemeName: prForm.schemeName || undefined,
         remarks: prForm.remarks || undefined, // Main PR Description -> Saved in Dealer Ledger
         autoPost: true,
         allocations: payloadAllocations,
@@ -989,6 +1007,8 @@ export const ProvisionalReceiptsView: React.FC = () => {
       paymentReferenceNumber: pr.paymentReferenceNumber || '',
       bankName: pr.bankName || '',
       branchName: pr.branchName || '',
+      schemeId: pr.schemeId || '',
+      schemeName: pr.schemeName || '',
       totalAmount: String(Number(pr.totalAmount || 0)),
       remarks: pr.remarks || '',
     });
@@ -1049,6 +1069,8 @@ export const ProvisionalReceiptsView: React.FC = () => {
         paymentReferenceNumber: editPrForm.paymentReferenceNumber,
         bankName: editPrForm.bankName,
         branchName: editPrForm.branchName,
+        schemeId: editPrForm.schemeId || null,
+        schemeName: editPrForm.schemeName || null,
         totalAmount: amt,
         remarks: editPrForm.remarks,
       });
@@ -1185,6 +1207,39 @@ export const ProvisionalReceiptsView: React.FC = () => {
               />
             </div>
 
+            <div style={{ minWidth: '175px' }}>
+              <Select
+                value={schemeFilter}
+                onChange={(e) => setSchemeFilter(e.target.value)}
+                options={[
+                  { label: 'All Schemes', value: 'ALL' },
+                  { label: 'Unassigned (No Scheme)', value: 'UNASSIGNED' },
+                  ...companySchemes.map((s) => ({
+                    label: s.shortCode && s.name && s.shortCode !== s.name ? `${s.shortCode} — ${s.name}` : (s.shortCode || s.name || s.code),
+                    value: s.id,
+                  })),
+                ]}
+              />
+            </div>
+
+            <div style={{ width: '140px' }}>
+              <Input
+                type="date"
+                value={fromDateFilter}
+                onChange={(e) => setFromDateFilter(e.target.value)}
+                title="From Receipt Date"
+              />
+            </div>
+
+            <div style={{ width: '140px' }}>
+              <Input
+                type="date"
+                value={toDateFilter}
+                onChange={(e) => setToDateFilter(e.target.value)}
+                title="To Receipt Date"
+              />
+            </div>
+
             <div style={{ minWidth: '160px' }}>
               <Select
                 value={statusFilter}
@@ -1231,6 +1286,7 @@ export const ProvisionalReceiptsView: React.FC = () => {
                     <th style={{ padding: '12px 14px', textAlign: 'left', fontWeight: 600, color: 'var(--text-secondary)' }}>Received From / Staff</th>
                     <th style={{ padding: '12px 14px', textAlign: 'left', fontWeight: 600, color: 'var(--text-secondary)' }}>Company</th>
                     <th style={{ padding: '12px 14px', textAlign: 'left', fontWeight: 600, color: 'var(--text-secondary)' }}>Region / Territory</th>
+                    <th style={{ padding: '12px 14px', textAlign: 'left', fontWeight: 600, color: 'var(--text-secondary)' }}>Scheme</th>
                     <th style={{ padding: '12px 14px', textAlign: 'left', fontWeight: 600, color: 'var(--text-secondary)' }}>Payment Method</th>
                     <th style={{ padding: '12px 14px', textAlign: 'right', fontWeight: 600, color: 'var(--text-secondary)' }}>Total (PKR)</th>
                     <th style={{ padding: '12px 14px', textAlign: 'right', fontWeight: 600, color: 'var(--text-secondary)' }}>Allocated (PKR)</th>
@@ -1258,6 +1314,15 @@ export const ProvisionalReceiptsView: React.FC = () => {
                       <td style={{ padding: '12px 14px', fontSize: '12px' }}>
                         <div>{stripEntityCode(pr.region?.name) || '-'}</div>
                         <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{stripEntityCode(pr.territory?.name) || '-'}</div>
+                      </td>
+                      <td style={{ padding: '12px 14px' }}>
+                        {pr.schemeName ? (
+                          <span style={{ padding: '3px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: 700, background: '#eef2ff', color: '#3730a3', border: '1px solid #c7d2fe' }}>
+                            {pr.schemeName}
+                          </span>
+                        ) : (
+                          <span style={{ fontSize: '11.5px', color: '#94a3b8' }}>Unassigned</span>
+                        )}
                       </td>
                       <td style={{ padding: '12px 14px' }}>
                         <span style={{ padding: '3px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: 600, background: 'rgba(2, 132, 199, 0.1)', color: '#0284c7' }}>
@@ -1519,7 +1584,7 @@ export const ProvisionalReceiptsView: React.FC = () => {
                   disabled={!prForm.salesOfficerId}
                   dealers={officerDealers}
                   showBalanceBadge={true}
-                  nextFocusId="field-pr-payment-method"
+                  nextFocusId="field-pr-scheme"
                   placeholder={
                     !prForm.salesOfficerId
                       ? 'Select Sales Officer first'
@@ -1527,6 +1592,37 @@ export const ProvisionalReceiptsView: React.FC = () => {
                         ? 'No assigned dealers found for this officer'
                         : 'Search by territory code, dealer, shop, zone...'
                   }
+                />
+              </div>
+
+              <div>
+                <label className="label">Commercial Scheme (Payment Allocation)</label>
+                <SearchableCombobox
+                  id="field-pr-scheme"
+                  value={prForm.schemeId}
+                  nextFocusIds={['field-pr-payment-method']}
+                  placeholder="Optional — Search scheme (CA, SR, ABC, NNR...)"
+                  options={[
+                    { value: '', label: 'Unassigned (No Specific Scheme)', subtext: 'General dealer account payment', searchTerms: 'unassigned none general' },
+                    ...companySchemes.map((s) => {
+                      const lbl = s.shortCode && s.name && s.shortCode !== s.name ? `${s.shortCode} — ${s.name}` : (s.shortCode || s.name || s.code);
+                      return {
+                        value: s.id,
+                        label: lbl,
+                        subtext: `${s.status || 'ACTIVE'}${s.paymentType ? ` • ${s.paymentType}` : ''}`,
+                        searchTerms: `${s.shortCode || ''} ${s.code || ''} ${s.name || ''}`,
+                      };
+                    }),
+                  ]}
+                  onChange={(val) => {
+                    const matched = companySchemes.find((s) => s.id === val);
+                    const lbl = matched
+                      ? matched.shortCode && matched.name && matched.shortCode !== matched.name
+                        ? `${matched.shortCode} — ${matched.name}`
+                        : matched.shortCode || matched.name || matched.code
+                      : '';
+                    setPrForm((prev) => ({ ...prev, schemeId: val || '', schemeName: lbl }));
+                  }}
                 />
               </div>
 
@@ -2525,6 +2621,13 @@ export const ProvisionalReceiptsView: React.FC = () => {
                   {prDetail.bankName || '-'} {prDetail.branchName ? `(${prDetail.branchName})` : ''}
                 </div>
               </div>
+
+              <div>
+                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Allocated Scheme</div>
+                <div style={{ fontWeight: 700, fontSize: '13px', marginTop: '2px', color: prDetail.schemeName ? '#3730a3' : '#64748b' }}>
+                  {prDetail.schemeName || 'Unassigned'}
+                </div>
+              </div>
             </div>
 
             {/* Uploaded PR Pictures & Supporting Evidence */}
@@ -2913,6 +3016,40 @@ export const ProvisionalReceiptsView: React.FC = () => {
               label="Reference / Slip #"
               value={editPrForm.paymentReferenceNumber}
               onChange={(e) => setEditPrForm({ ...editPrForm, paymentReferenceNumber: e.target.value })}
+            />
+          </div>
+
+          <div>
+            <SearchableCombobox
+              id="edit-pr-scheme"
+              label="Commercial Scheme (Payment Allocation)"
+              openOnHover={false}
+              placeholder="Select scheme or leave Unassigned..."
+              value={editPrForm.schemeId}
+              options={[
+                { value: '', label: 'Unassigned (No Specific Scheme)', searchTerms: 'unassigned none' },
+                ...(editPrForm.schemeId && editPrForm.schemeName && !companySchemes.some((s) => s.id === editPrForm.schemeId)
+                  ? [{ value: editPrForm.schemeId, label: `${editPrForm.schemeName} (Historical)`, searchTerms: editPrForm.schemeName }]
+                  : []),
+                ...companySchemes.map((s) => {
+                  const lbl = s.shortCode && s.name && s.shortCode !== s.name ? `${s.shortCode} — ${s.name}` : (s.shortCode || s.name || s.code);
+                  return {
+                    value: s.id,
+                    label: lbl,
+                    subtext: s.status || 'ACTIVE',
+                    searchTerms: `${s.shortCode || ''} ${s.code || ''} ${s.name || ''}`,
+                  };
+                }),
+              ]}
+              onChange={(val) => {
+                const matched = companySchemes.find((s) => s.id === val);
+                const lbl = matched
+                  ? matched.shortCode && matched.name && matched.shortCode !== matched.name
+                    ? `${matched.shortCode} — ${matched.name}`
+                    : matched.shortCode || matched.name || matched.code
+                  : '';
+                setEditPrForm((prev) => ({ ...prev, schemeId: val || '', schemeName: val ? (lbl || prev.schemeName) : '' }));
+              }}
             />
           </div>
 

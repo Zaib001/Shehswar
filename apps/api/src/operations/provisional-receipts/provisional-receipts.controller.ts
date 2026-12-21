@@ -6,6 +6,7 @@ import {
   Get,
   Post,
   Put,
+  Delete,
   Param,
   Body,
   Query,
@@ -30,6 +31,23 @@ import {
 export class ProvisionalReceiptsController {
   constructor(private readonly service: ProvisionalReceiptsService) {}
 
+  private resolveCompanyId(req?: any, requestedCompanyId?: string): string {
+    const user = req?.user;
+    const canSwitchCompany = Boolean(
+      user?.isSuperAdmin ||
+      user?.roles?.includes('ROLE_SUPER_ADMIN') ||
+      user?.permissions?.includes('company:cross_company_view') ||
+      user?.company?.isParent,
+    );
+    if (!canSwitchCompany) {
+      return user?.companyId || '';
+    }
+    const headerCompanyId = req?.headers?.['x-company-id'];
+    if (requestedCompanyId && requestedCompanyId !== 'ALL') return requestedCompanyId;
+    if (headerCompanyId && headerCompanyId !== 'ALL') return String(headerCompanyId);
+    return user?.companyId || '';
+  }
+
   @Get()
   @ApiOperation({ summary: 'List Provisional Receipts with filters (Geo-RBAC enforced)' })
   async getProvisionalReceipts(
@@ -39,15 +57,14 @@ export class ProvisionalReceiptsController {
     @Query('paymentMethod') paymentMethod?: string,
     @Query('salesOfficerId') salesOfficerId?: string,
     @Query('dealerId') dealerId?: string,
+    @Query('schemeId') schemeId?: string,
+    @Query('scheme') scheme?: string,
     @Query('fromDate') fromDate?: string,
     @Query('toDate') toDate?: string,
     @Query('search') search?: string,
     @Req() req?: any,
   ) {
-    const resolvedCompanyId =
-      (companyId && companyId !== 'ALL' ? companyId : undefined) ||
-      req?.user?.companyId ||
-      req?.headers?.['x-company-id'];
+    const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     return this.service.getProvisionalReceipts(
       {
         companyId: resolvedCompanyId,
@@ -56,6 +73,8 @@ export class ProvisionalReceiptsController {
         paymentMethod,
         salesOfficerId,
         dealerId,
+        schemeId,
+        scheme,
         fromDate,
         toDate,
         search,
@@ -66,14 +85,15 @@ export class ProvisionalReceiptsController {
 
   @Get('dashboard')
   @ApiOperation({ summary: 'Provisional Receipt Dashboard summary metrics' })
-  async getPrDashboard(@Query('companyId') companyId?: string) {
-    return this.service.getPrDashboard(companyId);
+  async getPrDashboard(@Query('companyId') companyId?: string, @Req() req?: any) {
+    const resolvedCompanyId = this.resolveCompanyId(req, companyId);
+    return this.service.getPrDashboard(resolvedCompanyId);
   }
 
   @Get('next-number')
   @ApiOperation({ summary: 'Get next suggested PR Number for company' })
   async getNextPrNumber(@Query('companyId') companyId?: string, @Req() req?: any) {
-    const resolvedCompanyId = companyId || req?.user?.companyId || req?.headers?.['x-company-id'];
+    const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     return this.service.getNextPrNumber(resolvedCompanyId);
   }
 
@@ -84,21 +104,21 @@ export class ProvisionalReceiptsController {
     @Query('prNumber') prNumber: string,
     @Req() req?: any,
   ) {
-    const resolvedCompanyId = companyId || req?.user?.companyId || req?.headers?.['x-company-id'];
+    const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     return this.service.checkPrNumber(resolvedCompanyId, prNumber);
   }
 
   @Get('sales-officers')
   @ApiOperation({ summary: 'Get active Sales Officers in company' })
   async getSalesOfficers(@Query('companyId') companyId?: string, @Req() req?: any) {
-    const resolvedCompanyId = companyId || req?.user?.companyId || req?.headers?.['x-company-id'];
+    const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     return this.service.getSalesOfficers(resolvedCompanyId);
   }
 
   @Get('territories')
   @ApiOperation({ summary: 'Get active Territories in company for PR reassignment' })
   async getTerritories(@Query('companyId') companyId?: string, @Req() req?: any) {
-    const resolvedCompanyId = companyId || req?.user?.companyId || req?.headers?.['x-company-id'];
+    const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     return this.service.getTerritories(resolvedCompanyId);
   }
 
@@ -110,28 +130,29 @@ export class ProvisionalReceiptsController {
     @Query('search') search?: string,
     @Req() req?: any,
   ) {
-    const resolvedCompanyId = companyId || req?.user?.companyId || req?.headers?.['x-company-id'];
+    const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     return this.service.getDealersByOfficer(resolvedCompanyId, officerId, search);
   }
 
   @Get('expense-products')
   @ApiOperation({ summary: 'Get available expense allocation products and operational heads' })
   async getExpenseProducts(@Query('companyId') companyId?: string, @Req() req?: any) {
-    const resolvedCompanyId = companyId || req?.user?.companyId || req?.headers?.['x-company-id'];
+    const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     return this.service.getExpenseProducts(resolvedCompanyId);
   }
 
   @Get('expense-hierarchy')
   @ApiOperation({ summary: 'Get real Expense Head -> Sub-Category -> Item hierarchy for PR Expense lines' })
   async getExpenseHierarchy(@Query('companyId') companyId?: string, @Req() req?: any) {
-    const resolvedCompanyId = companyId || req?.user?.companyId || req?.headers?.['x-company-id'];
+    const resolvedCompanyId = this.resolveCompanyId(req, companyId);
     return this.service.getExpenseHierarchy(resolvedCompanyId);
   }
 
   @Get(':id')
   @ApiOperation({ summary: 'PR Drill-down: Header, products, attachments, allocations, and financial impact' })
   async getProvisionalReceiptById(@Param('id') id: string, @Req() req?: any) {
-    return this.service.getProvisionalReceiptById(id, undefined, req?.user);
+    const resolvedCompanyId = this.resolveCompanyId(req, undefined);
+    return this.service.getProvisionalReceiptById(id, resolvedCompanyId, req?.user);
   }
 
   @Get(':id/audit')
@@ -149,7 +170,7 @@ export class ProvisionalReceiptsController {
   ) {
     const orgId = req.user?.organizationId || req.user?.orgId;
     const userId = req.user?.id;
-    const companyId = dto.companyId || req.user?.companyId || req.headers?.['x-company-id'];
+    const companyId = this.resolveCompanyId(req, dto.companyId);
     return this.service.createProvisionalReceipt(orgId, { ...dto, companyId }, userId, req.user);
   }
 
@@ -220,5 +241,23 @@ export class ProvisionalReceiptsController {
   ) {
     const userId = req.user?.id;
     return this.service.reverseProvisionalReceipt(id, body?.reason || '', userId, req.user);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('provisional_receipt:delete')
+  @ApiOperation({
+    summary:
+      'Permanently delete Provisional Receipt completely from everywhere (PR, Dealer Ledger, GL, Cash/Bank, Expenses, SO Reconciliation, Attachments) and recalculate all balances',
+  })
+  async deleteProvisionalReceipt(
+    @Param('id') id: string,
+    @Query('reason') queryReason?: string,
+    @Body() body?: { reason?: string },
+    @Req() req?: any,
+  ) {
+    const userId = req?.user?.id;
+    const resolvedCompanyId = this.resolveCompanyId(req, undefined);
+    const reason = body?.reason || queryReason || '';
+    return this.service.deleteProvisionalReceipt(id, reason, userId, req?.user, resolvedCompanyId);
   }
 }

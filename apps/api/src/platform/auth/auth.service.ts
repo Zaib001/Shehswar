@@ -17,7 +17,7 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
-  ) {}
+  ) { }
 
   async login(
     dto: LoginDto,
@@ -179,18 +179,18 @@ export class AuthService {
         isSuperAdmin: user.isSuperAdmin,
         organization: user.organization
           ? {
-              id: user.organization.id,
-              code: user.organization.code,
-              name: user.organization.name,
-            }
+            id: user.organization.id,
+            code: user.organization.code,
+            name: user.organization.name,
+          }
           : null,
         company: user.company
           ? {
-              id: user.company.id,
-              code: user.company.code,
-              name: user.company.name,
-              isParent: user.company.isParent,
-            }
+            id: user.company.id,
+            code: user.company.code,
+            name: user.company.name,
+            isParent: user.company.isParent,
+          }
           : null,
         roles,
         permissions,

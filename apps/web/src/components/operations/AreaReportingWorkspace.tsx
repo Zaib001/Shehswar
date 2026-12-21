@@ -97,6 +97,7 @@ export const AreaReportingWorkspace: React.FC<AreaReportingWorkspaceProps> = ({
     downloadPdf: handleDownloadPdf,
     directPrint: handleDirectPrint,
     exportExcel: handleExportExcel,
+    hierarchyPath,
   } = useAreaReporting({
     initialGeoContext,
     initialCategory,
@@ -158,14 +159,25 @@ export const AreaReportingWorkspace: React.FC<AreaReportingWorkspaceProps> = ({
     }
   };
 
-  const handlePreviewPdf = async () => {
-    const preview = await buildPreviewHtml();
+  const handlePreviewPdf = async (reportKeyOverride?: string) => {
+    const preview = await buildPreviewHtml(reportKeyOverride);
     if (!preview) return;
     setPdfPreview({
       isOpen: true,
       title: preview.title,
       html: preview.html,
     });
+  };
+
+  const handleJumpHierarchyLevel = (level: 'ALL' | 'REGION' | 'ZONE' | 'TERRITORY' | 'DEALER') => {
+    setFilters((prev) => {
+      if (level === 'ALL') return { ...prev, regionIds: [], zoneIds: [], territoryIds: [], dealerIds: [] };
+      if (level === 'REGION') return { ...prev, zoneIds: [], territoryIds: [], dealerIds: [] };
+      if (level === 'ZONE') return { ...prev, territoryIds: [], dealerIds: [] };
+      if (level === 'TERRITORY') return { ...prev, dealerIds: [] };
+      return prev;
+    });
+    setPage(1);
   };
 
   const handleToggleSort = (colKey: string) => {
@@ -328,6 +340,76 @@ export const AreaReportingWorkspace: React.FC<AreaReportingWorkspaceProps> = ({
               </button>
             );
           })}
+        </div>
+
+        {/* Active Market Hierarchy Breadcrumb Path (Auto-Inherited & Synchronized) */}
+        <div
+          style={{
+            marginTop: '10px',
+            padding: '8px 12px',
+            borderRadius: '8px',
+            background: hierarchyPath.length > 0 ? '#ecfdf5' : '#f8fafc',
+            border: hierarchyPath.length > 0 ? '1px solid #a7f3d0' : '1px solid #e2e8f0',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px',
+            fontSize: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+            <span style={{ fontWeight: 700, color: '#475569', fontSize: '11px', textTransform: 'uppercase' }}>
+              Active Hierarchy:
+            </span>
+            <button
+              type="button"
+              onClick={() => handleJumpHierarchyLevel('ALL')}
+              style={{
+                border: 'none',
+                background: hierarchyPath.length === 0 ? '#0f172a' : '#ffffff',
+                color: hierarchyPath.length === 0 ? '#ffffff' : '#334155',
+                padding: '2px 8px',
+                borderRadius: '5px',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {branding.name}
+            </button>
+            {hierarchyPath.map((node, idx) => {
+              const isLast = idx === hierarchyPath.length - 1;
+              return (
+                <React.Fragment key={`${node.level}-${node.id}`}>
+                  <IconChevronRight size={12} style={{ color: '#94a3b8' }} />
+                  <button
+                    type="button"
+                    onClick={() => handleJumpHierarchyLevel(node.level)}
+                    title={`Click to scope to ${node.level.toLowerCase()} ${node.label} and clear lower filters`}
+                    style={{
+                      border: isLast ? '1px solid #059669' : '1px solid #cbd5e1',
+                      background: isLast ? '#059669' : '#ffffff',
+                      color: isLast ? '#ffffff' : '#0f172a',
+                      padding: '2px 9px',
+                      borderRadius: '5px',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{ opacity: 0.78, marginRight: '4px', fontSize: '10px' }}>{node.level}:</span>
+                    {node.label}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </div>
+          {hierarchyPath.length > 0 && (
+            <span style={{ fontSize: '11px', color: '#047857', fontWeight: 600 }}>
+              Inherited automatically across all 4 report categories &amp; PDF/Excel exports
+            </span>
+          )}
         </div>
       </Card>
 
@@ -730,6 +812,17 @@ export const AreaReportingWorkspace: React.FC<AreaReportingWorkspaceProps> = ({
                 Click any financial indicator to drill directly into its authoritative transaction report • Period: {dashboardData?.periodLabel || 'All Time'}
               </p>
             </div>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              <Button variant="secondary" size="sm" onClick={() => handlePreviewPdf('LEDGER_AREA_POSITION_DETAIL')} disabled={dashboardLoading || exporting}>
+                <IconEye size={13} /> View Complete PDF
+              </Button>
+              <Button variant="primary" size="sm" onClick={() => handleDownloadPdf('LEDGER_AREA_POSITION_DETAIL')} disabled={dashboardLoading || exporting}>
+                <IconDownload size={13} /> Download Complete PDF
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => handleDirectPrint('LEDGER_AREA_POSITION_DETAIL')} disabled={dashboardLoading || exporting}>
+                <IconPrinter size={13} /> Print Report
+              </Button>
+            </div>
           </div>
 
           {dashboardLoading ? (
@@ -851,17 +944,17 @@ export const AreaReportingWorkspace: React.FC<AreaReportingWorkspaceProps> = ({
                   )}
                 </div>
 
-                <Button variant="secondary" size="sm" onClick={handlePreviewPdf} disabled={reportLoading || exporting || !reportData}>
-                  <IconEye size={13} /> Print Preview
+                <Button variant="secondary" size="sm" onClick={() => handlePreviewPdf()} disabled={reportLoading || exporting || !reportData}>
+                  <IconEye size={13} /> View PDF
                 </Button>
-                <Button variant="secondary" size="sm" onClick={handleDirectPrint} disabled={reportLoading || exporting || !reportData}>
-                  <IconPrinter size={13} /> Direct Print
+                <Button variant="primary" size="sm" onClick={() => handleDownloadPdf()} disabled={reportLoading || exporting || !reportData}>
+                  <IconDownload size={13} /> {reportData?.separatePagesPdf ? 'Download PDF (Separate Pages)' : 'Download PDF'}
                 </Button>
-                <Button variant="secondary" size="sm" onClick={handleExportExcel} disabled={reportLoading || exporting || !reportData}>
+                <Button variant="secondary" size="sm" onClick={() => handleDirectPrint()} disabled={reportLoading || exporting || !reportData}>
+                  <IconPrinter size={13} /> Print Report
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => handleExportExcel()} disabled={reportLoading || exporting || !reportData}>
                   <IconFileText size={13} /> Excel
-                </Button>
-                <Button variant="primary" size="sm" onClick={handleDownloadPdf} disabled={reportLoading || exporting || !reportData}>
-                  <IconDownload size={13} /> {reportData?.separatePagesPdf ? 'PDF (Separate Pages)' : 'PDF'}
                 </Button>
               </div>
             </div>

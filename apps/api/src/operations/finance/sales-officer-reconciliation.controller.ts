@@ -123,6 +123,7 @@ export class SalesOfficerReconciliationController {
     @Query('bankName') bankName?: string,
     @Query('dealerId') dealerId?: string,
     @Query('prNumber') prNumber?: string,
+    @Query('prStatus') prStatus?: string,
   ) {
     const effectiveCompanyId = this.resolveCompanyId(companyId, ctx, user);
     await this.geoScope.assertOfficerAccess(user, effectiveCompanyId, salesOfficerId);
@@ -133,7 +134,50 @@ export class SalesOfficerReconciliationController {
       bankName,
       dealerId,
       prNumber,
+      prStatus,
     });
+  }
+
+  @Get('daily-report')
+  @RequireAnyPermission('accounting:view', 'collection:view', 'provisional_receipt:view', 'report:view')
+  @ApiOperation({ summary: 'Daily & Historical Sales Officer Payment & PR Reconciliation Report (Individual or Consolidated)' })
+  async getDailyReport(
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') companyId?: string,
+    @Query('datePreset') datePreset?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('salesOfficerId') salesOfficerId?: string,
+    @Query('regionId') regionId?: string,
+    @Query('zoneId') zoneId?: string,
+    @Query('territoryId') territoryId?: string,
+    @Query('paymentMethod') paymentMethod?: string,
+    @Query('bankName') bankName?: string,
+    @Query('prStatus') prStatus?: string,
+    @Query('search') search?: string,
+  ) {
+    const effectiveCompanyId = this.resolveCompanyId(companyId, ctx, user);
+    if (salesOfficerId && salesOfficerId !== 'ALL') {
+      await this.geoScope.assertOfficerAccess(user, effectiveCompanyId, salesOfficerId);
+    }
+    return this.service.getDailyReport(
+      effectiveCompanyId,
+      {
+        datePreset,
+        startDate,
+        endDate,
+        salesOfficerId,
+        regionId,
+        zoneId,
+        territoryId,
+        paymentMethod,
+        bankName,
+        prStatus,
+        search,
+      },
+      user,
+    );
   }
 
   @Post('payments')
@@ -222,5 +266,17 @@ export class SalesOfficerReconciliationController {
   ) {
     const effectiveCompanyId = this.resolveCompanyId(companyId, ctx, user)!;
     return this.service.syncQualifyingReceipts(effectiveCompanyId, user);
+  }
+
+  @Post('sync-prs')
+  @RequireAnyPermission('accounting:create', 'collection:create', 'provisional_receipt:approve')
+  @ApiOperation({ summary: 'Idempotently synchronize company Provisional Receipts into Sales Officer Reconciliation Ledger' })
+  async syncProvisionalReceipts(
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') companyId?: string,
+  ) {
+    const effectiveCompanyId = this.resolveCompanyId(companyId, ctx, user)!;
+    return this.service.syncCompanyProvisionalReceipts(effectiveCompanyId, user);
   }
 }

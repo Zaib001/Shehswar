@@ -2561,9 +2561,11 @@ export class MarketPerformanceService {
     ]);
 
     const schemeNameMap = new Map<string, string>();
+    const schemeCodeByIdMap = new Map<string, string>();
     for (const cs of configuredSchemes) {
       const code = (cs.shortCode || cs.code || cs.name || '').trim().toUpperCase();
       if (code) schemeNameMap.set(code, stripInternalEntityCode(cs.name) || cs.name);
+      if ((cs as any).id && code) schemeCodeByIdMap.set((cs as any).id, code);
     }
 
     const dealerIds = scopedDealers.map((d) => d.id);
@@ -2571,8 +2573,13 @@ export class MarketPerformanceService {
       filter?.dealerId || filter?.territoryId || filter?.regionId
         ? { dealerId: { in: dealerIds.length > 0 ? dealerIds : ['00000000-0000-0000-0000-000000000000'] } }
         : {};
+    const prDealerFilterClause =
+      filter?.dealerId || filter?.territoryId || filter?.regionId
+        ? { partyDealerId: { in: dealerIds.length > 0 ? dealerIds : ['00000000-0000-0000-0000-000000000000'] } }
+        : {};
+    const dateFilterPr = start && end ? { receiptDate: { gte: start, lte: end } } : {};
 
-    const [invoices, returns] = await Promise.all([
+    const [invoices, returns, postedPrs] = await Promise.all([
       this.prisma.salesInvoice.findMany({
         where: {
           ...compWhere,
@@ -2660,6 +2667,35 @@ export class MarketPerformanceService {
         },
         orderBy: [{ returnDate: 'desc' }, { createdAt: 'desc' }],
       }),
+      this.prisma.provisionalReceipt.findMany({
+        where: {
+          ...compWhere,
+          ...dateFilterPr,
+          ...prDealerFilterClause,
+          status: 'POSTED',
+        },
+        include: {
+          dealer: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              address: true,
+              city: true,
+              territoryId: true,
+              territory: {
+                select: {
+                  id: true,
+                  name: true,
+                  zone: { select: { name: true, region: { select: { name: true } } } },
+                },
+              },
+            },
+          },
+          products: true,
+        },
+        orderBy: [{ receiptDate: 'desc' }, { createdAt: 'desc' }],
+      }),
     ]);
 
     const parseLegacyItems = (rawText?: string | null): any[] => {
@@ -2745,7 +2781,7 @@ export class MarketPerformanceService {
 
     const allLedgerEntries: Array<{
       id: string;
-      sourceType: 'SALES_INVOICE' | 'SALES_RETURN';
+      sourceType: 'SALES_INVOICE' | 'SALES_RETURN' | 'PROVISIONAL_RECEIPT';
       sourceId: string;
       voucherNumber: string;
       entryDate: string;
@@ -3007,6 +3043,78 @@ export class MarketPerformanceService {
       });
     }
 
+    // 3. Include Posted Provisional Receipt Collections under their assigned scheme (or UNASSIGNED)
+    for (const pr of postedPrs || []) {
+      const method = String(pr.paymentMethod || 'CASH').toUpperCase();
+      if (method === 'OTHER') continue;
+      const expenseTotal = roundMoney(
+        (pr.products || [])
+          .filter((p) => String(p.packSize || '').toUpperCase() === 'EXPENSE')
+          .reduce((s, p) => s + Number(p.amount || 0), 0),
+      );
+      const collectionAmt = roundMoney(Math.max(0, Number(pr.totalAmount || 0) - expenseTotal));
+      if (collectionAmt <= 0) continue;
+
+      const rawName = String((pr as any).schemeName || '').trim();
+      const dashPrefix = rawName ? rawName.split(/\s*[—–-]\s*/)[0]?.trim() : '';
+      const prSchemeCode =
+        (
+          ((pr as any).schemeId ? schemeCodeByIdMap.get((pr as any).schemeId) : '') ||
+          dashPrefix ||
+          rawName ||
+          'UNASSIGNED'
+        )
+          .trim()
+          .toUpperCase() || 'UNASSIGNED';
+
+      const bucket: any = ensureSchemeBucket(prSchemeCode);
+      if (pr.partyDealerId) bucket.dealerIds.add(pr.partyDealerId);
+      bucket.collectionAmount = roundMoney((bucket.collectionAmount || 0) + collectionAmt);
+      bucket.prCount = (bucket.prCount || 0) + 1;
+
+      if (isFilteringSpecificScheme && prSchemeCode !== requestedSchemeUpper) continue;
+
+      const dealerName = stripInternalEntityCode(pr.dealer?.name || pr.receivedFrom || 'Dealer') || 'Dealer';
+      const territoryName = stripInternalEntityCode(pr.dealer?.territory?.name || '') || 'Unassigned';
+
+      allLedgerEntries.push({
+        id: `PR-${pr.id}`,
+        sourceType: 'PROVISIONAL_RECEIPT',
+        sourceId: pr.id,
+        voucherNumber: pr.prNumber,
+        entryDate: pr.receiptDate.toISOString(),
+        dealerId: pr.partyDealerId || '',
+        dealerName,
+        dealerAddress: pr.dealer?.address || pr.dealer?.city || '',
+        territoryId: pr.dealer?.territoryId || pr.territoryId || '',
+        territoryName,
+        zoneName: stripInternalEntityCode(pr.dealer?.territory?.zone?.name || '') || '',
+        regionName: stripInternalEntityCode(pr.dealer?.territory?.zone?.region?.name || '') || '',
+        schemes: [prSchemeCode],
+        debit: 0,
+        credit: collectionAmt,
+        netAmount: -collectionAmt,
+        totalQty: 0,
+        returnCommissionPercent: 0,
+        returnCommissionAmount: 0,
+        items: [
+          {
+            schemeCode: prSchemeCode,
+            productName: `PR Collection (${method}${pr.bankName ? ` • ${pr.bankName}` : ''})`,
+            packSize: rawName || prSchemeCode,
+            batchNumber: pr.paymentReferenceNumber || '—',
+            quantity: 0,
+            rate: collectionAmt,
+            discountPercent: 0,
+            discountAmount: 0,
+            returnCommissionPercent: 0,
+            returnCommissionAmount: 0,
+            netAmount: collectionAmt,
+          },
+        ],
+      });
+    }
+
     // Apply free-text search filter if provided
     const filteredEntries = searchQ
       ? allLedgerEntries.filter(
@@ -3029,7 +3137,17 @@ export class MarketPerformanceService {
 
     const totalDebits = roundMoney(filteredEntries.reduce((s, r) => s + r.debit, 0));
     const totalCredits = roundMoney(filteredEntries.reduce((s, r) => s + r.credit, 0));
-    const netSchemeSales = roundMoney(totalDebits - totalCredits);
+    const totalCollections = roundMoney(
+      filteredEntries
+        .filter((r) => r.sourceType === 'PROVISIONAL_RECEIPT')
+        .reduce((s, r) => s + r.credit, 0),
+    );
+    const totalReturns = roundMoney(
+      filteredEntries
+        .filter((r) => r.sourceType === 'SALES_RETURN')
+        .reduce((s, r) => s + r.credit, 0),
+    );
+    const netSchemeSales = roundMoney(totalDebits - totalReturns);
     const totalQty = filteredEntries.reduce(
       (s, r) => s + (r.sourceType === 'SALES_RETURN' ? -r.totalQty : r.totalQty),
       0,
@@ -3038,19 +3156,21 @@ export class MarketPerformanceService {
     const activeDealersCount = new Set(filteredEntries.map((r) => r.dealerId)).size;
 
     const schemesSummary = Array.from(schemeSummaryMap.values())
-      .map((b) => ({
+      .map((b: any) => ({
         schemeCode: b.schemeCode,
         schemeName: b.schemeName,
         invoiceCount: b.invoiceIds.size,
         returnCount: b.returnIds.size,
+        prCount: b.prCount || 0,
         dealerCount: b.dealerIds.size,
         lineCount: b.lineCount,
         totalQty: b.totalQty,
         grossSales: b.grossSales,
         returnsAmount: b.returnsAmount,
+        collectionAmount: roundMoney(b.collectionAmount || 0),
         netSales: b.netSales,
       }))
-      .sort((a, b) => b.netSales - a.netSales || a.schemeCode.localeCompare(b.schemeCode));
+      .sort((a, b) => b.netSales - a.netSales || b.collectionAmount - a.collectionAmount || a.schemeCode.localeCompare(b.schemeCode));
 
     return {
       scope: 'SCHEME_LEDGER',
@@ -3060,6 +3180,8 @@ export class MarketPerformanceService {
       totals: {
         totalDebits,
         totalCredits,
+        totalCollections,
+        totalReturns,
         netSchemeSales,
         totalQty,
         entryCount: filteredEntries.length,

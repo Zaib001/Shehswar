@@ -240,6 +240,9 @@ export const MarketPerformanceView: React.FC = () => {
 
   const navigateToRegion = (regionId: string, regionName: string, regionCode?: string) => {
     setSelectedRegionId(regionId);
+    setSelectedZoneId(null);
+    setSelectedTerritoryId(null);
+    setSelectedDealerId(null);
     setCurrentLevel('REGION');
     setTableSearch('');
     setBreadcrumbs([
@@ -250,6 +253,8 @@ export const MarketPerformanceView: React.FC = () => {
 
   const navigateToZone = (zoneId: string, zoneName: string, zoneCode?: string) => {
     setSelectedZoneId(zoneId);
+    setSelectedTerritoryId(null);
+    setSelectedDealerId(null);
     setCurrentLevel('ZONE');
     setTableSearch('');
     setBreadcrumbs((prev) => [
@@ -260,6 +265,7 @@ export const MarketPerformanceView: React.FC = () => {
 
   const navigateToTerritory = (territoryId: string, territoryName: string, territoryCode?: string) => {
     setSelectedTerritoryId(territoryId);
+    setSelectedDealerId(null);
     setCurrentLevel('TERRITORY');
     setTableSearch('');
     setBreadcrumbs((prev) => [
@@ -295,14 +301,20 @@ export const MarketPerformanceView: React.FC = () => {
     if (item.level === 'GROUP') navigateToGroup();
     else if (item.level === 'REGION' && item.id) {
       setSelectedRegionId(item.id);
+      setSelectedZoneId(null);
+      setSelectedTerritoryId(null);
+      setSelectedDealerId(null);
       setCurrentLevel('REGION');
       setBreadcrumbs(breadcrumbs.slice(0, 2));
     } else if (item.level === 'ZONE' && item.id) {
       setSelectedZoneId(item.id);
+      setSelectedTerritoryId(null);
+      setSelectedDealerId(null);
       setCurrentLevel('ZONE');
       setBreadcrumbs(breadcrumbs.slice(0, 3));
     } else if (item.level === 'TERRITORY' && item.id) {
       setSelectedTerritoryId(item.id);
+      setSelectedDealerId(null);
       setCurrentLevel('TERRITORY');
       setBreadcrumbs(breadcrumbs.slice(0, 4));
     }
@@ -1169,8 +1181,48 @@ export const MarketPerformanceView: React.FC = () => {
             </div>
           )}
 
-          <div style={{ fontSize: '12px', color: 'var(--text-secondary)', fontWeight: 600 }}>
-            Active Period: <span style={{ color: 'var(--brand-primary)', fontWeight: 700 }}>{performanceData?.period?.periodLabel || 'Current Period'}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            {activeMainTab === 'HIERARCHY' && (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
+                  Area Reports:
+                </span>
+                {(
+                  [
+                    { id: 'COLLECTION', label: 'Collection (6)', color: '#059669' },
+                    { id: 'SALES', label: 'Sales (15)', color: '#2563eb' },
+                    { id: 'LEDGERS', label: 'Ledgers (14)', color: '#7c3aed' },
+                    { id: 'OTHERS', label: 'Others (3)', color: '#475569' },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => {
+                      setAreaReportInitialCat(cat.id);
+                      setAreaReportInitialKey(null);
+                      setActiveMainTab('AREA_REPORTS');
+                    }}
+                    title={`Open ${cat.label} with current Market Hierarchy filters auto-applied`}
+                    style={{
+                      border: `1px solid ${cat.color}40`,
+                      background: `${cat.color}10`,
+                      color: cat.color,
+                      borderRadius: '6px',
+                      padding: '4px 9px',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div style={{ fontSize: '12px', color: 'var(--text-secondary)', fontWeight: 600 }}>
+              Active Period: <span style={{ color: 'var(--brand-primary)', fontWeight: 700 }}>{performanceData?.period?.periodLabel || 'Current Period'}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -1182,9 +1234,13 @@ export const MarketPerformanceView: React.FC = () => {
         <AreaReportingWorkspace
           initialGeoContext={{
             regionId: selectedRegionId,
+            regionName: breadcrumbs.find((b) => b.level === 'REGION')?.name,
             zoneId: selectedZoneId,
+            zoneName: breadcrumbs.find((b) => b.level === 'ZONE')?.name,
             territoryId: selectedTerritoryId,
+            territoryName: breadcrumbs.find((b) => b.level === 'TERRITORY')?.name,
             dealerId: selectedDealerId,
+            dealerName: breadcrumbs.find((b) => b.level === 'DEALER')?.name,
           }}
           initialCategory={areaReportInitialCat}
           initialReportKey={areaReportInitialKey}
@@ -1383,11 +1439,13 @@ export const MarketPerformanceView: React.FC = () => {
               </div>
             </Card>
             <Card style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px 18px' }}>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Scheme Returns (Credit)</div>
+              <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Scheme Returns &amp; PR Collections (Credit)</div>
               <div style={{ fontSize: '22px', fontWeight: 800, color: '#059669', fontFamily: 'monospace', marginTop: '4px' }}>
                 {fmtPKR(schemeLedgerData?.totals?.totalCredits)}
               </div>
-              <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>Posted scheme-linked returns</div>
+              <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
+                PR Collections: {fmtPKR(schemeLedgerData?.totals?.totalCollections || 0)} • Returns: {fmtPKR(Math.max(0, Number(schemeLedgerData?.totals?.totalCredits || 0) - Number(schemeLedgerData?.totals?.totalCollections || 0)))}
+              </div>
             </Card>
             <Card style={{ background: '#fff', border: '1.5px solid #bfdbfe', borderRadius: '12px', padding: '16px 18px' }}>
               <div style={{ fontSize: '11px', fontWeight: 700, color: '#1e40af', textTransform: 'uppercase' }}>Net Scheme Ledger Total</div>
@@ -1462,6 +1520,7 @@ export const MarketPerformanceView: React.FC = () => {
                         const rowSpan = Math.max(1, items.length);
                         const bg = entryIdx % 2 === 0 ? '#ffffff' : '#f8fafc';
                         const isReturn = entry.sourceType === 'SALES_RETURN';
+                        const isPr = entry.sourceType === 'PROVISIONAL_RECEIPT';
                         return (
                           <React.Fragment key={entry.id}>
                             {items.map((it: any, i: number) => {
@@ -1484,7 +1543,7 @@ export const MarketPerformanceView: React.FC = () => {
                                         {new Date(entry.entryDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
                                       </td>
                                       <td rowSpan={rowSpan} style={{ padding: '8px 10px', fontFamily: 'monospace', fontWeight: 700, verticalAlign: 'top', borderBottom: '1.5px solid #cbd5e1' }}>
-                                        {!isReturn ? (
+                                        {!isReturn && !isPr ? (
                                           <button
                                             type="button"
                                             onClick={() => openInvoicePreview(entry.sourceId)}
@@ -1492,6 +1551,8 @@ export const MarketPerformanceView: React.FC = () => {
                                           >
                                             {entry.voucherNumber}
                                           </button>
+                                        ) : isPr ? (
+                                          <span style={{ color: '#047857' }}>{entry.voucherNumber}</span>
                                         ) : (
                                           <span style={{ color: '#b45309' }}>{entry.voucherNumber}</span>
                                         )}

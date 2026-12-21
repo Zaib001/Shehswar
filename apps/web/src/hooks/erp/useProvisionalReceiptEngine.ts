@@ -81,10 +81,13 @@ export function useProvisionalReceiptEngine(options: {
     let active = true;
     const loadRef = async () => {
       try {
+        const schemeQuery = companyId && companyId !== 'ALL' ? `?companyId=${encodeURIComponent(companyId)}` : '';
         const [numRes, bankRes, schemeRes] = await Promise.all([
           !editingPr ? ApiClient.get<any>('/api/v1/provisional-receipts/next-number') : Promise.resolve(null),
           ApiClient.get<any>('/api/v1/financial-transactions/bank-accounts').catch(() => ({ data: [] })),
-          ApiClient.get<any>('/api/v1/pricing/schemes/active').catch(() => ({ data: [] })),
+          ApiClient.get<any>(`/api/v1/pricing/schemes${schemeQuery}`).catch(() =>
+            ApiClient.get<any>('/api/v1/pricing/schemes/active').catch(() => ({ data: [] })),
+          ),
         ]);
         if (!active) return;
         if (numRes?.data?.prNumber) setPrNumber(numRes.data.prNumber);
@@ -195,7 +198,7 @@ export function useProvisionalReceiptEngine(options: {
         bankName: paymentMethod === 'CASH' ? undefined : selectedBank?.bankName || bankName.trim() || undefined,
         paymentReferenceNumber: paymentMethod === 'CASH' ? undefined : referenceNumber.trim() || undefined,
         schemeId: schemeId || undefined,
-        schemeName: selectedScheme?.code || selectedScheme?.name || undefined,
+        schemeName: selectedScheme?.shortCode || selectedScheme?.code || selectedScheme?.name || (schemeId ? editingPr?.schemeName : undefined) || undefined,
         totalAmount: numAmount,
         remarks: remarks.trim() || undefined,
         attachmentIds,

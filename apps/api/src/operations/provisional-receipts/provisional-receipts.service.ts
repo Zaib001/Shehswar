@@ -21,10 +21,12 @@ import {
 import { PrismaService } from '../../core/database/prisma.service';
 import { FinanceService } from '../finance/finance.service';
 import { DealerLedgerService } from '../ledger/dealer-ledger.service';
+import { SalesOfficerReconciliationService } from '../finance/sales-officer-reconciliation.service';
 import { GeoScopeService } from '../../core/security/geo-scope.service';
 import { NotificationService } from '../../platform/notifications/notification.service';
 import { AuthUser, NotificationChannel } from '@shehswar/types';
 import { v7 as uuidv7 } from 'uuid';
+import * as fs from 'fs';
 import { filterDealersByFuzzyQuery } from '../sales/dealer-search.util';
 
 export interface CreatePrProductDto {
@@ -101,6 +103,8 @@ export interface UpdateProvisionalReceiptDto {
   paymentReferenceNumber?: string | null;
   bankName?: string | null;
   branchName?: string | null;
+  schemeId?: string | null;
+  schemeName?: string | null;
   totalAmount?: number;
   remarks?: string | null;
 }
@@ -115,7 +119,55 @@ export class ProvisionalReceiptsService {
     private readonly dealerLedgerService: DealerLedgerService,
     @Optional() private readonly geoScope?: GeoScopeService,
     @Optional() private readonly notificationService?: NotificationService,
+    @Optional() private readonly soReconciliationService?: SalesOfficerReconciliationService,
   ) {}
+
+  private async syncToSalesOfficerReconciliationSafe(
+    prId: string,
+    action: 'PR_CREATED' | 'PR_APPROVED' | 'PR_REJECTED' | 'PR_RESUBMITTED' | 'PR_UPDATED' | 'PR_REVERSED',
+    actor?: AuthUser,
+  ) {
+    if (!this.soReconciliationService?.syncFromProvisionalReceipt) return;
+    try {
+      await this.soReconciliationService.syncFromProvisionalReceipt(prId, action, actor);
+    } catch (err: any) {
+      this.logger.warn(`SO Reconciliation auto-sync warning for PR ${prId} (${action}): ${err?.message || err}`);
+    }
+  }
+
+  private async resolveSchemeSnapshot(
+    companyId: string,
+    schemeId?: string | null,
+    providedName?: string | null,
+  ): Promise<{ schemeId: string | null; schemeName: string | null }> {
+    const cleanId = schemeId && String(schemeId).trim() ? String(schemeId).trim() : null;
+    const cleanName = providedName && String(providedName).trim() ? String(providedName).trim() : null;
+    if (!cleanId) {
+      return { schemeId: null, schemeName: cleanName };
+    }
+    const sc = await this.prisma.pricingScheme.findFirst({
+      where: { id: cleanId, companyId },
+      select: { id: true, shortCode: true, code: true, name: true },
+    });
+    if (sc) {
+      const label = sc.shortCode && sc.name && sc.shortCode !== sc.name
+        ? `${sc.shortCode} — ${sc.name}`
+        : sc.shortCode || sc.name || sc.code;
+      return { schemeId: sc.id, schemeName: cleanName || label };
+    }
+    // Preserve historical scheme snapshot if schemeId belongs to org or was archived
+    const fallback = await this.prisma.pricingScheme.findUnique({
+      where: { id: cleanId },
+      select: { id: true, shortCode: true, code: true, name: true },
+    });
+    if (fallback) {
+      const label = fallback.shortCode && fallback.name && fallback.shortCode !== fallback.name
+        ? `${fallback.shortCode} — ${fallback.name}`
+        : fallback.shortCode || fallback.name || fallback.code;
+      return { schemeId: fallback.id, schemeName: cleanName || label };
+    }
+    return { schemeId: cleanId, schemeName: cleanName };
+  }
 
   private async notifyPrApprovers(
     organizationId: string,
@@ -240,6 +292,7 @@ export class ProvisionalReceiptsService {
     let derivedPartyCode = dto.partyCode;
     let derivedRegionId = dto.regionId;
     let derivedTerritoryId = dto.territoryId;
+    let derivedSalesOfficerId = dto.salesOfficerId || undefined;
 
     if (dto.partyDealerId) {
       const dealer = await this.prisma.dealer.findFirst({
@@ -252,16 +305,20 @@ export class ProvisionalReceiptsService {
       derivedPartyCode = derivedPartyCode || dealer.code;
       derivedTerritoryId = derivedTerritoryId || dealer.territoryId || undefined;
       derivedRegionId = derivedRegionId || dealer.territory?.zone?.regionId || undefined;
+      if (!derivedSalesOfficerId) {
+        derivedSalesOfficerId =
+          (actor && this.geoScope?.isStrictlySalesOfficer(actor) ? actor.id : undefined) ||
+          dealer.assignedFieldOfficerId ||
+          dealer.territory?.managerId ||
+          undefined;
+      }
+    } else if (!derivedSalesOfficerId && actor && this.geoScope?.isStrictlySalesOfficer(actor)) {
+      derivedSalesOfficerId = actor.id;
     }
 
-    let resolvedSchemeName = dto.schemeName || null;
-    if (dto.schemeId && !resolvedSchemeName) {
-      const sc = await this.prisma.pricingScheme.findUnique({
-        where: { id: dto.schemeId },
-        select: { name: true, shortCode: true, code: true },
-      });
-      if (sc) resolvedSchemeName = sc.shortCode || sc.name || sc.code;
-    }
+    const schemeSnap = await this.resolveSchemeSnapshot(dto.companyId, dto.schemeId, dto.schemeName);
+    const resolvedSchemeId = schemeSnap.schemeId;
+    const resolvedSchemeName = schemeSnap.schemeName;
 
     // 3. Process Product Lines (Backend Arithmetic Qty × Rate)
     let calculatedProductTotal = 0;
@@ -440,7 +497,7 @@ export class ProvisionalReceiptsService {
           partyDealerId: dto.partyDealerId || null,
           partyCode: derivedPartyCode || null,
           address: dto.address || null,
-          salesOfficerId: dto.salesOfficerId || (actor && this.geoScope?.isStrictlySalesOfficer(actor) ? actor.id : null),
+          salesOfficerId: derivedSalesOfficerId || null,
           regionId: derivedRegionId || null,
           territoryId: derivedTerritoryId || null,
           paymentMethod: dto.paymentMethod,
@@ -448,7 +505,7 @@ export class ProvisionalReceiptsService {
           bankName: dto.bankName || null,
           branchName: dto.branchName || null,
           bankAccountId: dto.bankAccountId || null,
-          schemeId: dto.schemeId || null,
+          schemeId: resolvedSchemeId,
           schemeName: resolvedSchemeName,
           submittedFrom: dto.submittedFrom || 'WEB',
           totalAmount,
@@ -550,6 +607,9 @@ export class ProvisionalReceiptsService {
         `PR ${createdPr.prNumber} for ${createdPr.receivedFrom} (PKR ${totalAmount.toLocaleString()}) was submitted and awaits approval.`,
       );
     }
+
+    // Automatically integrate PR into the collecting Sales Officer's Reconciliation Ledger (zero GL impact)
+    await this.syncToSalesOfficerReconciliationSafe(createdPr.id, 'PR_CREATED', actor);
 
     return createdPr;
   }
@@ -1154,6 +1214,9 @@ export class ProvisionalReceiptsService {
         .catch(() => undefined);
     }
 
+    // Synchronize approved/posted PR status into Sales Officer Reconciliation Ledger
+    await this.syncToSalesOfficerReconciliationSafe(postedPr.id, 'PR_APPROVED', actor);
+
     return postedPr;
   }
 
@@ -1205,6 +1268,9 @@ export class ProvisionalReceiptsService {
         })
         .catch(() => undefined);
     }
+    // Synchronize rejected PR status (excluded from active SO reconciliation totals)
+    await this.syncToSalesOfficerReconciliationSafe(prId, 'PR_REJECTED', actor);
+
     return updated;
   }
 
@@ -1235,6 +1301,11 @@ export class ProvisionalReceiptsService {
       dto.attachmentUrl ||
       (attachmentIds.length > 0 ? `/api/v1/attachments/${attachmentIds[0]}/file` : pr.attachmentUrl);
 
+    const resubSchemeSnap =
+      dto.schemeId !== undefined
+        ? await this.resolveSchemeSnapshot(pr.companyId, dto.schemeId, dto.schemeName)
+        : { schemeId: (pr as any).schemeId || null, schemeName: dto.schemeName !== undefined ? dto.schemeName : (pr as any).schemeName || null };
+
     await this.prisma.$transaction(async (tx) => {
       await tx.provisionalReceipt.update({
         where: { id: prId },
@@ -1245,8 +1316,8 @@ export class ProvisionalReceiptsService {
           paymentReferenceNumber: dto.paymentReferenceNumber !== undefined ? dto.paymentReferenceNumber : pr.paymentReferenceNumber,
           bankName: dto.bankName !== undefined ? dto.bankName : pr.bankName,
           bankAccountId: dto.bankAccountId !== undefined ? dto.bankAccountId : pr.bankAccountId,
-          schemeId: dto.schemeId !== undefined ? dto.schemeId : (pr as any).schemeId,
-          schemeName: dto.schemeName !== undefined ? dto.schemeName : (pr as any).schemeName,
+          schemeId: resubSchemeSnap.schemeId,
+          schemeName: resubSchemeSnap.schemeName,
           totalAmount: nextAmount,
           totalAmountInWords: this.numberToWords(nextAmount),
           allocatedAmount: 0,
@@ -1287,6 +1358,8 @@ export class ProvisionalReceiptsService {
       'Rejected Provisional Receipt Resubmitted',
       `PR ${pr.prNumber} (${pr.receivedFrom}, PKR ${nextAmount.toLocaleString()}) was corrected and resubmitted for approval.`,
     );
+
+    await this.syncToSalesOfficerReconciliationSafe(prId, 'PR_RESUBMITTED', actor);
 
     return this.getProvisionalReceiptById(prId);
   }
@@ -1373,7 +1446,7 @@ export class ProvisionalReceiptsService {
     if (actor) {
       this.geoScope?.assertFinancialMutationAllowed(actor, 'edit posted Provisional Receipts');
     }
-    return this.prisma.$transaction(async (tx) => {
+    const updatedResult = await this.prisma.$transaction(async (tx) => {
       const pr = await tx.provisionalReceipt.findUnique({
         where: { id: prId },
         include: {
@@ -1391,6 +1464,31 @@ export class ProvisionalReceiptsService {
         dto.totalAmount !== undefined && !isNaN(Number(dto.totalAmount)) && Number(dto.totalAmount) > 0
           ? Math.round(Number(dto.totalAmount) * 100) / 100
           : oldTotalAmount;
+
+      // Resolve updated Scheme snapshot (if schemeId explicitly provided in edit)
+      let nextSchemeId: string | null = (pr as any).schemeId || null;
+      let nextSchemeName: string | null = (pr as any).schemeName || null;
+      if (dto.schemeId !== undefined) {
+        if (!dto.schemeId) {
+          nextSchemeId = null;
+          nextSchemeName = dto.schemeName || null;
+        } else {
+          const sc = await tx.pricingScheme.findUnique({
+            where: { id: dto.schemeId },
+            select: { id: true, shortCode: true, code: true, name: true },
+          });
+          nextSchemeId = dto.schemeId;
+          nextSchemeName =
+            dto.schemeName ||
+            (sc
+              ? sc.shortCode && sc.name && sc.shortCode !== sc.name
+                ? `${sc.shortCode} — ${sc.name}`
+                : sc.shortCode || sc.name || sc.code
+              : nextSchemeName);
+        }
+      } else if (dto.schemeName !== undefined) {
+        nextSchemeName = dto.schemeName || null;
+      }
 
       // Resolve target Dealer if changed
       let targetDealer: any = pr.dealer;
@@ -1485,6 +1583,8 @@ export class ProvisionalReceiptsService {
           paymentReferenceNumber: newReferenceNumber,
           bankName: newBankName,
           branchName: newBranchName,
+          schemeId: nextSchemeId,
+          schemeName: nextSchemeName,
           totalAmount: newTotalAmount,
           totalAmountInWords: this.numberToWords(newTotalAmount),
           allocatedAmount: pr.allocations.length > 0 ? newTotalAmount : pr.allocatedAmount,
@@ -1670,6 +1770,9 @@ export class ProvisionalReceiptsService {
       );
       return this.getProvisionalReceiptById(updatedPr.id, tx);
     });
+
+    await this.syncToSalesOfficerReconciliationSafe(prId, 'PR_UPDATED', actor);
+    return updatedResult;
   }
 
   /**
@@ -1688,7 +1791,7 @@ export class ProvisionalReceiptsService {
     if (actor) {
       this.geoScope?.assertFinancialMutationAllowed(actor, 'reverse Provisional Receipts');
     }
-    return this.prisma.$transaction(async (tx) => {
+    const reversedResult = await this.prisma.$transaction(async (tx) => {
       const pr = await tx.provisionalReceipt.findUnique({
         where: { id: prId },
         include: { allocations: true },
@@ -1826,6 +1929,232 @@ export class ProvisionalReceiptsService {
       this.logger.log(`PR ${pr.prNumber} reversed. Reason: ${revReason}`);
       return this.getProvisionalReceiptById(prId, tx);
     });
+
+    await this.syncToSalesOfficerReconciliationSafe(prId, 'PR_REVERSED', actor);
+    return reversedResult;
+  }
+
+  /**
+   * Permanently Delete a Provisional Receipt completely from everywhere in ONE atomic transaction:
+   * 1. Removes all Dealer Ledger entries (`PR_ALLOCATION`, `PR_REVERSAL`, `PROVISIONAL_RECEIPT`)
+   *    and chronologically recalculates running balance + `dealer.currentBalance` for every affected dealer.
+   * 2. Removes all linked Cash/Bank & Expense `FinancialTransaction` rows and restores `bankAccount.currentBalance`
+   *    (without double-decrementing if the PR was already reversed).
+   * 3. Removes all linked General Ledger `JournalEntry` rows (cascading `JournalEntryLine`).
+   * 4. Removes all linked Sales Officer Payment & PR Reconciliation entries and recalculates officer running balances.
+   * 5. Removes linked `DocumentAttachment` rows (and unlinks disk files post-commit) and PR notifications.
+   * 6. Deletes the `ProvisionalReceipt` itself (cascading `ProvisionalReceiptProduct` & `ProvisionalReceiptAllocation`),
+   *    making the PR number available again if re-entry is needed.
+   */
+  async deleteProvisionalReceipt(
+    prId: string,
+    reason?: string,
+    userId?: string,
+    actor?: AuthUser,
+    expectedCompanyId?: string,
+  ) {
+    if (actor) {
+      this.geoScope?.assertFinancialMutationAllowed(actor, 'permanently delete Provisional Receipts');
+    }
+
+    const attachmentPathsToUnlink: string[] = [];
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const pr = await tx.provisionalReceipt.findUnique({
+        where: { id: prId },
+        include: {
+          allocations: true,
+          products: true,
+          attachments: true,
+        },
+      });
+
+      if (!pr) {
+        throw new NotFoundException('Provisional Receipt not found');
+      }
+
+      if (expectedCompanyId && pr.companyId !== expectedCompanyId) {
+        throw new ForbiddenException('Access denied: cannot delete a Provisional Receipt belonging to another company.');
+      }
+
+      const allocationIds = pr.allocations.map((a) => a.id);
+      const productIds = pr.products.map((p) => p.id);
+      const affectedDealerIds = new Set<string>();
+      if (pr.partyDealerId) affectedDealerIds.add(pr.partyDealerId);
+      for (const a of pr.allocations) {
+        if (a.dealerId) affectedDealerIds.add(a.dealerId);
+      }
+
+      // 1. Collect & delete all Dealer Ledger entries referencing this PR
+      const dlOrClauses: any[] = [
+        { referenceId: pr.id },
+        {
+          voucherNumber: { in: [pr.prNumber, `REV-${pr.prNumber}`] },
+          entryType: { in: ['PR_ALLOCATION', 'PR_REVERSAL', 'PROVISIONAL_RECEIPT'] },
+        },
+      ];
+      if (allocationIds.length > 0) {
+        dlOrClauses.push({ provisionalReceiptAllocationId: { in: allocationIds } });
+      }
+      const linkedDealerLedger = await tx.dealerLedgerEntry.findMany({
+        where: {
+          companyId: pr.companyId,
+          OR: dlOrClauses,
+        },
+        select: { id: true, dealerId: true },
+      });
+      for (const row of linkedDealerLedger) {
+        if (row.dealerId) affectedDealerIds.add(row.dealerId);
+      }
+      const deletedLedger =
+        linkedDealerLedger.length > 0
+          ? await tx.dealerLedgerEntry.deleteMany({
+              where: { id: { in: linkedDealerLedger.map((r) => r.id) } },
+            })
+          : { count: 0 };
+
+      // 2. Collect & delete all FinancialTransaction entries (Cash/Bank Receipt + PR Expense lines)
+      const linkedFts = await tx.financialTransaction.findMany({
+        where: {
+          companyId: pr.companyId,
+          OR: [
+            { voucherNumber: `PR-TX-${pr.prNumber}` },
+            { voucherNumber: `${pr.prNumber}-EXP` },
+            ...(pr.journalEntryId ? [{ journalEntryId: pr.journalEntryId }] : []),
+            {
+              referenceNumber: pr.prNumber,
+              voucherNumber: { startsWith: 'PR-TX-' },
+            },
+          ],
+        },
+        select: { id: true, journalEntryId: true },
+      });
+      const ftIds = linkedFts.map((f) => f.id);
+      const ftJournalIds = linkedFts.map((f) => f.journalEntryId).filter(Boolean) as string[];
+
+      // Restore Bank Account balance ONLY if initial receipt had incremented it and PR was NOT already reversed
+      const isBank = ['BANK', 'CHEQUE', 'DD', 'ONLINE'].includes(String(pr.paymentMethod || '').toUpperCase());
+      if (pr.journalEntryId && isBank && pr.bankAccountId && pr.status !== 'REVERSED') {
+        const bankAcc = await tx.bankAccount.findUnique({ where: { id: pr.bankAccountId } });
+        if (bankAcc) {
+          await tx.bankAccount.update({
+            where: { id: bankAcc.id },
+            data: { currentBalance: { decrement: Number(pr.totalAmount) } },
+          });
+        }
+      }
+
+      const deletedFts =
+        ftIds.length > 0
+          ? await tx.financialTransaction.deleteMany({ where: { id: { in: ftIds } } })
+          : { count: 0 };
+
+      // 3. Collect & delete ALL General Ledger Journal Entries (lines cascade automatically)
+      const explicitJeIds = new Set<string>();
+      if (pr.journalEntryId) explicitJeIds.add(pr.journalEntryId);
+      for (const a of pr.allocations) {
+        if (a.journalEntryId) explicitJeIds.add(a.journalEntryId);
+      }
+      for (const jid of ftJournalIds) explicitJeIds.add(jid);
+
+      const sourceIds = [pr.id, ...allocationIds, ...productIds];
+      const matchingJournals = await tx.journalEntry.findMany({
+        where: {
+          companyId: pr.companyId,
+          OR: [
+            ...(explicitJeIds.size > 0 ? [{ id: { in: Array.from(explicitJeIds) } }] : []),
+            { sourceId: { in: sourceIds } },
+            {
+              referenceNumber: { in: [pr.prNumber, `REV-${pr.prNumber}`, `${pr.prNumber}-EXP`] },
+              sourceType: { in: ['DEALER_PAYMENT', 'EXPENSE'] },
+            },
+          ],
+        },
+        select: { id: true },
+      });
+      const jeIds = matchingJournals.map((j) => j.id);
+      const deletedJournals =
+        jeIds.length > 0
+          ? await tx.journalEntry.deleteMany({ where: { id: { in: jeIds } } })
+          : { count: 0 };
+
+      // 4. Remove all linked Sales Officer Payment & PR Reconciliation entries and recalculate officer balances
+      let reconCleanup = { deletedCount: 0, recalculatedOfficers: [] as string[] };
+      if (this.soReconciliationService) {
+        reconCleanup = await this.soReconciliationService.removeEntriesForProvisionalReceiptInTx(
+          tx,
+          pr.companyId,
+          pr.id,
+          pr.prNumber,
+          ftIds,
+        );
+      }
+
+      // 5. Remove all linked DocumentAttachment rows & gather disk paths to clean after commit
+      const linkedAttachments = await tx.documentAttachment.findMany({
+        where: {
+          companyId: pr.companyId,
+          OR: [
+            { provisionalReceiptId: pr.id },
+            { entityType: 'PROVISIONAL_RECEIPT', entityId: pr.id },
+          ],
+        },
+        select: { id: true, storagePath: true },
+      });
+      for (const att of linkedAttachments) {
+        if (att.storagePath) attachmentPathsToUnlink.push(att.storagePath);
+      }
+      const deletedAttachments =
+        linkedAttachments.length > 0
+          ? await tx.documentAttachment.deleteMany({
+              where: { id: { in: linkedAttachments.map((a) => a.id) } },
+            })
+          : { count: 0 };
+
+      // 6. Remove notifications referencing this PR ID
+      await tx.userNotification.deleteMany({
+        where: { linkUrl: { contains: pr.id } },
+      });
+
+      // 7. Permanently delete ProvisionalReceipt (cascades products & allocations)
+      await tx.provisionalReceipt.delete({ where: { id: pr.id } });
+
+      // 8. Chronologically recalculate Dealer Ledger running balance & Dealer.currentBalance for every affected dealer
+      const recalculatedDealers: string[] = [];
+      for (const dealerId of affectedDealerIds) {
+        await this.recalculateDealerLedgerInTx(tx, dealerId);
+        recalculatedDealers.push(dealerId);
+      }
+
+      this.logger.warn(
+        `Permanently deleted PR ${pr.prNumber} (${pr.id}) by ${actor?.email || userId || 'system'}. Reason: ${reason?.trim() || 'Admin permanent deletion'}. Cleaned DL=${deletedLedger.count}, GL=${deletedJournals.count}, FT=${deletedFts.count}, Recon=${reconCleanup.deletedCount}, Att=${deletedAttachments.count}.`,
+      );
+
+      return {
+        deleted: true,
+        id: pr.id,
+        prNumber: pr.prNumber,
+        companyId: pr.companyId,
+        deletedLedgerEntries: deletedLedger.count,
+        deletedJournalEntries: deletedJournals.count,
+        deletedFinancialTransactions: deletedFts.count,
+        deletedReconciliationEntries: reconCleanup.deletedCount,
+        deletedAttachments: deletedAttachments.count,
+        recalculatedDealers,
+        recalculatedOfficers: reconCleanup.recalculatedOfficers,
+      };
+    });
+
+    // Clean up physical attachment files after DB transaction commits safely
+    for (const filePath of attachmentPathsToUnlink) {
+      try {
+        await fs.promises.unlink(filePath);
+      } catch {
+        // File already absent or inaccessible — ignore safely
+      }
+    }
+
+    return result;
   }
 
   /**
@@ -1977,6 +2306,8 @@ export class ProvisionalReceiptsService {
       paymentMethod?: string;
       salesOfficerId?: string;
       dealerId?: string;
+      schemeId?: string;
+      scheme?: string;
       fromDate?: string;
       toDate?: string;
       search?: string;
@@ -2000,6 +2331,22 @@ export class ProvisionalReceiptsService {
     }
     if (filters.salesOfficerId) where.salesOfficerId = filters.salesOfficerId;
     if (filters.dealerId) where.partyDealerId = filters.dealerId;
+
+    // Scheme filter: supports specific schemeId UUID, scheme code/name, or 'UNASSIGNED' for legacy PRs without a scheme
+    const rawScheme = (filters.schemeId || filters.scheme || '').trim();
+    if (rawScheme && rawScheme.toUpperCase() !== 'ALL') {
+      if (rawScheme.toUpperCase() === 'UNASSIGNED' || rawScheme.toUpperCase() === 'UNALLOCATED') {
+        where.AND = [
+          ...(where.AND || []),
+          { schemeId: null },
+          { OR: [{ schemeName: null }, { schemeName: '' }] },
+        ];
+      } else if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawScheme)) {
+        where.schemeId = rawScheme;
+      } else {
+        where.schemeName = { contains: rawScheme, mode: 'insensitive' };
+      }
+    }
 
     // Enforce Geo-RBAC on PR listing
     if (actor && this.geoScope) {

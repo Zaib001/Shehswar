@@ -20,9 +20,12 @@ import {
   BadRequestException,
   ConflictException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/database/prisma.service';
+import { GeoScopeService } from '../../core/security/geo-scope.service';
+import { AuthUser } from '@shehswar/types';
 import { stripInternalEntityCode } from '../ledger/collection-metrics.service';
 import { filterDealersByFuzzyQuery } from '../sales/dealer-search.util';
 import { v7 as uuidv7 } from 'uuid';
@@ -30,6 +33,17 @@ import { v7 as uuidv7 } from 'uuid';
 const Decimal = Prisma.Decimal;
 
 export type ReconciliationBalanceStatus = 'PR_PENDING' | 'FULLY_RECONCILED' | 'PAYMENT_PENDING';
+
+export function isReconciliationPrExcluded(prStatus?: string | null): boolean {
+  const s = String(prStatus || '').trim().toUpperCase();
+  return s === 'REJECTED' || s === 'REVERSED' || s === 'CANCELLED';
+}
+
+export function normalizeReconciliationPrStatus(prStatus?: string | null, sourceType?: string | null): string {
+  const s = String(prStatus || '').trim().toUpperCase();
+  if (s) return s;
+  return String(sourceType || '').toUpperCase() === 'PROVISIONAL_RECEIPT' ? 'PENDING_APPROVAL' : 'MANUAL';
+}
 
 export function classifyReconciliationBalance(balance: number | Prisma.Decimal): {
   status: ReconciliationBalanceStatus;
@@ -194,7 +208,10 @@ export class SalesOfficerReconciliationService {
   private readonly logger = new Logger(SalesOfficerReconciliationService.name);
   private tablesEnsured = false;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly geoScope?: GeoScopeService,
+  ) {}
 
   /**
    * Idempotent DDL safety guard for the two brand-new isolated reconciliation tables.
@@ -270,6 +287,23 @@ export class SalesOfficerReconciliationService {
         CREATE UNIQUE INDEX IF NOT EXISTS "uq_so_recon_active_payment_ref"
           ON "sales_officer_reconciliation_entries" ("companyId", "salesOfficerId", COALESCE("paymentMethod", ''), UPPER(TRIM("referenceNumber")))
           WHERE "entryType" = 'PAYMENT' AND "referenceNumber" IS NOT NULL AND TRIM("referenceNumber") <> '' AND "isDeleted" = false;
+      `);
+      await this.prisma.$executeRawUnsafe(`
+        ALTER TABLE "sales_officer_reconciliation_entries"
+          ADD COLUMN IF NOT EXISTS "dealer_shop_name" VARCHAR(200),
+          ADD COLUMN IF NOT EXISTS "scheme_id" UUID,
+          ADD COLUMN IF NOT EXISTS "scheme_name" VARCHAR(150),
+          ADD COLUMN IF NOT EXISTS "region_id" UUID,
+          ADD COLUMN IF NOT EXISTS "zone_id" UUID,
+          ADD COLUMN IF NOT EXISTS "territory_id" UUID,
+          ADD COLUMN IF NOT EXISTS "pr_status" VARCHAR(40),
+          ADD COLUMN IF NOT EXISTS "source_provisional_receipt_id" UUID,
+          ADD COLUMN IF NOT EXISTS "reconciliation_match_status" VARCHAR(40);
+      `);
+      await this.prisma.$executeRawUnsafe(`
+        CREATE UNIQUE INDEX IF NOT EXISTS "uq_so_recon_active_source_pr"
+          ON "sales_officer_reconciliation_entries" ("companyId", "source_provisional_receipt_id")
+          WHERE "source_provisional_receipt_id" IS NOT NULL AND "isDeleted" = false;
       `);
       this.tablesEnsured = true;
     } catch (err: any) {
@@ -634,6 +668,7 @@ export class SalesOfficerReconciliationService {
         createdAt: true,
         receivedAmount: true,
         prAmount: true,
+        prStatus: true,
         runningBalance: true,
       },
     });
@@ -654,8 +689,9 @@ export class SalesOfficerReconciliationService {
 
     let running = new Decimal(0);
     for (const row of entries) {
+      const excluded = row.entryType === 'PR' && isReconciliationPrExcluded(row.prStatus);
       const recv = new Decimal(row.receivedAmount?.toString() ?? '0');
-      const pr = new Decimal(row.prAmount?.toString() ?? '0');
+      const pr = excluded ? new Decimal(0) : new Decimal(row.prAmount?.toString() ?? '0');
       running = running.plus(recv).minus(pr).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
       const stored = new Decimal(row.runningBalance?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
@@ -737,15 +773,22 @@ export class SalesOfficerReconciliationService {
       let openingDec = new Decimal(0);
       let periodPaymentsDec = new Decimal(0);
       let periodPrsDec = new Decimal(0);
+      let pendingPrDec = new Decimal(0);
+      let approvedPrDec = new Decimal(0);
+      let rejectedPrDec = new Decimal(0);
+      let reversedPrDec = new Decimal(0);
       let countInPeriod = 0;
 
       for (const e of list) {
         const dt = new Date(e.entryDate);
+        const excluded = e.entryType === 'PR' && isReconciliationPrExcluded(e.prStatus);
         const recv = new Decimal(e.receivedAmount?.toString() ?? '0');
-        const pr = new Decimal(e.prAmount?.toString() ?? '0');
+        const rawPr = new Decimal(e.prAmount?.toString() ?? '0');
+        const effPr = excluded ? new Decimal(0) : rawPr;
+        const normSt = normalizeReconciliationPrStatus(e.prStatus, e.sourceType);
 
         if (startBound && dt < startBound) {
-          openingDec = openingDec.plus(recv).minus(pr);
+          openingDec = openingDec.plus(recv).minus(effPr);
           continue;
         }
         if (endBound && dt > endBound) {
@@ -753,12 +796,23 @@ export class SalesOfficerReconciliationService {
         }
 
         if (e.entryType === 'OPENING_BALANCE') {
-          openingDec = openingDec.plus(recv).minus(pr);
+          openingDec = openingDec.plus(recv).minus(effPr);
         } else if (e.entryType === 'PAYMENT') {
           periodPaymentsDec = periodPaymentsDec.plus(recv);
           countInPeriod++;
         } else if (e.entryType === 'PR') {
-          periodPrsDec = periodPrsDec.plus(pr);
+          if (normSt === 'REJECTED') {
+            rejectedPrDec = rejectedPrDec.plus(rawPr);
+          } else if (normSt === 'REVERSED' || normSt === 'CANCELLED') {
+            reversedPrDec = reversedPrDec.plus(rawPr);
+          } else {
+            periodPrsDec = periodPrsDec.plus(rawPr);
+            if (normSt === 'PENDING_APPROVAL' || normSt === 'DRAFT') {
+              pendingPrDec = pendingPrDec.plus(rawPr);
+            } else {
+              approvedPrDec = approvedPrDec.plus(rawPr);
+            }
+          }
           countInPeriod++;
         }
       }
@@ -774,6 +828,10 @@ export class SalesOfficerReconciliationService {
         openingBalance: Number(openingDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
         totalPayments: Number(periodPaymentsDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
         totalPrs: Number(periodPrsDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        pendingPrAmount: Number(pendingPrDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        approvedPrAmount: Number(approvedPrDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        rejectedPrAmount: Number(rejectedPrDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        reversedPrAmount: Number(reversedPrDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
         pendingBalance: Number(closingDec.toFixed(2)),
         status: balanceInfo.status,
         statusLabel: balanceInfo.label,
@@ -831,6 +889,7 @@ export class SalesOfficerReconciliationService {
       bankName?: string;
       dealerId?: string;
       prNumber?: string;
+      prStatus?: string;
     },
   ) {
     await this.ensureTablesReady();
@@ -875,6 +934,14 @@ export class SalesOfficerReconciliationService {
     let openingDec = new Decimal(0);
     let periodPaymentsDec = new Decimal(0);
     let periodPrsDec = new Decimal(0);
+    let pendingPrDec = new Decimal(0);
+    let approvedPrDec = new Decimal(0);
+    let rejectedPrDec = new Decimal(0);
+    let reversedPrDec = new Decimal(0);
+    let pendingPrCount = 0;
+    let approvedPrCount = 0;
+    let rejectedPrCount = 0;
+    let reversedPrCount = 0;
     const periodRows: any[] = [];
 
     // First compute true chronological running balance across all history
@@ -882,10 +949,13 @@ export class SalesOfficerReconciliationService {
 
     for (const e of allEntries) {
       const dt = new Date(e.entryDate);
+      const excluded = e.entryType === 'PR' && isReconciliationPrExcluded((e as any).prStatus);
+      const normPrStatus = e.entryType === 'PR' ? normalizeReconciliationPrStatus((e as any).prStatus, e.sourceType) : null;
       const recv = new Decimal(e.receivedAmount?.toString() ?? '0');
-      const pr = new Decimal(e.prAmount?.toString() ?? '0');
+      const rawPr = new Decimal(e.prAmount?.toString() ?? '0');
+      const effPr = excluded ? new Decimal(0) : rawPr;
 
-      runningDec = runningDec.plus(recv).minus(pr).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      runningDec = runningDec.plus(recv).minus(effPr).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
       if (startBound && dt < startBound) {
         openingDec = runningDec;
@@ -896,11 +966,26 @@ export class SalesOfficerReconciliationService {
       }
 
       if (e.entryType === 'OPENING_BALANCE') {
-        openingDec = openingDec.plus(recv).minus(pr);
+        openingDec = openingDec.plus(recv).minus(effPr);
       } else if (e.entryType === 'PAYMENT') {
         periodPaymentsDec = periodPaymentsDec.plus(recv);
       } else if (e.entryType === 'PR') {
-        periodPrsDec = periodPrsDec.plus(pr);
+        if (normPrStatus === 'REJECTED') {
+          rejectedPrDec = rejectedPrDec.plus(rawPr);
+          rejectedPrCount++;
+        } else if (normPrStatus === 'REVERSED' || normPrStatus === 'CANCELLED') {
+          reversedPrDec = reversedPrDec.plus(rawPr);
+          reversedPrCount++;
+        } else {
+          periodPrsDec = periodPrsDec.plus(rawPr);
+          if (normPrStatus === 'PENDING_APPROVAL' || normPrStatus === 'DRAFT') {
+            pendingPrDec = pendingPrDec.plus(rawPr);
+            pendingPrCount++;
+          } else {
+            approvedPrDec = approvedPrDec.plus(rawPr);
+            approvedPrCount++;
+          }
+        }
       }
 
       const displayParty =
@@ -929,14 +1014,24 @@ export class SalesOfficerReconciliationService {
         bankName: e.bankName,
         dealerId: e.dealerId,
         dealerName: e.dealerName ? stripInternalEntityCode(e.dealerName) || e.dealerName : null,
+        dealerShopName: (e as any).dealerShopName ? stripInternalEntityCode((e as any).dealerShopName) || (e as any).dealerShopName : null,
+        schemeId: (e as any).schemeId || null,
+        schemeName: (e as any).schemeName || null,
+        regionId: (e as any).regionId || null,
+        zoneId: (e as any).zoneId || null,
+        territoryId: (e as any).territoryId || null,
         prNumber: e.prNumber,
+        prStatus: normPrStatus,
+        isExcludedFromTotals: excluded,
         referenceNumber: e.referenceNumber,
-        prAmount: Number(pr.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        prAmount: Number(rawPr.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
         receivedAmount: Number(recv.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
         runningBalance: Number(runningDec.toFixed(2)),
         remarks: e.remarks,
         sourceType: e.sourceType,
         sourceFinancialTransactionId: e.sourceFinancialTransactionId,
+        sourceProvisionalReceiptId: (e as any).sourceProvisionalReceiptId || null,
+        reconciliationMatchStatus: (e as any).reconciliationMatchStatus || null,
       });
     }
 
@@ -948,13 +1043,15 @@ export class SalesOfficerReconciliationService {
     if (filters?.paymentMethod && filters.paymentMethod !== 'ALL') {
       const pm = filters.paymentMethod.toUpperCase();
       filteredEntries = filteredEntries.filter(
-        (r) => r.entryType === 'PAYMENT' && String(r.paymentMethod || '').toUpperCase() === pm,
+        (r) => String(r.paymentMethod || '').toUpperCase() === pm,
       );
     }
     if (filters?.bankName && filters.bankName.trim()) {
       const bk = filters.bankName.toLowerCase().trim();
       filteredEntries = filteredEntries.filter(
-        (r) => r.entryType === 'PAYMENT' && String(r.displayRefOrBank || '').toLowerCase().includes(bk),
+        (r) =>
+          String(r.bankName || '').toLowerCase().includes(bk) ||
+          String(r.displayRefOrBank || '').toLowerCase().includes(bk),
       );
     }
     if (filters?.dealerId && filters.dealerId.trim()) {
@@ -969,6 +1066,16 @@ export class SalesOfficerReconciliationService {
           (r.prNumber && r.prNumber.toLowerCase().includes(prq)) ||
           (r.referenceNumber && r.referenceNumber.toLowerCase().includes(prq)),
       );
+    }
+    if (filters?.prStatus && filters.prStatus !== 'ALL') {
+      const st = filters.prStatus.toUpperCase();
+      filteredEntries = filteredEntries.filter((r) => {
+        if (r.entryType !== 'PR') return false;
+        const rowSt = String(r.prStatus || 'MANUAL').toUpperCase();
+        if (st === 'APPROVED' || st === 'POSTED') return rowSt === 'POSTED' || rowSt === 'APPROVED';
+        if (st === 'PENDING' || st === 'PENDING_APPROVAL') return rowSt === 'PENDING_APPROVAL' || rowSt === 'DRAFT';
+        return rowSt === st;
+      });
     }
 
     return {
@@ -987,6 +1094,14 @@ export class SalesOfficerReconciliationService {
         openingBalance: Number(openingDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
         totalPayments: Number(periodPaymentsDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
         totalPrs: Number(periodPrsDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        pendingPrAmount: Number(pendingPrDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        pendingPrCount,
+        approvedPrAmount: Number(approvedPrDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        approvedPrCount,
+        rejectedPrAmount: Number(rejectedPrDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        rejectedPrCount,
+        reversedPrAmount: Number(reversedPrDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        reversedPrCount,
         closingBalance: Number(closingDec.toFixed(2)),
         status: balanceInfo.status,
         statusLabel: balanceInfo.label,
@@ -1779,6 +1894,875 @@ export class SalesOfficerReconciliationService {
       scanned: candidates.length,
       mirrored: mirroredCount,
       skipped: skippedCount,
+    };
+  }
+
+  /**
+   * Authoritative Automatic PR -> Sales Officer Reconciliation Synchronization.
+   *
+   * Safeguards:
+   * - Identifies the collecting Sales Officer strictly from PR.salesOfficerId -> Dealer.assignedFieldOfficerId -> Territory.managerId
+   *   (NEVER assigns the Admin who entered or approved the PR).
+   * - Permanent link via `sourceProvisionalReceiptId` + DB partial unique index `uq_so_recon_active_source_pr`.
+   * - Prevents duplication with manually recorded PR entries; flags ambiguous matches (`AMBIGUOUS_REVIEW`) instead of blind merge.
+   * - Pending PRs appear immediately in operational reconciliation; Rejected/Reversed PRs are excluded from active running totals.
+   * - Zero GL / Dealer Ledger / Cash / Bank side effects.
+   */
+  async syncFromProvisionalReceipt(
+    prId: string,
+    actionHint: 'PR_CREATED' | 'PR_APPROVED' | 'PR_REJECTED' | 'PR_RESUBMITTED' | 'PR_UPDATED' | 'PR_REVERSED' | 'PR_SYNC' = 'PR_SYNC',
+    actor?: { id?: string; firstName?: string; lastName?: string; email?: string },
+  ): Promise<{ synced: boolean; status: string; entryId?: string; reason?: string }> {
+    await this.ensureTablesReady();
+
+    const pr = await this.prisma.provisionalReceipt.findUnique({
+      where: { id: prId },
+      include: {
+        dealer: {
+          include: {
+            territory: {
+              include: {
+                zone: {
+                  include: { region: true },
+                },
+              },
+            },
+          },
+        },
+        territory: {
+          include: {
+            zone: {
+              include: { region: true },
+            },
+          },
+        },
+        bankAccount: { select: { id: true, bankName: true } },
+      },
+    });
+    if (!pr) {
+      return { synced: false, status: 'NOT_FOUND', reason: 'Provisional Receipt not found.' };
+    }
+
+    // Resolve collecting Sales Officer (NEVER fallback to Admin/Approver!)
+    const resolvedOfficerId =
+      pr.salesOfficerId ||
+      pr.dealer?.assignedFieldOfficerId ||
+      pr.territory?.managerId ||
+      pr.dealer?.territory?.managerId ||
+      null;
+
+    if (!resolvedOfficerId) {
+      this.logger.warn(
+        `Skipping SO reconciliation sync for PR ${pr.prNumber} (${pr.id}): no collecting Sales Officer could be identified.`,
+      );
+      return { synced: false, status: 'NO_OFFICER', reason: 'No collecting Sales Officer assigned on PR or dealer.' };
+    }
+
+    let officerMeta: { id: string; name: string; aliasIds: string[] };
+    try {
+      officerMeta = await this.resolveOfficerMeta(pr.companyId, resolvedOfficerId);
+    } catch {
+      const userRec = await this.prisma.user.findUnique({
+        where: { id: resolvedOfficerId },
+        select: { id: true, firstName: true, lastName: true, email: true },
+      });
+      if (!userRec) {
+        return { synced: false, status: 'OFFICER_NOT_FOUND', reason: 'Collecting Sales Officer record not found.' };
+      }
+      officerMeta = {
+        id: userRec.id,
+        name: stripInternalEntityCode(`${userRec.firstName || ''} ${userRec.lastName || ''}`.trim()) || userRec.email,
+        aliasIds: [userRec.id],
+      };
+    }
+
+    const prNumberClean = String(pr.prNumber || '').trim().toUpperCase();
+    const amountDec = new Decimal(pr.totalAmount?.toString() ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const amountNum = Number(amountDec.toFixed(2));
+    const prStatus = normalizeReconciliationPrStatus(pr.status, 'PROVISIONAL_RECEIPT');
+    const dealerNameClean =
+      stripInternalEntityCode(pr.dealer?.name || pr.receivedFrom || 'Dealer') ||
+      pr.dealer?.name ||
+      pr.receivedFrom ||
+      'Dealer';
+    const dealerShopClean = pr.dealer?.businessName
+      ? stripInternalEntityCode(pr.dealer.businessName) || pr.dealer.businessName
+      : null;
+
+    let schemeNameSnap: string | null = (pr as any).schemeName || null;
+    if ((pr as any).schemeId && !schemeNameSnap) {
+      const sc = await this.prisma.pricingScheme.findUnique({
+        where: { id: (pr as any).schemeId },
+        select: { shortCode: true, name: true, code: true },
+      });
+      if (sc) schemeNameSnap = sc.shortCode || sc.name || sc.code;
+    }
+
+    const territory = pr.territory || pr.dealer?.territory || null;
+    const territoryId = pr.territoryId || territory?.id || null;
+    const zoneId = territory?.zoneId || territory?.zone?.id || null;
+    const regionId = pr.regionId || territory?.zone?.regionId || territory?.zone?.region?.id || null;
+    const bankNameClean = pr.bankAccount?.bankName || pr.bankName || (pr.paymentMethod === 'CASH' ? 'Cash' : null);
+    const actorName = `${actor?.firstName || ''} ${actor?.lastName || ''}`.trim() || actor?.email || 'System';
+
+    const syncPayload = {
+      salesOfficerId: officerMeta.id,
+      salesOfficerName: officerMeta.name,
+      entryType: 'PR',
+      entryDate: pr.receiptDate,
+      prIssueDate: pr.issueDate || pr.receiptDate,
+      paymentMethod: pr.paymentMethod || null,
+      bankAccountId: pr.bankAccountId || null,
+      bankName: bankNameClean,
+      dealerId: pr.partyDealerId || null,
+      dealerName: dealerNameClean,
+      dealerShopName: dealerShopClean,
+      schemeId: (pr as any).schemeId || null,
+      schemeName: schemeNameSnap,
+      regionId,
+      zoneId,
+      territoryId,
+      prNumber: prNumberClean,
+      prStatus,
+      referenceNumber: pr.paymentReferenceNumber || null,
+      receivedAmount: 0,
+      prAmount: amountNum,
+      remarks: pr.remarks || null,
+      sourceType: 'PROVISIONAL_RECEIPT',
+      sourceProvisionalReceiptId: pr.id,
+      reconciliationMatchStatus: 'LINKED',
+      updatedById: actor?.id || null,
+    };
+
+    return this.prisma.$transaction(async (tx) => {
+      // 1. Authoritative lookup by permanent sourceProvisionalReceiptId
+      const linked = await tx.salesOfficerReconciliationEntry.findFirst({
+        where: {
+          companyId: pr.companyId,
+          sourceProvisionalReceiptId: pr.id,
+          isDeleted: false,
+        },
+      });
+
+      if (linked) {
+        const previousOfficerId = linked.salesOfficerId;
+        const updated = await tx.salesOfficerReconciliationEntry.update({
+          where: { id: linked.id },
+          data: syncPayload,
+        });
+
+        await this.recalculateRunningBalancesInTx(tx, pr.companyId, officerMeta.id);
+        if (previousOfficerId && previousOfficerId !== officerMeta.id) {
+          await this.recalculateRunningBalancesInTx(tx, pr.companyId, previousOfficerId);
+        }
+
+        await tx.salesOfficerReconciliationAudit.create({
+          data: {
+            id: uuidv7(),
+            entryId: updated.id,
+            companyId: pr.companyId,
+            salesOfficerId: officerMeta.id,
+            action: actionHint,
+            previousValues: {
+              salesOfficerId: linked.salesOfficerId,
+              dealerId: linked.dealerId,
+              prAmount: Number(linked.prAmount),
+              prStatus: (linked as any).prStatus,
+              schemeName: (linked as any).schemeName,
+            },
+            newValues: {
+              salesOfficerId: officerMeta.id,
+              dealerId: pr.partyDealerId,
+              prAmount: amountNum,
+              prStatus,
+              schemeName: schemeNameSnap,
+            },
+            reason: `Auto-synchronized from Provisional Receipt ${prNumberClean} (${actionHint})`,
+            actorId: actor?.id || null,
+            actorName,
+          },
+        });
+
+        return { synced: true, status: 'UPDATED', entryId: updated.id };
+      }
+
+      // 2. Check for existing manual entry with matching PR number (prevent duplication & detect ambiguity)
+      const manualMatches = prNumberClean
+        ? await tx.salesOfficerReconciliationEntry.findMany({
+            where: {
+              companyId: pr.companyId,
+              entryType: 'PR',
+              isDeleted: false,
+              prNumber: { equals: prNumberClean, mode: 'insensitive' },
+            },
+          })
+        : [];
+
+      if (manualMatches.length > 0) {
+        const existingManual = manualMatches[0]!;
+        const existingAmt = Number(new Decimal(existingManual.prAmount?.toString() ?? '0').toFixed(2));
+        const sameOfficer =
+          existingManual.salesOfficerId === officerMeta.id ||
+          officerMeta.aliasIds.includes(existingManual.salesOfficerId);
+        const sameDealer = !pr.partyDealerId || !existingManual.dealerId || existingManual.dealerId === pr.partyDealerId;
+        const sameAmount = Math.abs(existingAmt - amountNum) < 0.01;
+
+        if (manualMatches.length === 1 && !(existingManual as any).sourceProvisionalReceiptId && sameOfficer && sameDealer && sameAmount) {
+          // Exact unambiguous match -> link permanently without creating duplicate
+          const linkedRow = await tx.salesOfficerReconciliationEntry.update({
+            where: { id: existingManual.id },
+            data: syncPayload,
+          });
+          await this.recalculateRunningBalancesInTx(tx, pr.companyId, officerMeta.id);
+          await tx.salesOfficerReconciliationAudit.create({
+            data: {
+              id: uuidv7(),
+              entryId: linkedRow.id,
+              companyId: pr.companyId,
+              salesOfficerId: officerMeta.id,
+              action: 'AUTO_LINKED_EXISTING_MANUAL_PR',
+              previousValues: { prNumber: existingManual.prNumber, sourceType: existingManual.sourceType },
+              newValues: { sourceProvisionalReceiptId: pr.id, prStatus, schemeName: schemeNameSnap },
+              reason: `Linked existing manual PR ${prNumberClean} to official PR ${pr.id} (exact officer/dealer/amount match).`,
+              actorId: actor?.id || null,
+              actorName,
+            },
+          });
+          return { synced: true, status: 'LINKED_MANUAL', entryId: linkedRow.id };
+        }
+
+        // Ambiguous historical match -> flag for accountant review instead of blindly overwriting or duplicating
+        await tx.salesOfficerReconciliationEntry.update({
+          where: { id: existingManual.id },
+          data: { reconciliationMatchStatus: 'AMBIGUOUS_REVIEW' },
+        });
+        await tx.salesOfficerReconciliationAudit.create({
+          data: {
+            id: uuidv7(),
+            entryId: existingManual.id,
+            companyId: pr.companyId,
+            salesOfficerId: existingManual.salesOfficerId,
+            action: 'AMBIGUOUS_PR_MATCH_FLAGGED',
+            previousValues: {
+              existingOfficerId: existingManual.salesOfficerId,
+              existingDealerId: existingManual.dealerId,
+              existingAmount: existingAmt,
+            },
+            newValues: {
+              incomingPrId: pr.id,
+              incomingOfficerId: officerMeta.id,
+              incomingDealerId: pr.partyDealerId,
+              incomingAmount: amountNum,
+              incomingPrStatus: prStatus,
+            },
+            reason: `Ambiguous historical match detected for PR ${prNumberClean}. Manual review required; duplicate prevented.`,
+            actorId: actor?.id || null,
+            actorName,
+          },
+        });
+        this.logger.warn(
+          `Ambiguous SO reconciliation match for PR ${prNumberClean} (${pr.id}); flagged entry ${existingManual.id} for review.`,
+        );
+        return {
+          synced: false,
+          status: 'AMBIGUOUS_REVIEW',
+          entryId: existingManual.id,
+          reason: `Manual entry with PR # ${prNumberClean} exists with differing details and was flagged for review.`,
+        };
+      }
+
+      // 3. Create brand-new linked operational reconciliation entry
+      const created = await tx.salesOfficerReconciliationEntry.create({
+        data: {
+          id: uuidv7(),
+          organizationId: pr.organizationId,
+          companyId: pr.companyId,
+          ...syncPayload,
+          runningBalance: 0,
+          createdById: actor?.id || pr.createdById || null,
+        },
+      });
+
+      await this.recalculateRunningBalancesInTx(tx, pr.companyId, officerMeta.id);
+
+      await tx.salesOfficerReconciliationAudit.create({
+        data: {
+          id: uuidv7(),
+          entryId: created.id,
+          companyId: pr.companyId,
+          salesOfficerId: officerMeta.id,
+          action: 'CREATED_FROM_PR',
+          newValues: {
+            sourceProvisionalReceiptId: pr.id,
+            prNumber: prNumberClean,
+            dealerName: dealerNameClean,
+            schemeName: schemeNameSnap,
+            prAmount: amountNum,
+            prStatus,
+          },
+          reason: `Automatically integrated from Provisional Receipt ${prNumberClean} (${actionHint})`,
+          actorId: actor?.id || null,
+          actorName,
+        },
+      });
+
+      return { synced: true, status: 'CREATED', entryId: created.id };
+    });
+  }
+
+  /**
+   * Idempotently backfill/sync existing company Provisional Receipts into SO Reconciliation.
+   */
+  async syncCompanyProvisionalReceipts(
+    companyId: string,
+    actor?: { id?: string; firstName?: string; lastName?: string; email?: string },
+  ) {
+    await this.ensureTablesReady();
+    const company = await this.resolveCompany(companyId);
+    const prs = await this.prisma.provisionalReceipt.findMany({
+      where: { companyId: company.id },
+      select: { id: true },
+      orderBy: [{ receiptDate: 'asc' }, { createdAt: 'asc' }],
+    });
+
+    let created = 0;
+    let updated = 0;
+    let linkedManual = 0;
+    let ambiguous = 0;
+    let skipped = 0;
+
+    for (const p of prs) {
+      const res = await this.syncFromProvisionalReceipt(p.id, 'PR_SYNC', actor);
+      if (res.status === 'CREATED') created++;
+      else if (res.status === 'UPDATED') updated++;
+      else if (res.status === 'LINKED_MANUAL') linkedManual++;
+      else if (res.status === 'AMBIGUOUS_REVIEW') ambiguous++;
+      else skipped++;
+    }
+
+    return { scanned: prs.length, created, updated, linkedManual, ambiguous, skipped };
+  }
+
+  /**
+   * Detailed Daily & Consolidated Sales Officer Payment & PR Reconciliation Report.
+   * Supports:
+   * - Today / Yesterday / Custom Date Range / All Time
+   * - Individual Sales Officer OR Consolidated All Sales Officers
+   * - Region / Zone / Territory / Payment Method / Bank / PR Status filters
+   * - Separate tracking of Pending, Approved/Posted, Rejected & Reversed PRs
+   * - Geo-RBAC & strict Company Isolation
+   */
+  async getDailyReport(
+    companyId?: string,
+    filters?: {
+      datePreset?: 'TODAY' | 'YESTERDAY' | 'CUSTOM' | 'ALL' | string;
+      startDate?: string;
+      endDate?: string;
+      salesOfficerId?: string;
+      regionId?: string;
+      zoneId?: string;
+      territoryId?: string;
+      paymentMethod?: string;
+      bankName?: string;
+      prStatus?: string;
+      search?: string;
+    },
+    actor?: AuthUser,
+  ) {
+    await this.ensureTablesReady();
+    const company = await this.resolveCompany(companyId);
+    const companyFull = await this.prisma.company.findUnique({
+      where: { id: company.id },
+      select: { id: true, name: true, legalName: true, logoUrl: true },
+    });
+
+    // Resolve date range from preset (Pakistan/local calendar dates YYYY-MM-DD)
+    const toYmd = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const preset = String(filters?.datePreset || (filters?.startDate || filters?.endDate ? 'CUSTOM' : 'TODAY')).toUpperCase();
+    const now = new Date();
+    let effStartDate = filters?.startDate?.trim() || '';
+    let effEndDate = filters?.endDate?.trim() || '';
+
+    if (preset === 'TODAY') {
+      const today = toYmd(now);
+      effStartDate = today;
+      effEndDate = today;
+    } else if (preset === 'YESTERDAY') {
+      const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+      const ymd = toYmd(yest);
+      effStartDate = ymd;
+      effEndDate = ymd;
+    } else if (preset === 'ALL') {
+      effStartDate = '';
+      effEndDate = '';
+    }
+
+    const startBound = effStartDate ? new Date(`${effStartDate}T00:00:00.000Z`) : null;
+    const endBound = effEndDate ? new Date(`${effEndDate}T23:59:59.999Z`) : null;
+
+    // Resolve Geo-RBAC scope
+    const geoScope = actor && this.geoScope ? await this.geoScope.resolveScope(actor, company.id) : null;
+
+    const [allOfficers, regions, zones, territories, banks, allEntries] = await Promise.all([
+      this.getSalesOfficers(company.id),
+      this.prisma.region.findMany({
+        where: { companyId: company.id, isActive: true },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.zone.findMany({
+        where: { isActive: true, region: { companyId: company.id } },
+        select: { id: true, name: true, regionId: true },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.territory.findMany({
+        where: { isActive: true, zone: { region: { companyId: company.id } } },
+        include: {
+          zone: { include: { region: { select: { id: true, name: true } } } },
+          userMarketAssignments: { where: { status: 'ACTIVE' }, select: { userId: true } },
+        },
+        orderBy: { name: 'asc' },
+      }),
+      this.getCompanyBanks(company.id),
+      this.prisma.salesOfficerReconciliationEntry.findMany({
+        where: { companyId: company.id, isDeleted: false },
+        orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      }),
+    ]);
+
+    // Map each officer to their Region / Zone / Territory IDs & Names
+    const officerGeoMap = new Map<
+      string,
+      {
+        regionIds: Set<string>;
+        zoneIds: Set<string>;
+        territoryIds: Set<string>;
+        regionNames: Set<string>;
+        zoneNames: Set<string>;
+        territoryNames: Set<string>;
+      }
+    >();
+
+    const ensureGeo = (oid: string) => {
+      let g = officerGeoMap.get(oid);
+      if (!g) {
+        g = {
+          regionIds: new Set(),
+          zoneIds: new Set(),
+          territoryIds: new Set(),
+          regionNames: new Set(),
+          zoneNames: new Set(),
+          territoryNames: new Set(),
+        };
+        officerGeoMap.set(oid, g);
+      }
+      return g;
+    };
+
+    const territoryById = new Map<string, any>();
+    for (const t of territories) {
+      territoryById.set(t.id, t);
+      const tName = stripInternalEntityCode(t.name) || t.name;
+      const zName = t.zone ? stripInternalEntityCode(t.zone.name) || t.zone.name : '';
+      const rName = t.zone?.region ? stripInternalEntityCode(t.zone.region.name) || t.zone.region.name : '';
+
+      const attachTo = (uid?: string | null) => {
+        if (!uid) return;
+        const g = ensureGeo(uid);
+        g.territoryIds.add(t.id);
+        if (tName) g.territoryNames.add(tName);
+        if (t.zoneId) g.zoneIds.add(t.zoneId);
+        if (zName) g.zoneNames.add(zName);
+        if (t.zone?.regionId) g.regionIds.add(t.zone.regionId);
+        if (rName) g.regionNames.add(rName);
+      };
+
+      attachTo(t.managerId);
+      for (const ma of t.userMarketAssignments || []) {
+        attachTo(ma.userId);
+      }
+    }
+
+    // Build unified officer catalog (active officers + officers present in entries)
+    const officerById = new Map<string, { id: string; name: string; phone: string; territoryLabel: string }>();
+    for (const o of allOfficers) {
+      officerById.set(o.id, { id: o.id, name: o.name, phone: o.phone || '', territoryLabel: o.territoryLabel });
+    }
+    for (const e of allEntries) {
+      if (!officerById.has(e.salesOfficerId)) {
+        officerById.set(e.salesOfficerId, {
+          id: e.salesOfficerId,
+          name: stripInternalEntityCode(e.salesOfficerName) || e.salesOfficerName || 'Sales Officer',
+          phone: '',
+          territoryLabel: 'Unassigned',
+        });
+      }
+      if ((e as any).territoryId && territoryById.has((e as any).territoryId)) {
+        const t = territoryById.get((e as any).territoryId);
+        const g = ensureGeo(e.salesOfficerId);
+        g.territoryIds.add(t.id);
+        g.territoryNames.add(stripInternalEntityCode(t.name) || t.name);
+        if (t.zoneId) g.zoneIds.add(t.zoneId);
+        if (t.zone?.name) g.zoneNames.add(stripInternalEntityCode(t.zone.name) || t.zone.name);
+        if (t.zone?.regionId) g.regionIds.add(t.zone.regionId);
+        if (t.zone?.region?.name) g.regionNames.add(stripInternalEntityCode(t.zone.region.name) || t.zone.region.name);
+      }
+    }
+
+    // Group entries by officer
+    const entriesByOfficer = new Map<string, any[]>();
+    for (const e of allEntries) {
+      if (!entriesByOfficer.has(e.salesOfficerId)) entriesByOfficer.set(e.salesOfficerId, []);
+      entriesByOfficer.get(e.salesOfficerId)!.push(e);
+    }
+
+    // Filter officers by Geo-RBAC + requested Region/Zone/Territory/Officer/Search filters
+    const filterOfficerIds = Array.from(officerById.keys()).filter((oid) => {
+      if (geoScope && !geoScope.isCompanyWide) {
+        if (geoScope.roleTier === 'SALES_OFFICER' && oid !== actor?.id) return false;
+        if (geoScope.allowedOfficerIds && !geoScope.allowedOfficerIds.includes(oid)) {
+          const g = officerGeoMap.get(oid);
+          const inAllowedRegion = g && geoScope.allowedRegionIds?.some((rid) => g.regionIds.has(rid));
+          const inAllowedTerr = g && geoScope.allowedTerritoryIds?.some((tid) => g.territoryIds.has(tid));
+          if (!inAllowedRegion && !inAllowedTerr) return false;
+        }
+      }
+      if (filters?.salesOfficerId && filters.salesOfficerId !== 'ALL' && oid !== filters.salesOfficerId) {
+        return false;
+      }
+      const g = officerGeoMap.get(oid);
+      if (filters?.regionId && filters.regionId !== 'ALL' && (!g || !g.regionIds.has(filters.regionId))) {
+        return false;
+      }
+      if (filters?.zoneId && filters.zoneId !== 'ALL' && (!g || !g.zoneIds.has(filters.zoneId))) {
+        return false;
+      }
+      if (filters?.territoryId && filters.territoryId !== 'ALL' && (!g || !g.territoryIds.has(filters.territoryId))) {
+        return false;
+      }
+      if (filters?.search?.trim()) {
+        const q = filters.search.toLowerCase().trim();
+        const oMeta = officerById.get(oid);
+        const terrStr = g ? Array.from(g.territoryNames).join(' ') : oMeta?.territoryLabel || '';
+        const list = entriesByOfficer.get(oid) || [];
+        const matchesEntry = list.some(
+          (e) =>
+            String(e.dealerName || '').toLowerCase().includes(q) ||
+            String((e as any).dealerShopName || '').toLowerCase().includes(q) ||
+            String(e.prNumber || '').toLowerCase().includes(q) ||
+            String(e.referenceNumber || '').toLowerCase().includes(q) ||
+            String((e as any).schemeName || '').toLowerCase().includes(q),
+        );
+        if (
+          !String(oMeta?.name || '').toLowerCase().includes(q) &&
+          !terrStr.toLowerCase().includes(q) &&
+          !matchesEntry
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    // Fetch missing dealer shop names in bulk for legacy entries
+    const dealerIdsNeedingShop = Array.from(
+      new Set(
+        allEntries
+          .filter((e) => e.dealerId && !(e as any).dealerShopName)
+          .map((e) => e.dealerId as string),
+      ),
+    );
+    const dealerShopMap = new Map<string, string>();
+    if (dealerIdsNeedingShop.length > 0) {
+      const dlrs = await this.prisma.dealer.findMany({
+        where: { id: { in: dealerIdsNeedingShop } },
+        select: { id: true, businessName: true },
+      });
+      for (const d of dlrs) {
+        if (d.businessName) dealerShopMap.set(d.id, stripInternalEntityCode(d.businessName) || d.businessName);
+      }
+    }
+
+    const pmFilter = filters?.paymentMethod && filters.paymentMethod !== 'ALL' ? filters.paymentMethod.toUpperCase() : null;
+    const bankFilter = filters?.bankName && filters.bankName.trim() ? filters.bankName.toLowerCase().trim() : null;
+    const prStFilter = filters?.prStatus && filters.prStatus !== 'ALL' ? filters.prStatus.toUpperCase() : null;
+
+    const officerSections: any[] = [];
+    let gOpening = new Decimal(0);
+    let gPayments = new Decimal(0);
+    let gPrs = new Decimal(0);
+    let gPendingPr = new Decimal(0);
+    let gApprovedPr = new Decimal(0);
+    let gRejectedPr = new Decimal(0);
+    let gReversedPr = new Decimal(0);
+    let gClosing = new Decimal(0);
+    let gPendingCount = 0;
+    let gApprovedCount = 0;
+    let gRejectedCount = 0;
+    let gReversedCount = 0;
+
+    for (const oid of filterOfficerIds) {
+      const meta = officerById.get(oid)!;
+      const geo = officerGeoMap.get(oid);
+      const list = [...(entriesByOfficer.get(oid) || [])];
+
+      list.sort((a, b) => {
+        const da = new Date(a.entryDate).getTime();
+        const db = new Date(b.entryDate).getTime();
+        if (da !== db) return da - db;
+        const rankA = a.entryType === 'OPENING_BALANCE' ? 0 : 1;
+        const rankB = b.entryType === 'OPENING_BALANCE' ? 0 : 1;
+        if (rankA !== rankB) return rankA - rankB;
+        const ca = new Date(a.createdAt).getTime();
+        const cb = new Date(b.createdAt).getTime();
+        if (ca !== cb) return ca - cb;
+        return String(a.id).localeCompare(String(b.id));
+      });
+
+      let runningDec = new Decimal(0);
+      let openingDec = new Decimal(0);
+      let periodPaymentsDec = new Decimal(0);
+      let periodPrsDec = new Decimal(0);
+      let pendingPrDec = new Decimal(0);
+      let approvedPrDec = new Decimal(0);
+      let rejectedPrDec = new Decimal(0);
+      let reversedPrDec = new Decimal(0);
+      let pendingPrCount = 0;
+      let approvedPrCount = 0;
+      let rejectedPrCount = 0;
+      let reversedPrCount = 0;
+      const rows: any[] = [];
+
+      for (const e of list) {
+        const dt = new Date(e.entryDate);
+        const excluded = e.entryType === 'PR' && isReconciliationPrExcluded((e as any).prStatus);
+        const normSt = e.entryType === 'PR' ? normalizeReconciliationPrStatus((e as any).prStatus, e.sourceType) : null;
+        const recv = new Decimal(e.receivedAmount?.toString() ?? '0');
+        const rawPr = new Decimal(e.prAmount?.toString() ?? '0');
+        const effPr = excluded ? new Decimal(0) : rawPr;
+
+        runningDec = runningDec.plus(recv).minus(effPr).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+        if (startBound && dt < startBound) {
+          openingDec = runningDec;
+          continue;
+        }
+        if (endBound && dt > endBound) {
+          continue;
+        }
+
+        if (e.entryType === 'OPENING_BALANCE') {
+          openingDec = openingDec.plus(recv).minus(effPr);
+          continue;
+        }
+
+        // Row-level display/report filters
+        if (pmFilter && String(e.paymentMethod || '').toUpperCase() !== pmFilter) {
+          continue;
+        }
+        if (bankFilter) {
+          const bHay = `${e.bankName || ''} ${e.paymentMethod === 'CASH' ? 'cash' : ''}`.toLowerCase();
+          if (!bHay.includes(bankFilter)) continue;
+        }
+        if (prStFilter) {
+          if (e.entryType !== 'PR') continue;
+          const st = String(normSt || 'MANUAL').toUpperCase();
+          if ((prStFilter === 'APPROVED' || prStFilter === 'POSTED') && st !== 'POSTED' && st !== 'APPROVED') continue;
+          else if ((prStFilter === 'PENDING' || prStFilter === 'PENDING_APPROVAL') && st !== 'PENDING_APPROVAL' && st !== 'DRAFT') continue;
+          else if (!['APPROVED', 'POSTED', 'PENDING', 'PENDING_APPROVAL'].includes(prStFilter) && st !== prStFilter) continue;
+        }
+
+        if (e.entryType === 'PAYMENT') {
+          periodPaymentsDec = periodPaymentsDec.plus(recv);
+        } else if (e.entryType === 'PR') {
+          if (normSt === 'REJECTED') {
+            rejectedPrDec = rejectedPrDec.plus(rawPr);
+            rejectedPrCount++;
+          } else if (normSt === 'REVERSED' || normSt === 'CANCELLED') {
+            reversedPrDec = reversedPrDec.plus(rawPr);
+            reversedPrCount++;
+          } else {
+            periodPrsDec = periodPrsDec.plus(rawPr);
+            if (normSt === 'PENDING_APPROVAL' || normSt === 'DRAFT') {
+              pendingPrDec = pendingPrDec.plus(rawPr);
+              pendingPrCount++;
+            } else {
+              approvedPrDec = approvedPrDec.plus(rawPr);
+              approvedPrCount++;
+            }
+          }
+        }
+
+        const shopName =
+          ((e as any).dealerShopName ? stripInternalEntityCode((e as any).dealerShopName) || (e as any).dealerShopName : null) ||
+          (e.dealerId ? dealerShopMap.get(e.dealerId) || null : null);
+
+        rows.push({
+          id: e.id,
+          entryType: e.entryType,
+          entryDate: e.entryDate.toISOString(),
+          receiptDate: e.entryDate.toISOString(),
+          prIssueDate: e.prIssueDate ? e.prIssueDate.toISOString() : null,
+          paymentMethod: e.paymentMethod || null,
+          bankName: e.bankName || (e.paymentMethod === 'CASH' ? 'Cash' : null),
+          referenceNumber: e.referenceNumber || null,
+          receivedAmount: Number(recv.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+          prNumber: e.prNumber || null,
+          dealerId: e.dealerId || null,
+          dealerName: e.dealerName ? stripInternalEntityCode(e.dealerName) || e.dealerName : null,
+          dealerShopName: shopName,
+          schemeId: (e as any).schemeId || null,
+          schemeName: (e as any).schemeName || null,
+          prAmount: Number(rawPr.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+          prStatus: normSt,
+          isExcludedFromTotals: excluded,
+          runningBalance: Number(runningDec.toFixed(2)),
+          remarks: e.remarks || null,
+          sourceType: e.sourceType,
+          sourceProvisionalReceiptId: (e as any).sourceProvisionalReceiptId || null,
+          reconciliationMatchStatus: (e as any).reconciliationMatchStatus || null,
+        });
+      }
+
+      const closingDec = openingDec.plus(periodPaymentsDec).minus(periodPrsDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      const statusInfo = classifyReconciliationBalance(closingDec);
+
+      // In consolidated mode, include officers with activity OR non-zero balance (or always if explicitly selected)
+      const isExplicitOfficer = Boolean(filters?.salesOfficerId && filters.salesOfficerId !== 'ALL');
+      if (!isExplicitOfficer && rows.length === 0 && openingDec.equals(0) && closingDec.equals(0)) {
+        continue;
+      }
+
+      gOpening = gOpening.plus(openingDec);
+      gPayments = gPayments.plus(periodPaymentsDec);
+      gPrs = gPrs.plus(periodPrsDec);
+      gPendingPr = gPendingPr.plus(pendingPrDec);
+      gApprovedPr = gApprovedPr.plus(approvedPrDec);
+      gRejectedPr = gRejectedPr.plus(rejectedPrDec);
+      gReversedPr = gReversedPr.plus(reversedPrDec);
+      gClosing = gClosing.plus(closingDec);
+      gPendingCount += pendingPrCount;
+      gApprovedCount += approvedPrCount;
+      gRejectedCount += rejectedPrCount;
+      gReversedCount += reversedPrCount;
+
+      officerSections.push({
+        salesOfficerId: oid,
+        salesOfficerName: meta.name,
+        phone: meta.phone,
+        regionName: geo && geo.regionNames.size > 0 ? Array.from(geo.regionNames).join(', ') : '—',
+        zoneName: geo && geo.zoneNames.size > 0 ? Array.from(geo.zoneNames).join(', ') : '—',
+        territoryName: geo && geo.territoryNames.size > 0 ? Array.from(geo.territoryNames).join(', ') : meta.territoryLabel,
+        openingBalance: Number(openingDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        totalPaymentsReceived: Number(periodPaymentsDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        totalPrsSubmitted: Number(periodPrsDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        pendingPrAmount: Number(pendingPrDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        pendingPrCount,
+        approvedPrAmount: Number(approvedPrDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        approvedPrCount,
+        rejectedPrAmount: Number(rejectedPrDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        rejectedPrCount,
+        reversedPrAmount: Number(reversedPrDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        reversedPrCount,
+        totalPendingPrBalance: Number(closingDec.toFixed(2)),
+        closingBalance: Number(closingDec.toFixed(2)),
+        status: statusInfo.status,
+        statusLabel: statusInfo.label,
+        entries: rows,
+      });
+    }
+
+    officerSections.sort((a, b) => a.salesOfficerName.localeCompare(b.salesOfficerName));
+
+    const periodLabel =
+      preset === 'TODAY'
+        ? `Today (${effStartDate})`
+        : preset === 'YESTERDAY'
+        ? `Yesterday (${effStartDate})`
+        : effStartDate && effEndDate
+        ? `${effStartDate} to ${effEndDate}`
+        : effStartDate
+        ? `From ${effStartDate}`
+        : effEndDate
+        ? `Up to ${effEndDate}`
+        : 'All Historical Records';
+
+    const appliedFilters: Array<{ label: string; value: string }> = [{ label: 'Period', value: periodLabel }];
+    if (filters?.regionId && filters.regionId !== 'ALL') {
+      const r = regions.find((x) => x.id === filters.regionId);
+      if (r) appliedFilters.push({ label: 'Region', value: stripInternalEntityCode(r.name) || r.name });
+    }
+    if (filters?.zoneId && filters.zoneId !== 'ALL') {
+      const z = zones.find((x) => x.id === filters.zoneId);
+      if (z) appliedFilters.push({ label: 'Zone', value: stripInternalEntityCode(z.name) || z.name });
+    }
+    if (filters?.territoryId && filters.territoryId !== 'ALL') {
+      const t = territories.find((x) => x.id === filters.territoryId);
+      if (t) appliedFilters.push({ label: 'Territory', value: stripInternalEntityCode(t.name) || t.name });
+    }
+    if (filters?.salesOfficerId && filters.salesOfficerId !== 'ALL') {
+      const o = officerById.get(filters.salesOfficerId);
+      if (o) appliedFilters.push({ label: 'Sales Officer', value: o.name });
+    }
+    if (pmFilter) appliedFilters.push({ label: 'Payment Method', value: pmFilter });
+    if (bankFilter) appliedFilters.push({ label: 'Bank', value: filters?.bankName || '' });
+    if (prStFilter) appliedFilters.push({ label: 'PR Status', value: prStFilter });
+
+    return {
+      company: {
+        id: company.id,
+        name: companyFull?.name || company.name,
+        legalName: companyFull?.legalName || company.name,
+        logoUrl: companyFull?.logoUrl || null,
+      },
+      mode: filters?.salesOfficerId && filters.salesOfficerId !== 'ALL' ? 'INDIVIDUAL' : 'CONSOLIDATED',
+      datePreset: preset,
+      period: {
+        startDate: effStartDate || null,
+        endDate: effEndDate || null,
+        label: periodLabel,
+      },
+      appliedFilters,
+      generatedAt: new Date().toISOString(),
+      filterOptions: {
+        regions: regions.map((r) => ({ id: r.id, name: stripInternalEntityCode(r.name) || r.name })),
+        zones: zones
+          .filter((z) => !filters?.regionId || filters.regionId === 'ALL' || z.regionId === filters.regionId)
+          .map((z) => ({ id: z.id, name: stripInternalEntityCode(z.name) || z.name, regionId: z.regionId })),
+        territories: territories
+          .filter(
+            (t) =>
+              (!filters?.zoneId || filters.zoneId === 'ALL' || t.zoneId === filters.zoneId) &&
+              (!filters?.regionId || filters.regionId === 'ALL' || t.zone?.regionId === filters.regionId),
+          )
+          .map((t) => ({ id: t.id, name: stripInternalEntityCode(t.name) || t.name, zoneId: t.zoneId })),
+        officers: Array.from(officerById.values()).sort((a, b) => a.name.localeCompare(b.name)),
+        banks: Array.from(
+          new Set([
+            ...banks.map((b) => b.bankName).filter(Boolean),
+            ...allEntries.map((e) => e.bankName).filter((b): b is string => Boolean(b && b !== 'Cash')),
+          ]),
+        ).sort(),
+        paymentMethods: ['CASH', 'BANK', 'CHEQUE', 'DD', 'ONLINE', 'OTHER'],
+        prStatuses: ['PENDING_APPROVAL', 'POSTED', 'REJECTED', 'REVERSED', 'MANUAL'],
+      },
+      grandTotals: {
+        officerCount: officerSections.length,
+        openingBalance: Number(gOpening.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        totalPaymentsReceived: Number(gPayments.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        totalPrsSubmitted: Number(gPrs.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        pendingPrAmount: Number(gPendingPr.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        pendingPrCount: gPendingCount,
+        approvedPrAmount: Number(gApprovedPr.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        approvedPrCount: gApprovedCount,
+        rejectedPrAmount: Number(gRejectedPr.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        rejectedPrCount: gRejectedCount,
+        reversedPrAmount: Number(gReversedPr.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+        reversedPrCount: gReversedCount,
+        closingBalance: Number(gClosing.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)),
+      },
+      officers: officerSections,
     };
   }
 }

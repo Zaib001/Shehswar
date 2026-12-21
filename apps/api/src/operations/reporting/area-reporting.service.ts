@@ -765,7 +765,10 @@ export class AreaReportingService {
           regionName: stripInternalEntityCode(d.territory?.zone?.region?.name) || '',
           searchTerms: `${d.code} ${d.name} ${d.address || ''} ${d.territory?.name || ''}`,
         })),
-      schemes: Array.from(schemeMap.values()).sort((a, b) => a.code.localeCompare(b.code)),
+      schemes: [
+        ...Array.from(schemeMap.values()).sort((a, b) => a.code.localeCompare(b.code)),
+        { code: 'UNASSIGNED', name: 'Unassigned / Unallocated' },
+      ],
       products: productsRaw.map((p) => ({
         id: p.id,
         name: stripInternalEntityCode(p.productName) || p.productName,
@@ -1641,26 +1644,41 @@ export class AreaReportingService {
       if (!officerNameMap.has(e.id)) officerNameMap.set(e.id, stripInternalEntityCode(`${e.firstName} ${e.lastName}`.trim()));
     });
 
-    // Known company scheme codes to check explicit remarks references without ever guessing
+    // Known company scheme codes to resolve schemeId/schemeName and explicit remarks references without ever guessing
     const knownSchemes = await this.prisma.pricingScheme.findMany({
       where: { ...compWhere },
-      select: { shortCode: true, code: true },
+      select: { id: true, shortCode: true, code: true, name: true },
     });
+    const schemeById = new Map<string, string>();
     const knownSchemeTokens = new Set<string>(['CA', 'ABC', 'SR', 'NNR', 'SS', 'DB2']);
     knownSchemes.forEach((s) => {
+      const displayCode = (s.shortCode || s.code || s.name || '').trim().toUpperCase();
+      if (s.id && displayCode) schemeById.set(s.id, displayCode);
       if (s.shortCode) knownSchemeTokens.add(s.shortCode.trim().toUpperCase());
       if (s.code && s.code.length <= 12) knownSchemeTokens.add(s.code.trim().toUpperCase());
     });
 
-    const extractExplicitScheme = (remarks?: string | null): string => {
-      const txt = String(remarks || '').trim();
-      if (!txt) return 'Unallocated';
-      const explicitMatch = txt.match(/\bscheme\s*[:=-]?\s*([A-Z0-9_-]{2,12})\b/i);
-      if (explicitMatch && explicitMatch[1]) {
-        const tok = explicitMatch[1].toUpperCase();
-        if (knownSchemeTokens.has(tok)) return tok;
+    const extractExplicitScheme = (pr: any): string => {
+      // 1. Authoritative PR scheme snapshot / schemeId first
+      const rawName = String(pr?.schemeName || '').trim();
+      if (rawName) {
+        const dashSplit = rawName.split(/\s*[—–-]\s*/)[0]?.trim();
+        if (dashSplit && dashSplit.length <= 24) return dashSplit.toUpperCase();
+        return rawName;
       }
-      return 'Unallocated';
+      if (pr?.schemeId && schemeById.has(pr.schemeId)) {
+        return schemeById.get(pr.schemeId)!;
+      }
+      // 2. Fallback to explicit scheme tag in remarks
+      const txt = String(pr?.remarks || '').trim();
+      if (txt) {
+        const explicitMatch = txt.match(/\bscheme\s*[:=-]?\s*([A-Z0-9_-]{2,12})\b/i);
+        if (explicitMatch && explicitMatch[1]) {
+          const tok = explicitMatch[1].toUpperCase();
+          if (knownSchemeTokens.has(tok)) return tok;
+        }
+      }
+      return 'Unassigned';
     };
 
     const parsePrSerial = (prNum: string): number | null => {
@@ -1718,14 +1736,17 @@ export class AreaReportingService {
           }
         }
 
-        const scheme = extractExplicitScheme(pr.remarks);
+        const scheme = extractExplicitScheme(pr);
+        const schemeDisplay = (pr as any).schemeName || scheme;
 
         return {
           id: pr.id,
           prNumber: pr.prNumber,
           receiptDate: pr.receiptDate.toISOString(),
+          issueDate: pr.issueDate ? pr.issueDate.toISOString() : pr.receiptDate.toISOString(),
           dealerId,
           dealerName: dMeta?.name || stripInternalEntityCode(pr.dealer?.name || pr.receivedFrom) || 'Party',
+          dealerShopName: dMeta?.businessName || '—',
           territoryName: dMeta?.territoryName || '—',
           zoneName: dMeta?.zoneName || '—',
           regionName: dMeta?.regionName || '—',
@@ -1734,6 +1755,7 @@ export class AreaReportingService {
             dMeta?.salesOfficerName ||
             'Unassigned',
           scheme,
+          schemeDisplay,
           paymentMethod: method,
           bankName: pr.bankAccount?.bankName || pr.bankName || (method === 'CASH' ? 'Cash' : '—'),
           amount: totalAmt,
@@ -1743,7 +1765,15 @@ export class AreaReportingService {
           remarks: formatHistoricalRemark(pr.remarks, '—'),
         };
       })
-      .filter((p) => !schemeFilterSet || schemeFilterSet.has(p.scheme.toUpperCase()));
+      .filter((p) => {
+        if (!schemeFilterSet) return true;
+        const scUp = p.scheme.toUpperCase();
+        if (schemeFilterSet.has(scUp)) return true;
+        if ((scUp === 'UNASSIGNED' || scUp === 'UNALLOCATED') && (schemeFilterSet.has('UNASSIGNED') || schemeFilterSet.has('UNALLOCATED'))) {
+          return true;
+        }
+        return false;
+      });
 
     const sumAmount = roundMoney(normalizedPrs.reduce((s, p) => s + p.amount, 0));
     const sumActual = roundMoney(normalizedPrs.reduce((s, p) => s + p.actualCollection, 0));
@@ -3965,8 +3995,74 @@ export class AreaReportingService {
       }
     }
 
-    // Allocate dealer actual collections proportionally across their active schemes with ZERO double-counting:
-    // Sum(allocated across schemes for dealer D) === Exact dealer collection (any excess goes to 'Unallocated').
+    // Fetch explicitly scheme-tagged posted Provisional Receipts so scheme-wise collections reflect
+    // authoritative PR scheme allocations FIRST (with zero double-counting against total dealer collections).
+    const compWherePr = ctx.isAllCompanies ? {} : { companyId: ctx.companyId };
+    const [taggedPrs, allCompanySchemes] = await Promise.all([
+      ctx.dealerIds.length > 0
+        ? this.prisma.provisionalReceipt.findMany({
+            where: {
+              ...compWherePr,
+              status: 'POSTED',
+              partyDealerId: { in: ctx.dealerIds },
+              ...(ctx.fromDate || ctx.toDate
+                ? {
+                    receiptDate: {
+                      ...(ctx.fromDate ? { gte: ctx.fromDate } : {}),
+                      ...(ctx.toDate ? { lte: ctx.toDate } : {}),
+                    },
+                  }
+                : {}),
+              OR: [{ schemeId: { not: null } }, { schemeName: { not: null } }],
+            },
+            include: { products: true },
+          })
+        : [],
+      this.prisma.pricingScheme.findMany({
+        where: { ...compWherePr },
+        select: { id: true, shortCode: true, code: true, name: true },
+      }),
+    ]);
+
+    const schemeCodeById = new Map<string, string>();
+    for (const s of allCompanySchemes) {
+      const code = normalizeSchemeCode(s.shortCode || s.code || s.name);
+      if (s.id && code) schemeCodeById.set(s.id, code);
+    }
+
+    // Per-dealer explicit scheme collection map: dealerId -> (schemeCode -> explicitCollectionAmount)
+    const explicitDealerSchemeColl = new Map<string, Map<string, number>>();
+    for (const pr of taggedPrs) {
+      if (!pr.partyDealerId) continue;
+      const method = String(pr.paymentMethod || 'CASH').toUpperCase();
+      if (method === 'OTHER') continue;
+      const expenseTotal = roundMoney(
+        (pr.products || [])
+          .filter((p) => String(p.packSize || '').toUpperCase() === 'EXPENSE')
+          .reduce((s, p) => s + Number(p.amount || 0), 0),
+      );
+      const eligible = roundMoney(Math.max(0, Number(pr.totalAmount || 0) - expenseTotal));
+      if (eligible <= 0) continue;
+
+      const rawName = String((pr as any).schemeName || '').trim();
+      const dashPrefix = rawName ? rawName.split(/\s*[—–-]\s*/)[0]?.trim() : '';
+      const resolvedSc =
+        normalizeSchemeCode(
+          ((pr as any).schemeId ? schemeCodeById.get((pr as any).schemeId) : '') || dashPrefix || rawName,
+        ) || 'Unallocated';
+
+      let dm = explicitDealerSchemeColl.get(pr.partyDealerId);
+      if (!dm) {
+        dm = new Map();
+        explicitDealerSchemeColl.set(pr.partyDealerId, dm);
+      }
+      dm.set(resolvedSc, roundMoney((dm.get(resolvedSc) || 0) + eligible));
+    }
+
+    // Allocate dealer actual collections:
+    // 1. Explicitly scheme-tagged PR collections go directly to their designated scheme.
+    // 2. Remaining untagged collections are allocated proportionally across invoice schemes (or 'Unallocated').
+    // Guarantee: Sum(allocated across all schemes for dealer D) === Exact dealer collection (ZERO double counting).
     const schemeTotals = new Map<
       string,
       {
@@ -3990,9 +4086,14 @@ export class AreaReportingService {
     };
 
     for (const d of ctx.dealers) {
-      const dm = dealerSchemeSales.get(d.id);
+      const dm = dealerSchemeSales.get(d.id) || new Map<string, { sales: number; returns: number }>();
+      const expMap = explicitDealerSchemeColl.get(d.id) || new Map<string, number>();
       const dColl = roundMoney(collections.byDealerId.get(d.id) || 0);
-      if (!dm || dm.size === 0) {
+
+      // Union of schemes from sales/returns AND explicitly scheme-tagged PRs
+      const allDealerSchemes = Array.from(new Set([...dm.keys(), ...expMap.keys()]));
+
+      if (allDealerSchemes.length === 0) {
         if (dColl > 0) {
           const unalloc = ensureScheme('Unallocated');
           unalloc.collection = roundMoney(unalloc.collection + dColl);
@@ -4011,45 +4112,85 @@ export class AreaReportingService {
         continue;
       }
 
-      const entries = Array.from(dm.entries());
-      const positiveNetSum = entries.reduce((s, [, v]) => s + Math.max(0, v.sales - v.returns), 0);
-      let allocatedCollSoFar = 0;
+      // Cap explicit tagged sum to dealer's total authoritative collection so we never over-count
+      const rawExplicitTotal = roundMoney(Array.from(expMap.values()).reduce((s, v) => s + v, 0));
+      const explicitScale = rawExplicitTotal > dColl && rawExplicitTotal > 0 ? dColl / rawExplicitTotal : 1;
+      const usedExplicitTotal = roundMoney(Math.min(dColl, rawExplicitTotal));
+      const remainingUntaggedColl = roundMoney(Math.max(0, dColl - usedExplicitTotal));
 
-      entries.forEach(([sc, v], idx) => {
-        const netSales = roundMoney(v.sales - v.returns);
-        let shareColl = 0;
-        if (dColl > 0 && positiveNetSum > 0) {
-          if (idx === entries.length - 1) {
-            shareColl = roundMoney(Math.max(0, dColl - allocatedCollSoFar));
+      const salesEntries = allDealerSchemes.map((sc) => ({
+        sc,
+        sales: dm.get(sc)?.sales || 0,
+        returns: dm.get(sc)?.returns || 0,
+        explicitColl: roundMoney((expMap.get(sc) || 0) * explicitScale),
+      }));
+      const positiveNetSum = salesEntries.reduce((s, e) => s + Math.max(0, e.sales - e.returns), 0);
+      let remainingAllocatedSoFar = 0;
+      const positiveIndices = salesEntries
+        .map((e, i) => (Math.max(0, e.sales - e.returns) > 0 ? i : -1))
+        .filter((i) => i >= 0);
+      const lastPositiveIdx = positiveIndices.length > 0 ? positiveIndices[positiveIndices.length - 1] : -1;
+
+      salesEntries.forEach((entry, idx) => {
+        const netSales = roundMoney(entry.sales - entry.returns);
+        let untaggedShare = 0;
+        if (remainingUntaggedColl > 0 && positiveNetSum > 0 && netSales > 0) {
+          if (idx === lastPositiveIdx) {
+            untaggedShare = roundMoney(Math.max(0, remainingUntaggedColl - remainingAllocatedSoFar));
           } else {
-            shareColl = roundMoney((Math.max(0, netSales) / positiveNetSum) * dColl);
-            allocatedCollSoFar = roundMoney(allocatedCollSoFar + shareColl);
+            untaggedShare = roundMoney((netSales / positiveNetSum) * remainingUntaggedColl);
+            remainingAllocatedSoFar = roundMoney(remainingAllocatedSoFar + untaggedShare);
           }
         }
-        const out = roundMoney(netSales - shareColl);
-        const b = ensureScheme(sc);
-        b.grossSales = roundMoney(b.grossSales + v.sales);
-        b.returns = roundMoney(b.returns + v.returns);
+        const totalShareColl = roundMoney(entry.explicitColl + untaggedShare);
+        const out = roundMoney(netSales - totalShareColl);
+        const b = ensureScheme(entry.sc);
+        b.grossSales = roundMoney(b.grossSales + entry.sales);
+        b.returns = roundMoney(b.returns + entry.returns);
         b.netSales = roundMoney(b.netSales + netSales);
-        b.collection = roundMoney(b.collection + shareColl);
+        b.collection = roundMoney(b.collection + totalShareColl);
         b.outstanding = roundMoney(b.outstanding + out);
         b.parties.push({
           dealerId: d.id,
           dealerName: d.name,
           territoryName: d.territoryName,
-          sales: v.sales,
-          returns: v.returns,
+          sales: entry.sales,
+          returns: entry.returns,
           netSales,
-          collection: shareColl,
+          collection: totalShareColl,
           outstanding: out,
-          recoveryPercent: computeCollectionPercent(shareColl, netSales),
+          recoveryPercent: computeCollectionPercent(totalShareColl, netSales),
         });
       });
+
+      // If dealer had remaining untagged collection with zero positive scheme sales, place in 'Unallocated'
+      if (remainingUntaggedColl > 0 && positiveNetSum <= 0) {
+        const unalloc = ensureScheme('Unallocated');
+        unalloc.collection = roundMoney(unalloc.collection + remainingUntaggedColl);
+        unalloc.outstanding = roundMoney(unalloc.outstanding - remainingUntaggedColl);
+        unalloc.parties.push({
+          dealerId: d.id,
+          dealerName: d.name,
+          territoryName: d.territoryName,
+          sales: 0,
+          returns: 0,
+          netSales: 0,
+          collection: remainingUntaggedColl,
+          outstanding: roundMoney(-remainingUntaggedColl),
+          recoveryPercent: 0,
+        });
+      }
     }
 
-    const filteredBuckets = Array.from(schemeTotals.values()).filter(
-      (b) => !schemeFilterSet || schemeFilterSet.has(b.scheme.toUpperCase()),
-    );
+    const filteredBuckets = Array.from(schemeTotals.values()).filter((b) => {
+      if (!schemeFilterSet) return true;
+      const up = b.scheme.toUpperCase();
+      if (schemeFilterSet.has(up)) return true;
+      if ((up === 'UNALLOCATED' || up === 'UNASSIGNED') && (schemeFilterSet.has('UNALLOCATED') || schemeFilterSet.has('UNASSIGNED'))) {
+        return true;
+      }
+      return false;
+    });
 
     const sumSales = roundMoney(filteredBuckets.reduce((s, b) => s + b.grossSales, 0));
     const sumRet = roundMoney(filteredBuckets.reduce((s, b) => s + b.returns, 0));
