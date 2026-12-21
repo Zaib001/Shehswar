@@ -15,6 +15,7 @@ import {
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
 import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
+import { GeoScopeService } from '../../core/security/geo-scope.service';
 import {
   FinancialTransactionsService,
   CreateFinancialTransactionDto,
@@ -26,7 +27,10 @@ import {
 @UseGuards(JwtAuthGuard)
 @Controller('api/v1/financial-transactions')
 export class FinancialTransactionsController {
-  constructor(private readonly service: FinancialTransactionsService) {}
+  constructor(
+    private readonly service: FinancialTransactionsService,
+    private readonly geoScope: GeoScopeService,
+  ) {}
 
   @Get('bank-accounts')
   @RequireAnyPermission('accounting:view', 'collection:view', 'provisional_receipt:view')
@@ -39,12 +43,14 @@ export class FinancialTransactionsController {
   @RequirePermissions('accounting:create')
   @ApiOperation({ summary: 'Create new dynamic Bank Account' })
   async createBankAccount(@Body() dto: CreateBankAccountDto, @Req() req: any) {
+    this.geoScope.assertFinancialMutationAllowed(req.user, 'create bank accounts');
     const orgId = req.user?.organizationId || req.user?.orgId;
     const userId = req.user?.id;
     return this.service.createBankAccount(orgId, dto, userId);
   }
 
   @Get('bank-accounts/:id/ledger')
+  @RequireAnyPermission('accounting:view', 'collection:view', 'report:view')
   @ApiOperation({ summary: 'Bank Account Drill-Down Transaction Ledger with Running Balance' })
   async getBankAccountLedger(
     @Param('id') id: string,
@@ -80,6 +86,7 @@ export class FinancialTransactionsController {
   }
 
   @Get()
+  @RequireAnyPermission('accounting:view', 'collection:view', 'report:view')
   @ApiOperation({ summary: 'List financial transactions with filters' })
   async getTransactions(
     @Query('companyId') companyId?: string,
@@ -149,6 +156,7 @@ export class FinancialTransactionsController {
   @RequireAnyPermission('accounting:create', 'collection:create')
   @ApiOperation({ summary: 'Record Cash Receipt (Debit Cash 101000, Credit Contra Account)' })
   async createCashReceipt(@Body() dto: Omit<CreateFinancialTransactionDto, 'transactionType'>, @Req() req: any) {
+    this.geoScope.assertFinancialMutationAllowed(req.user, 'post direct cash receipts');
     const orgId = req.user?.organizationId || req.user?.orgId;
     const userId = req.user?.id;
     const resolvedCompanyId = dto.companyId || req.user?.companyId || req.headers?.['x-company-id'];
@@ -163,6 +171,7 @@ export class FinancialTransactionsController {
   @RequirePermissions('accounting:create')
   @ApiOperation({ summary: 'Record Cash Payment (Debit Contra Account, Credit Cash 101000)' })
   async createCashPayment(@Body() dto: Omit<CreateFinancialTransactionDto, 'transactionType'>, @Req() req: any) {
+    this.geoScope.assertFinancialMutationAllowed(req.user, 'post cash payments');
     const orgId = req.user?.organizationId || req.user?.orgId;
     const userId = req.user?.id;
     const resolvedCompanyId = dto.companyId || req.user?.companyId || req.headers?.['x-company-id'];
@@ -177,6 +186,7 @@ export class FinancialTransactionsController {
   @RequireAnyPermission('accounting:create', 'collection:create')
   @ApiOperation({ summary: 'Record Bank Receipt (Debit Bank 102000, Credit Contra Account)' })
   async createBankReceipt(@Body() dto: Omit<CreateFinancialTransactionDto, 'transactionType'>, @Req() req: any) {
+    this.geoScope.assertFinancialMutationAllowed(req.user, 'post direct bank receipts');
     const orgId = req.user?.organizationId || req.user?.orgId;
     const userId = req.user?.id;
     const resolvedCompanyId = dto.companyId || req.user?.companyId || req.headers?.['x-company-id'];
@@ -191,6 +201,7 @@ export class FinancialTransactionsController {
   @RequirePermissions('accounting:create')
   @ApiOperation({ summary: 'Record Bank Payment (Debit Contra Account, Credit Bank 102000)' })
   async createBankPayment(@Body() dto: Omit<CreateFinancialTransactionDto, 'transactionType'>, @Req() req: any) {
+    this.geoScope.assertFinancialMutationAllowed(req.user, 'post bank payments');
     const orgId = req.user?.organizationId || req.user?.orgId;
     const userId = req.user?.id;
     const resolvedCompanyId = dto.companyId || req.user?.companyId || req.headers?.['x-company-id'];
@@ -205,6 +216,7 @@ export class FinancialTransactionsController {
   @RequireAnyPermission('accounting:create', 'employee_cost:create')
   @ApiOperation({ summary: 'Record Employee Salary Payment with GL Posting' })
   async createSalaryPayment(@Body() dto: any, @Req() req: any) {
+    this.geoScope.assertFinancialMutationAllowed(req.user, 'post salary payments');
     const orgId = req.user?.organizationId || req.user?.orgId;
     const userId = req.user?.id;
     return this.service.createSalaryPayment(orgId, dto, userId);
@@ -224,6 +236,7 @@ export class FinancialTransactionsController {
   @RequirePermissions('accounting:delete')
   @ApiOperation({ summary: 'Delete financial transaction, reverse GL entries, and restore party balances' })
   async deleteTransaction(@Param('id') id: string, @Req() req: any) {
+    this.geoScope.assertFinancialMutationAllowed(req.user, 'delete financial transactions');
     const actor = req.user;
     return this.service.deleteTransaction(id, actor);
   }

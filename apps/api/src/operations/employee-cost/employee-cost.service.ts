@@ -13,8 +13,9 @@
  * - Integrate with Sales Targets and Hierarchical Credit Control
  * - Multi-level aggregation: Employee -> Territory -> Zone -> Region -> Company -> Group
  */
-import { Injectable, BadRequestException, NotFoundException, Logger } from '@nestjs/common';
+import { Injectable, BadRequestException, NotFoundException, ForbiddenException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
+import { GeoScopeService } from '../../core/security/geo-scope.service';
 import { uuidv7 } from '@shehswar/shared';
 import { EmployeeCostStatus, AuthUser } from '@shehswar/types';
 import { CreditControlService } from '../credit/credit-control.service';
@@ -75,6 +76,7 @@ export class EmployeeCostService {
     private readonly prisma: PrismaService,
     private readonly creditControlService: CreditControlService,
     private readonly collectionMetrics: CollectionMetricsService,
+    private readonly geoScope?: GeoScopeService,
   ) {
     this.logger.log('EmployeeCostService initialized');
   }
@@ -1341,5 +1343,245 @@ export class EmployeeCostService {
       projectedCost: Number(a.projectedCost),
       projectedCostPercentage: Number(a.projectedCostPercentage),
     }));
+  }
+
+  /**
+   * Resolves all Employee IDs belonging to the authenticated Regional Manager's Geo-RBAC scope.
+   */
+  private async resolveAllowedEmployeeIds(scope: any, companyId?: string): Promise<string[]> {
+    if (!scope || scope.isCompanyWide) return [];
+    const allowedOfficers = scope.allowedOfficerIds || [];
+    const allowedRegions = scope.allowedRegionIds || [];
+    const allowedZones = scope.allowedZoneIds || [];
+    const allowedTerritories = scope.allowedTerritoryIds || [];
+
+    const orClauses: any[] = [];
+    if (allowedOfficers.length > 0) {
+      orClauses.push({ users: { some: { id: { in: allowedOfficers } } } });
+    }
+    if (allowedRegions.length > 0) {
+      orClauses.push({ marketAssignments: { some: { status: 'ACTIVE', regionId: { in: allowedRegions } } } });
+    }
+    if (allowedZones.length > 0) {
+      orClauses.push({ marketAssignments: { some: { status: 'ACTIVE', zoneId: { in: allowedZones } } } });
+    }
+    if (allowedTerritories.length > 0) {
+      orClauses.push({ marketAssignments: { some: { status: 'ACTIVE', territoryId: { in: allowedTerritories } } } });
+    }
+    if (orClauses.length === 0) return [];
+
+    const emps = await this.prisma.employee.findMany({
+      where: {
+        ...(companyId ? { companyId } : {}),
+        OR: orClauses,
+      },
+      select: { id: true },
+    });
+    return emps.map((e) => e.id);
+  }
+
+  /**
+   * 14. List Employee Expenses for Regional Manager & Admin Approval (Geo-RBAC enforced)
+   * Covers both GENERAL_EXPENSE (ExpenseEntry) and VEHICLE_EXPENSE (VehicleExpense).
+   */
+  async listEmployeeExpenses(
+    companyId: string | undefined,
+    actor: AuthUser,
+    statusFilter?: string,
+  ) {
+    const scope = this.geoScope ? await this.geoScope.resolveScope(actor, companyId) : null;
+    const targetCompanyId = companyId && companyId !== 'ALL' ? companyId : actor.companyId;
+    const statusList = statusFilter
+      ? statusFilter.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
+      : ['PENDING_APPROVAL'];
+
+    const allowedEmployeeIds =
+      scope && !scope.isCompanyWide
+        ? await this.resolveAllowedEmployeeIds(scope, targetCompanyId)
+        : [];
+    const allowedRegions = scope && !scope.isCompanyWide ? scope.allowedRegionIds || [] : [];
+
+    const baseWhere: any = {
+      isEmployeeCost: true,
+      ...(targetCompanyId ? { companyId: targetCompanyId } : {}),
+      ...(statusList.length > 0 && !statusList.includes('ALL')
+        ? { approvalStatus: { in: statusList } }
+        : {}),
+    };
+
+    if (scope && !scope.isCompanyWide) {
+      if (allowedEmployeeIds.length === 0 && allowedRegions.length === 0) {
+        return [];
+      }
+      baseWhere.OR = [
+        ...(allowedEmployeeIds.length > 0 ? [{ employeeId: { in: allowedEmployeeIds } }] : []),
+        ...(allowedRegions.length > 0 ? [{ regionId: { in: allowedRegions } }] : []),
+      ];
+    }
+
+    const vehicleWhere: any = {
+      isEmployeeCost: true,
+      ...(targetCompanyId ? { companyId: targetCompanyId } : {}),
+      ...(statusList.length > 0 && !statusList.includes('ALL')
+        ? { approvalStatus: { in: statusList } }
+        : {}),
+    };
+    if (scope && !scope.isCompanyWide) {
+      vehicleWhere.employeeId =
+        allowedEmployeeIds.length > 0
+          ? { in: allowedEmployeeIds }
+          : '00000000-0000-0000-0000-000000000000';
+    }
+
+    const [generalRows, vehicleRows] = await Promise.all([
+      this.prisma.expenseEntry.findMany({
+        where: baseWhere,
+        orderBy: { expenseDate: 'desc' },
+        take: 100,
+      }),
+      this.prisma.vehicleExpense.findMany({
+        where: vehicleWhere,
+        include: { vehicle: { select: { vehicleNumber: true, vehicleModel: true } } },
+        orderBy: { expenseDate: 'desc' },
+        take: 100,
+      }),
+    ]);
+
+    const empIds = Array.from(
+      new Set([
+        ...generalRows.map((g) => g.employeeId).filter(Boolean),
+        ...vehicleRows.map((v) => v.employeeId).filter(Boolean),
+      ]),
+    ) as string[];
+
+    const employees = empIds.length
+      ? await this.prisma.employee.findMany({
+          where: { id: { in: empIds } },
+          select: { id: true, firstName: true, lastName: true, email: true },
+        })
+      : [];
+    const empMap = new Map(
+      employees.map((e) => [e.id, `${e.firstName} ${e.lastName}`.trim() || e.email || 'Employee']),
+    );
+
+    const combined = [
+      ...generalRows.map((g) => ({
+        id: g.id,
+        expenseType: 'GENERAL_EXPENSE' as const,
+        voucherNumber: g.voucherNumber,
+        expenseDate: g.expenseDate,
+        employeeId: g.employeeId,
+        employeeName: (g.employeeId && empMap.get(g.employeeId)) || g.payee || 'Employee',
+        category: g.category || 'GENERAL',
+        description: g.description || '',
+        amount: Number(g.amount || 0),
+        approvalStatus: g.approvalStatus,
+        overrideReason: g.overrideReason,
+        regionId: g.regionId,
+        createdAt: g.createdAt,
+      })),
+      ...vehicleRows.map((v) => ({
+        id: v.id,
+        expenseType: 'VEHICLE_EXPENSE' as const,
+        voucherNumber: v.voucherNumber || v.id.slice(0, 8).toUpperCase(),
+        expenseDate: v.expenseDate,
+        employeeId: v.employeeId,
+        employeeName: (v.employeeId && empMap.get(v.employeeId)) || 'Employee',
+        category: v.expenseType || 'FUEL',
+        description: [v.vehicle?.vehicleNumber, v.remarks].filter(Boolean).join(' · '),
+        amount: Number(v.totalAmount || 0),
+        approvalStatus: v.approvalStatus,
+        overrideReason: v.overrideReason,
+        regionId: null,
+        createdAt: v.createdAt,
+      })),
+    ];
+
+    combined.sort((a, b) => new Date(b.expenseDate).getTime() - new Date(a.expenseDate).getTime());
+    return combined;
+  }
+
+  /**
+   * 15. Approve or Reject an Employee Expense (Regional Manager within assigned region, or Admin)
+   */
+  async approveOrRejectEmployeeExpense(
+    expenseId: string,
+    expenseType: 'GENERAL_EXPENSE' | 'VEHICLE_EXPENSE',
+    approved: boolean,
+    actor: AuthUser,
+    remarks?: string,
+  ) {
+    if (this.geoScope?.isStrictlySalesOfficer(actor)) {
+      throw new ForbiddenException('Sales Officers cannot approve or reject employee expenses.');
+    }
+    const isAuthorized = Boolean(
+      this.geoScope?.isAdminOrSuper(actor) ||
+        this.geoScope?.isRegionalOrBusinessManager(actor) ||
+        actor.permissions?.includes('employee_cost:approve'),
+    );
+    if (!isAuthorized) {
+      throw new ForbiddenException('You are not authorized to approve or reject employee expenses.');
+    }
+
+    const cleanRemarks = String(remarks || '').trim();
+    if (!approved && !cleanRemarks) {
+      throw new BadRequestException('A rejection reason is required when rejecting an employee expense.');
+    }
+
+    const isVehicle = expenseType === 'VEHICLE_EXPENSE';
+    const record: any = isVehicle
+      ? await this.prisma.vehicleExpense.findUnique({ where: { id: expenseId } })
+      : await this.prisma.expenseEntry.findUnique({ where: { id: expenseId } });
+
+    if (!record) {
+      throw new NotFoundException('Employee expense record not found.');
+    }
+
+    // Enforce company & regional Geo-RBAC for Regional Managers
+    if (this.geoScope) {
+      const scope = await this.geoScope.resolveScope(actor, record.companyId);
+      if (!scope.isCompanyWide) {
+        if (record.companyId !== actor.companyId) {
+          throw new ForbiddenException('Access denied: expense belongs to another company.');
+        }
+        const allowedEmployeeIds = await this.resolveAllowedEmployeeIds(scope, record.companyId);
+        const inEmployeeScope = record.employeeId && allowedEmployeeIds.includes(record.employeeId);
+        const inRegionScope = record.regionId && scope.allowedRegionIds?.includes(record.regionId);
+        if (!inEmployeeScope && !inRegionScope) {
+          throw new ForbiddenException(
+            'Access denied: you can only approve or reject employee expenses within your assigned region.',
+          );
+        }
+      }
+    }
+
+    if (record.approvalStatus === 'APPROVED' && approved) {
+      throw new BadRequestException('This employee expense is already approved.');
+    }
+
+    const nextStatus = approved ? 'APPROVED' : 'REJECTED';
+    const updateData = {
+      approvalStatus: nextStatus,
+      approvedById: actor.id,
+      approvedAt: new Date(),
+      overrideReason: cleanRemarks || record.overrideReason || (approved ? `Approved by ${actor.email}` : null),
+    };
+
+    const updated = isVehicle
+      ? await this.prisma.vehicleExpense.update({ where: { id: expenseId }, data: updateData })
+      : await this.prisma.expenseEntry.update({ where: { id: expenseId }, data: updateData });
+
+    this.logger.log(
+      `Employee ${expenseType} ${expenseId} ${nextStatus} by ${actor.email}`,
+    );
+    return {
+      id: updated.id,
+      expenseType,
+      approvalStatus: updated.approvalStatus,
+      approvedById: updated.approvedById,
+      approvedAt: updated.approvedAt,
+      overrideReason: updated.overrideReason,
+      amount: Number((updated as any).amount ?? (updated as any).totalAmount ?? 0),
+    };
   }
 }

@@ -21,11 +21,15 @@ import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { AuthUser } from '@shehswar/types';
 import { MarketPerformanceService, PerformanceFilter } from './market-performance.service';
+import { GeoScopeService } from '../../core/security/geo-scope.service';
 
 @Controller('api/v1/market-performance')
 @UseGuards(JwtAuthGuard)
 export class MarketPerformanceController {
-  constructor(private readonly performanceService: MarketPerformanceService) {}
+  constructor(
+    private readonly performanceService: MarketPerformanceService,
+    private readonly geoScope: GeoScopeService,
+  ) {}
 
   private resolveCompanyId(user: AuthUser, queryCompanyId?: string, headerCompanyId?: string): string {
     const canSwitchCompany = Boolean(
@@ -76,6 +80,7 @@ export class MarketPerformanceController {
     @Headers('x-company-id') headerCompanyId?: string,
   ) {
     const companyId = this.resolveCompanyId(user, filter.companyId, headerCompanyId);
+    await this.geoScope.assertRegionAccess(user, companyId, regionId);
     return this.performanceService.getRegionPerformance(companyId, regionId, filter);
   }
 
@@ -87,6 +92,7 @@ export class MarketPerformanceController {
     @Headers('x-company-id') headerCompanyId?: string,
   ) {
     const companyId = this.resolveCompanyId(user, filter.companyId, headerCompanyId);
+    await this.geoScope.assertZoneAccess(user, companyId, zoneId);
     return this.performanceService.getZonePerformance(companyId, zoneId, filter);
   }
 
@@ -98,6 +104,7 @@ export class MarketPerformanceController {
     @Headers('x-company-id') headerCompanyId?: string,
   ) {
     const companyId = this.resolveCompanyId(user, filter.companyId, headerCompanyId);
+    await this.geoScope.assertTerritoryAccess(user, companyId, territoryId);
     return this.performanceService.getTerritoryPerformance(companyId, territoryId, filter);
   }
 
@@ -109,6 +116,7 @@ export class MarketPerformanceController {
     @Headers('x-company-id') headerCompanyId?: string,
   ) {
     const companyId = this.resolveCompanyId(user, filter.companyId, headerCompanyId);
+    await this.geoScope.assertOfficerAccess(user, companyId, officerId);
     return this.performanceService.getOfficerPerformance(companyId, officerId, filter);
   }
 
@@ -120,6 +128,7 @@ export class MarketPerformanceController {
     @Headers('x-company-id') headerCompanyId?: string,
   ) {
     const companyId = this.resolveCompanyId(user, filter.companyId, headerCompanyId);
+    await this.geoScope.assertDealerAccess(user, companyId, dealerId);
     return this.performanceService.getDealerCard(companyId, dealerId, filter);
   }
 

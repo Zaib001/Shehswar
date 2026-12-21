@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
+import Link from 'next/link';
+import { ApiClient } from '../../lib/api-client';
 import { useTheme } from '../../context/theme-context';
 import { useAuth } from '../../context/auth-context';
 import { useCompany } from '../../context/company-context';
@@ -112,32 +114,39 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onToggleSidebar, onOpenCom
     }
   };
 
-  const notifications = [
-    {
-      id: 'n1',
-      title: 'QC Lab Batch Released',
-      message: 'Batch #CH-2026-09 passed purity assay (99.4%) and is cleared for dispatch.',
-      time: '12m ago',
-      unread: true,
-      category: 'QC',
-    },
-    {
-      id: 'n2',
-      title: 'Purchase Requisition Pending',
-      message: 'PR-8902 for 500 Tons Sulfuric Acid requires Executive approval.',
-      time: '1h ago',
-      unread: true,
-      category: 'Procurement',
-    },
-    {
-      id: 'n3',
-      title: 'Credit Limit Alert',
-      message: 'Dealer AgroCorp Faisalabad reached 88% credit utilization.',
-      time: '3h ago',
-      unread: false,
-      category: 'Sales',
-    },
-  ];
+  const [notifications, setNotifications] = useState<
+    Array<{ id: string; title: string; message: string; time: string; unread: boolean; category: string }>
+  >([]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    let active = true;
+    const loadNotifs = async () => {
+      try {
+        const res = await ApiClient.get<any>('/api/v1/notifications');
+        if (!active) return;
+        const rows = Array.isArray(res.data) ? res.data : [];
+        setNotifications(
+          rows.slice(0, 12).map((n: any) => ({
+            id: n.id,
+            title: n.title || 'Notification',
+            message: n.body || '',
+            time: n.createdAt ? new Date(n.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : '',
+            unread: !n.isRead,
+            category: n.category || 'SYSTEM',
+          })),
+        );
+      } catch {
+        // non-blocking
+      }
+    };
+    loadNotifs();
+    const timer = setInterval(loadNotifs, 45000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [user?.id, activeCompanyId]);
 
   const unreadCount = notifications.filter((n) => n.unread).length;
   const canSwitchCompanies = authorizedCompanies.length > 1 || user?.isSuperAdmin;
@@ -502,8 +511,25 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onToggleSidebar, onOpenCom
         </kbd>
       </button>
 
-      {/* Right Actions: Notifications, Theme, Profile */}
+      {/* Right Actions: Mobile Workspace, Notifications, Theme, Profile */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)' }}>
+        <Link
+          href="/mobile"
+          title="Open Unified Mobile Workspace (RM / Sales Officer)"
+          style={{
+            padding: '5px 10px',
+            borderRadius: '8px',
+            border: '1px solid rgba(13, 148, 136, 0.35)',
+            background: 'rgba(13, 148, 136, 0.08)',
+            color: '#0D9488',
+            fontSize: '12px',
+            fontWeight: 700,
+            textDecoration: 'none',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          Mobile View
+        </Link>
         {/* Notifications */}
         <div ref={notifRef} style={{ position: 'relative' }}>
           <button

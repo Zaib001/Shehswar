@@ -790,14 +790,20 @@ export class CreditControlService {
       },
     });
 
-    // Update sales order status to APPROVED so it can proceed to dispatch
-    await this.prisma.salesOrder.update({
-      where: { id: request.salesOrderId },
-      data: {
-        status: 'APPROVED',
-        rejectionReason: `Credit override authorized by ${actor.email}`,
-      },
-    });
+    // Release CREDIT_HOLD into the required two-stage approval queue without skipping stages
+    if (request.salesOrder?.status === 'CREDIT_HOLD') {
+      const needsRmStage = Boolean(request.salesOrder.businessManagerId && !request.salesOrder.rmApprovedById);
+      const nextStatus = needsRmStage ? 'PENDING_RM_APPROVAL' : 'PENDING_ADMIN_APPROVAL';
+      const nextStage = needsRmStage ? 'PENDING_RM' : 'PENDING_ADMIN';
+      await this.prisma.salesOrder.update({
+        where: { id: request.salesOrderId },
+        data: {
+          status: nextStatus,
+          approvalStage: nextStage,
+          rejectionReason: null,
+        },
+      });
+    }
 
     this.logger.log(`Credit override approved for Order ${request.salesOrder?.orderNumber} by ${actor.email}`);
     return updated;

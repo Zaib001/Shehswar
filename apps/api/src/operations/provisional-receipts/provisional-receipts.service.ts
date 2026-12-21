@@ -15,10 +15,15 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
 import { FinanceService } from '../finance/finance.service';
 import { DealerLedgerService } from '../ledger/dealer-ledger.service';
+import { GeoScopeService } from '../../core/security/geo-scope.service';
+import { NotificationService } from '../../platform/notifications/notification.service';
+import { AuthUser, NotificationChannel } from '@shehswar/types';
 import { v7 as uuidv7 } from 'uuid';
 import { filterDealersByFuzzyQuery } from '../sales/dealer-search.util';
 
@@ -71,10 +76,14 @@ export interface CreateProvisionalReceiptDto {
   bankName?: string;
   branchName?: string;
   bankAccountId?: string;
+  schemeId?: string;
+  schemeName?: string;
+  submittedFrom?: 'WEB' | 'MOBILE' | string;
   totalAmount?: number;
   totalAmountInWords?: string;
   remarks?: string;
   attachmentUrl?: string;
+  attachmentIds?: string[];
   products?: CreatePrProductDto[];
   allocations?: CreatePrAllocationDto[];
   autoPost?: boolean;
@@ -104,7 +113,59 @@ export class ProvisionalReceiptsService {
     private readonly prisma: PrismaService,
     private readonly financeService: FinanceService,
     private readonly dealerLedgerService: DealerLedgerService,
+    @Optional() private readonly geoScope?: GeoScopeService,
+    @Optional() private readonly notificationService?: NotificationService,
   ) {}
+
+  private async notifyPrApprovers(
+    organizationId: string,
+    companyId: string,
+    prId: string,
+    prNumber: string,
+    title: string,
+    body: string,
+  ) {
+    try {
+      if (!this.prisma?.user?.findMany || !this.notificationService?.dispatch) return;
+      const approvers = await this.prisma.user.findMany({
+        where: {
+          organizationId,
+          isActive: true,
+          OR: [
+            { isSuperAdmin: true },
+            {
+              companyId,
+              userRoles: {
+                some: {
+                  role: { code: { in: ['ROLE_SUPER_ADMIN', 'ROLE_COMPANY_ADMIN', 'ROLE_FINANCE_MGR', 'ROLE_ACCOUNTANT'] } },
+                },
+              },
+            },
+          ],
+        },
+        select: { id: true },
+        take: 15,
+      });
+      await Promise.all(
+        approvers.map((a) =>
+          this.notificationService!
+            .dispatch({
+              recipientId: a.id,
+              organizationId,
+              companyId,
+              templateCode: 'PR_PENDING_APPROVAL',
+              channel: NotificationChannel.IN_APP,
+              title,
+              body,
+              data: { prId, prNumber, category: 'COLLECTION' },
+            })
+            .catch(() => undefined),
+        ),
+      );
+    } catch {
+      // non-blocking
+    }
+  }
 
   /**
    * Helper to convert numbers to words (Pakistani Rupees convention)
@@ -140,8 +201,24 @@ export class ProvisionalReceiptsService {
     organizationId: string,
     dto: CreateProvisionalReceiptDto,
     userId?: string,
+    actor?: AuthUser,
   ) {
-    const prNumberClean = dto.prNumber.trim().toUpperCase();
+    // Enforce Geo-RBAC dealer ownership check for field users
+    if (actor && this.geoScope && dto.partyDealerId) {
+      await this.geoScope.assertDealerAccess(actor, dto.companyId, dto.partyDealerId);
+    }
+
+    // Security rule: Sales Officers & Regional Managers can NEVER self-post PRs
+    const canSelfPost = actor && this.geoScope ? this.geoScope.canApproveProvisionalReceipt(actor) : true;
+    const effectiveAutoPost = Boolean(dto.autoPost && canSelfPost);
+
+    // Auto-generate sequential PR number if blank (safe for mobile)
+    let rawPrNum = (dto.prNumber || '').trim();
+    if (!rawPrNum) {
+      const next = await this.getNextPrNumber(dto.companyId);
+      rawPrNum = next.prNumber;
+    }
+    const prNumberClean = rawPrNum.toUpperCase();
 
     // 1. Strict Duplicate Check on PR Number
     const existing = await this.prisma.provisionalReceipt.findUnique({
@@ -165,15 +242,25 @@ export class ProvisionalReceiptsService {
     let derivedTerritoryId = dto.territoryId;
 
     if (dto.partyDealerId) {
-      const dealer = await this.prisma.dealer.findUnique({
-        where: { id: dto.partyDealerId },
+      const dealer = await this.prisma.dealer.findFirst({
+        where: { id: dto.partyDealerId, companyId: dto.companyId },
         include: { territory: { include: { zone: true } } },
       });
-      if (dealer) {
-        derivedPartyCode = derivedPartyCode || dealer.code;
-        derivedTerritoryId = derivedTerritoryId || dealer.territoryId || undefined;
-        derivedRegionId = derivedRegionId || dealer.territory?.zone?.regionId || undefined;
+      if (!dealer) {
+        throw new NotFoundException('Selected dealer does not exist in the active company.');
       }
+      derivedPartyCode = derivedPartyCode || dealer.code;
+      derivedTerritoryId = derivedTerritoryId || dealer.territoryId || undefined;
+      derivedRegionId = derivedRegionId || dealer.territory?.zone?.regionId || undefined;
+    }
+
+    let resolvedSchemeName = dto.schemeName || null;
+    if (dto.schemeId && !resolvedSchemeName) {
+      const sc = await this.prisma.pricingScheme.findUnique({
+        where: { id: dto.schemeId },
+        select: { name: true, shortCode: true, code: true },
+      });
+      if (sc) resolvedSchemeName = sc.shortCode || sc.name || sc.code;
     }
 
     // 3. Process Product Lines (Backend Arithmetic Qty × Rate)
@@ -312,14 +399,33 @@ export class ProvisionalReceiptsService {
     const receiptDate = new Date(dto.receiptDate);
     const issueDate = dto.issueDate ? new Date(dto.issueDate) : receiptDate;
 
-    // Both Dealer Credit and Expense Allocation equal the total PR volume
-    const finalAllocated = totalAmount;
-    const unallocatedAmount = 0;
-    const allocationStatus = 'FULLY_ALLOCATED';
+    // Fix: Only mark FULLY_ALLOCATED when actually posted; pending PRs remain UNALLOCATED with zero ledger impact
+    const finalAllocated = effectiveAutoPost ? totalAmount : 0;
+    const unallocatedAmount = effectiveAutoPost ? 0 : totalAmount;
+    const allocationStatus = effectiveAutoPost ? 'FULLY_ALLOCATED' : 'UNALLOCATED';
+    const initialStatus = effectiveAutoPost ? 'POSTED' : 'PENDING_APPROVAL';
 
-    const initialStatus = dto.autoPost ? 'POSTED' : 'PENDING_ALLOCATION';
+    // Preserve submitted expense lines on pending PRs so Finance can review and post them upon approval
+    if (!effectiveAutoPost && expenseAllocations.length > 0) {
+      expenseAllocations.forEach((ea, idx) => {
+        processedProducts.push({
+          id: uuidv7(),
+          srNo: processedProducts.length + idx + 1,
+          finishedProductId: null,
+          productName: ea.remarks ? `${ea.expenseName} — ${ea.remarks}` : ea.expenseName,
+          packSize: 'EXPENSE',
+          quantity: 1,
+          policyRate: ea.allocatedAmount,
+          amount: ea.allocatedAmount,
+        });
+      });
+    }
 
-    return this.prisma.$transaction(async (tx) => {
+    const attachmentIds = Array.isArray(dto.attachmentIds) ? dto.attachmentIds.filter(Boolean) : [];
+    const effectiveAttachmentUrl =
+      dto.attachmentUrl || (attachmentIds.length > 0 ? `/api/v1/attachments/${attachmentIds[0]}/file` : null);
+
+    const createdPr = await this.prisma.$transaction(async (tx) => {
       // Create PR header and products
       const pr = await tx.provisionalReceipt.create({
         data: {
@@ -330,11 +436,11 @@ export class ProvisionalReceiptsService {
           receiptDate,
           issueDate,
           name: dto.name || null,
-          receivedFrom: dto.receivedFrom.trim(),
+          receivedFrom: (dto.receivedFrom || '').trim() || 'Dealer',
           partyDealerId: dto.partyDealerId || null,
           partyCode: derivedPartyCode || null,
           address: dto.address || null,
-          salesOfficerId: dto.salesOfficerId || null,
+          salesOfficerId: dto.salesOfficerId || (actor && this.geoScope?.isStrictlySalesOfficer(actor) ? actor.id : null),
           regionId: derivedRegionId || null,
           territoryId: derivedTerritoryId || null,
           paymentMethod: dto.paymentMethod,
@@ -342,6 +448,9 @@ export class ProvisionalReceiptsService {
           bankName: dto.bankName || null,
           branchName: dto.branchName || null,
           bankAccountId: dto.bankAccountId || null,
+          schemeId: dto.schemeId || null,
+          schemeName: resolvedSchemeName,
+          submittedFrom: dto.submittedFrom || 'WEB',
           totalAmount,
           totalAmountInWords,
           allocatedAmount: finalAllocated,
@@ -349,10 +458,12 @@ export class ProvisionalReceiptsService {
           allocationStatus,
           status: initialStatus,
           remarks: dto.remarks || null,
-          attachmentUrl: dto.attachmentUrl || null,
+          attachmentUrl: effectiveAttachmentUrl,
           createdById: userId || null,
-          postedById: dto.autoPost ? userId || null : null,
-          postedAt: dto.autoPost ? new Date() : null,
+          approvedById: effectiveAutoPost ? userId || null : null,
+          approvedAt: effectiveAutoPost ? new Date() : null,
+          postedById: effectiveAutoPost ? userId || null : null,
+          postedAt: effectiveAutoPost ? new Date() : null,
           products: {
             create: processedProducts,
           },
@@ -363,14 +474,32 @@ export class ProvisionalReceiptsService {
         },
       });
 
-      // Post initial Collection Clearing GL journal entry if autoPost is true and paymentMethod is NOT 'OTHER'
-      if (dto.autoPost && dto.paymentMethod !== 'OTHER') {
+      // Link any pre-uploaded persistent attachments to this PR (prevent reassigning another user's or another PR's attachment)
+      if (attachmentIds.length > 0 && (tx as any).documentAttachment?.updateMany) {
+        const isAdminLink = actor && this.geoScope ? this.geoScope.isAdminOrSuper(actor) : false;
+        await (tx as any).documentAttachment.updateMany({
+          where: {
+            id: { in: attachmentIds },
+            companyId: dto.companyId,
+            OR: [{ provisionalReceiptId: null }, { provisionalReceiptId: pr.id }],
+            ...(!isAdminLink && (actor?.id || userId) ? { uploadedById: actor?.id || userId } : {}),
+          },
+          data: {
+            entityType: 'PROVISIONAL_RECEIPT',
+            entityId: pr.id,
+            provisionalReceiptId: pr.id,
+          },
+        });
+      }
+
+      // Post initial Collection Clearing GL journal entry ONLY if effectiveAutoPost is true and paymentMethod is NOT 'OTHER'
+      if (effectiveAutoPost && dto.paymentMethod !== 'OTHER') {
         await this.postInitialReceiptAccounting(tx, organizationId, pr, userId);
       }
 
-      // If initial dealer allocations were provided and autoPost is true, post them to Dealer Ledger
+      // If initial dealer allocations were provided and effectiveAutoPost is true, post them to Dealer Ledger
       let firstDealerJournalId: string | null = null;
-      if (dto.autoPost && dealerAllocations.length > 0) {
+      if (effectiveAutoPost && dealerAllocations.length > 0) {
         for (const alloc of dealerAllocations) {
           const allocRecord = await this.executeDealerAllocation(
             tx,
@@ -385,8 +514,8 @@ export class ProvisionalReceiptsService {
         }
       }
 
-      // If initial expense allocations were provided and autoPost is true, post them to Expense Ledger
-      if (dto.autoPost && expenseAllocations.length > 0) {
+      // If initial expense allocations were provided and effectiveAutoPost is true, post them to Expense Ledger
+      if (effectiveAutoPost && expenseAllocations.length > 0) {
         for (const alloc of expenseAllocations) {
           await this.executeExpenseAllocation(
             tx,
@@ -398,7 +527,7 @@ export class ProvisionalReceiptsService {
         }
       }
 
-      if (dto.autoPost && dto.paymentMethod === 'OTHER' && firstDealerJournalId) {
+      if (effectiveAutoPost && dto.paymentMethod === 'OTHER' && firstDealerJournalId) {
         await tx.provisionalReceipt.update({
           where: { id: pr.id },
           data: {
@@ -409,6 +538,20 @@ export class ProvisionalReceiptsService {
 
       return this.getProvisionalReceiptById(pr.id, tx);
     });
+
+    // Notify Finance/Admin approvers when a PR is submitted for approval
+    if (!effectiveAutoPost) {
+      await this.notifyPrApprovers(
+        organizationId,
+        dto.companyId,
+        createdPr.id,
+        createdPr.prNumber,
+        'New Provisional Receipt Pending Approval',
+        `PR ${createdPr.prNumber} for ${createdPr.receivedFrom} (PKR ${totalAmount.toLocaleString()}) was submitted and awaits approval.`,
+      );
+    }
+
+    return createdPr;
   }
 
   /**
@@ -788,7 +931,11 @@ export class ProvisionalReceiptsService {
     prId: string,
     allocations: CreatePrAllocationDto[],
     userId?: string,
+    actor?: AuthUser,
   ) {
+    if (actor && this.geoScope && !this.geoScope.canApproveProvisionalReceipt(actor)) {
+      throw new ForbiddenException('Only authorized Finance/Admin users can allocate and post Provisional Receipts.');
+    }
     return this.prisma.$transaction(async (tx) => {
       const pr = await tx.provisionalReceipt.findUnique({
         where: { id: prId },
@@ -796,6 +943,22 @@ export class ProvisionalReceiptsService {
       });
 
       if (!pr) throw new NotFoundException('Provisional Receipt not found');
+
+    // Enforce Geo-RBAC on single PR lookup when called with an actor
+    if (actor && this.geoScope) {
+      const scope = await this.geoScope.resolveScope(actor, pr.companyId);
+      if (!scope.isCompanyWide) {
+        const allowed =
+          pr.salesOfficerId === actor.id ||
+          pr.createdById === actor.id ||
+          (pr.partyDealerId && scope.allowedDealerIds?.includes(pr.partyDealerId)) ||
+          (pr.regionId && scope.allowedRegionIds?.includes(pr.regionId)) ||
+          (pr.territoryId && scope.allowedTerritoryIds?.includes(pr.territoryId));
+        if (!allowed) {
+          throw new ForbiddenException('Access denied: this Provisional Receipt is outside your authorized geographical scope.');
+        }
+      }
+    }
 
       if (['REVERSED', 'CANCELLED'].includes(pr.status)) {
         throw new BadRequestException(`Cannot allocate PR with status "${pr.status}"`);
@@ -862,6 +1025,270 @@ export class ProvisionalReceiptsService {
 
       return this.getProvisionalReceiptById(prId, tx);
     });
+  }
+
+  /**
+   * Canonical PR Approval & Posting (Shared by Web ERP & Mobile):
+   * Atomically posts GL Clearing + Dealer Ledger credit + Expense allocations exactly once.
+   */
+  async approveProvisionalReceipt(
+    prId: string,
+    actor: AuthUser,
+    body?: { remarks?: string; allocations?: CreatePrAllocationDto[] },
+  ) {
+    if (this.geoScope && !this.geoScope.canApproveProvisionalReceipt(actor)) {
+      throw new ForbiddenException('You are not authorized to approve and post Provisional Receipts.');
+    }
+
+    const postedPr = await this.prisma.$transaction(async (tx) => {
+      const pr = await tx.provisionalReceipt.findUnique({
+        where: { id: prId },
+        include: { products: true, allocations: true, dealer: true },
+      });
+      if (!pr) throw new NotFoundException('Provisional Receipt not found.');
+
+      if (pr.status === 'POSTED') {
+        throw new ConflictException(`Provisional Receipt ${pr.prNumber} is already approved and posted.`);
+      }
+      if (['REVERSED', 'CANCELLED'].includes(pr.status)) {
+        throw new BadRequestException(`Cannot approve PR in status "${pr.status}".`);
+      }
+      if (pr.status === 'REJECTED') {
+        throw new BadRequestException('Rejected PR must be edited and resubmitted by the Sales Officer before approval.');
+      }
+
+      const totalAmount = Number(pr.totalAmount);
+      const now = new Date();
+
+      // 1. Initial GL Clearing Entry (skip for OTHER / expense-only)
+      if (!pr.journalEntryId && pr.paymentMethod !== 'OTHER') {
+        await this.postInitialReceiptAccounting(tx, pr.organizationId, pr, actor.id);
+      }
+
+      // 2. Dealer Allocation(s) -> DealerLedgerEntry (PR_ALLOCATION) + Running Balance Recalc
+      const explicitDealerAllocs = (body?.allocations || []).filter((a) => a.dealerId && Number(a.allocatedAmount) > 0);
+      let firstDealerJournalId: string | null = null;
+      if (explicitDealerAllocs.length > 0) {
+        for (const alloc of explicitDealerAllocs) {
+          const rec = await this.executeDealerAllocation(
+            tx,
+            pr.organizationId,
+            pr,
+            { ...alloc, dealerId: alloc.dealerId! },
+            actor.id,
+          );
+          if (rec?.journalEntryId && !firstDealerJournalId) firstDealerJournalId = rec.journalEntryId;
+        }
+      } else if (pr.partyDealerId && pr.allocations.filter((a) => a.status === 'POSTED').length === 0) {
+        const rec = await this.executeDealerAllocation(
+          tx,
+          pr.organizationId,
+          pr,
+          {
+            dealerId: pr.partyDealerId,
+            partyCode: pr.partyCode || pr.dealer?.code || undefined,
+            dealerName: pr.dealer?.name || pr.receivedFrom,
+            regionId: pr.regionId || undefined,
+            territoryId: pr.territoryId || undefined,
+            allocatedAmount: totalAmount,
+            reference: pr.prNumber,
+            remarks: pr.remarks || undefined,
+          },
+          actor.id,
+        );
+        if (rec?.journalEntryId) firstDealerJournalId = rec.journalEntryId;
+      }
+
+      // 3. Expense lines stored on pending PR (if any)
+      const pendingExpenseLines = (pr.products || []).filter((p) => p.packSize === 'EXPENSE');
+      for (const expLine of pendingExpenseLines) {
+        await this.executeExpenseAllocation(
+          tx,
+          pr.organizationId,
+          pr,
+          {
+            id: expLine.id || uuidv7(),
+            expenseName: expLine.productName,
+            allocatedAmount: Number(expLine.amount),
+            remarks: pr.remarks || undefined,
+          },
+          actor.id,
+        );
+      }
+
+      // 4. Mark PR as Approved & Posted
+      await tx.provisionalReceipt.update({
+        where: { id: prId },
+        data: {
+          status: 'POSTED',
+          allocatedAmount: totalAmount,
+          unallocatedAmount: 0,
+          allocationStatus: 'FULLY_ALLOCATED',
+          approvedById: actor.id,
+          approvedAt: now,
+          postedById: actor.id,
+          postedAt: now,
+          rejectionReason: null,
+          ...(pr.paymentMethod === 'OTHER' && firstDealerJournalId ? { journalEntryId: firstDealerJournalId } : {}),
+          ...(body?.remarks ? { remarks: pr.remarks ? `${pr.remarks} | Approval: ${body.remarks}` : body.remarks } : {}),
+        },
+      });
+
+      return this.getProvisionalReceiptById(prId, tx);
+    });
+
+    // Notify originating Sales Officer
+    const notifyUserId = postedPr.salesOfficerId || postedPr.createdById;
+    if (notifyUserId && this.notificationService?.dispatch) {
+      await this.notificationService
+        .dispatch({
+          recipientId: notifyUserId,
+          organizationId: postedPr.organizationId,
+          companyId: postedPr.companyId,
+          templateCode: 'PR_APPROVED',
+          channel: NotificationChannel.IN_APP,
+          title: 'Provisional Receipt Approved & Posted',
+          body: `PR ${postedPr.prNumber} (${postedPr.receivedFrom}, PKR ${Number(postedPr.totalAmount).toLocaleString()}) has been approved and posted to the Dealer Ledger.`,
+          data: { prId: postedPr.id, prNumber: postedPr.prNumber, status: 'POSTED', category: 'COLLECTION' },
+        })
+        .catch(() => undefined);
+    }
+
+    return postedPr;
+  }
+
+  /**
+   * Canonical PR Rejection (Shared by Web ERP & Mobile):
+   * Requires mandatory reason; leaves financial ledgers untouched; notifies Sales Officer.
+   */
+  async rejectProvisionalReceipt(prId: string, rejectionReason: string, actor: AuthUser) {
+    if (this.geoScope && !this.geoScope.canApproveProvisionalReceipt(actor)) {
+      throw new ForbiddenException('You are not authorized to reject Provisional Receipts.');
+    }
+    const cleanReason = String(rejectionReason || '').trim();
+    if (!cleanReason) {
+      throw new BadRequestException('A rejection reason is required when rejecting a Provisional Receipt.');
+    }
+
+    const pr = await this.prisma.provisionalReceipt.findUnique({ where: { id: prId } });
+    if (!pr) throw new NotFoundException('Provisional Receipt not found.');
+    if (pr.status === 'POSTED') {
+      throw new BadRequestException('Cannot reject an already posted Provisional Receipt. Use Reversal instead.');
+    }
+    if (['REVERSED', 'CANCELLED', 'REJECTED'].includes(pr.status)) {
+      throw new BadRequestException(`Provisional Receipt is already ${pr.status}.`);
+    }
+
+    await this.prisma.provisionalReceipt.update({
+      where: { id: prId },
+      data: {
+        status: 'REJECTED',
+        rejectedById: actor.id,
+        rejectedAt: new Date(),
+        rejectionReason: cleanReason,
+      },
+    });
+
+    const updated = await this.getProvisionalReceiptById(prId);
+    const notifyUserId = pr.salesOfficerId || pr.createdById;
+    if (notifyUserId && this.notificationService?.dispatch) {
+      await this.notificationService
+        .dispatch({
+          recipientId: notifyUserId,
+          organizationId: pr.organizationId,
+          companyId: pr.companyId,
+          templateCode: 'PR_REJECTED',
+          channel: NotificationChannel.IN_APP,
+          title: 'Provisional Receipt Rejected',
+          body: `PR ${pr.prNumber} (${pr.receivedFrom}) was rejected: ${cleanReason}`,
+          data: { prId: pr.id, prNumber: pr.prNumber, status: 'REJECTED', reason: cleanReason, category: 'COLLECTION' },
+        })
+        .catch(() => undefined);
+    }
+    return updated;
+  }
+
+  /**
+   * Resubmit a REJECTED Provisional Receipt after corrections & updated attachments.
+   */
+  async resubmitProvisionalReceipt(
+    prId: string,
+    dto: Partial<CreateProvisionalReceiptDto>,
+    actor: AuthUser,
+  ) {
+    const pr = await this.prisma.provisionalReceipt.findUnique({ where: { id: prId } });
+    if (!pr) throw new NotFoundException('Provisional Receipt not found.');
+    if (pr.status !== 'REJECTED') {
+      throw new BadRequestException(`Only REJECTED Provisional Receipts can be resubmitted (current status: ${pr.status}).`);
+    }
+
+    const isAdmin = this.geoScope ? this.geoScope.isAdminOrSuper(actor) : Boolean(actor.isSuperAdmin);
+    if (!isAdmin && pr.salesOfficerId !== actor.id && pr.createdById !== actor.id) {
+      throw new ForbiddenException('Only the submitting Sales Officer or an Administrator can resubmit this PR.');
+    }
+
+    const nextAmount = dto.totalAmount !== undefined && Number(dto.totalAmount) > 0
+      ? Math.round(Number(dto.totalAmount) * 100) / 100
+      : Number(pr.totalAmount);
+    const attachmentIds = Array.isArray(dto.attachmentIds) ? dto.attachmentIds.filter(Boolean) : [];
+    const nextAttachmentUrl =
+      dto.attachmentUrl ||
+      (attachmentIds.length > 0 ? `/api/v1/attachments/${attachmentIds[0]}/file` : pr.attachmentUrl);
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.provisionalReceipt.update({
+        where: { id: prId },
+        data: {
+          receiptDate: dto.receiptDate ? new Date(dto.receiptDate) : pr.receiptDate,
+          issueDate: dto.issueDate ? new Date(dto.issueDate) : pr.issueDate,
+          paymentMethod: dto.paymentMethod || pr.paymentMethod,
+          paymentReferenceNumber: dto.paymentReferenceNumber !== undefined ? dto.paymentReferenceNumber : pr.paymentReferenceNumber,
+          bankName: dto.bankName !== undefined ? dto.bankName : pr.bankName,
+          bankAccountId: dto.bankAccountId !== undefined ? dto.bankAccountId : pr.bankAccountId,
+          schemeId: dto.schemeId !== undefined ? dto.schemeId : (pr as any).schemeId,
+          schemeName: dto.schemeName !== undefined ? dto.schemeName : (pr as any).schemeName,
+          totalAmount: nextAmount,
+          totalAmountInWords: this.numberToWords(nextAmount),
+          allocatedAmount: 0,
+          unallocatedAmount: nextAmount,
+          allocationStatus: 'UNALLOCATED',
+          remarks: dto.remarks !== undefined ? dto.remarks : pr.remarks,
+          attachmentUrl: nextAttachmentUrl,
+          status: 'PENDING_APPROVAL',
+          rejectionReason: null,
+          rejectedById: null,
+          rejectedAt: null,
+        },
+      });
+
+      if (attachmentIds.length > 0 && (tx as any).documentAttachment?.updateMany) {
+        const isAdminLink = this.geoScope ? this.geoScope.isAdminOrSuper(actor) : false;
+        await (tx as any).documentAttachment.updateMany({
+          where: {
+            id: { in: attachmentIds },
+            companyId: pr.companyId,
+            OR: [{ provisionalReceiptId: null }, { provisionalReceiptId: pr.id }],
+            ...(!isAdminLink && actor?.id ? { uploadedById: actor.id } : {}),
+          },
+          data: {
+            entityType: 'PROVISIONAL_RECEIPT',
+            entityId: pr.id,
+            provisionalReceiptId: pr.id,
+          },
+        });
+      }
+    });
+
+    await this.notifyPrApprovers(
+      pr.organizationId,
+      pr.companyId,
+      pr.id,
+      pr.prNumber,
+      'Rejected Provisional Receipt Resubmitted',
+      `PR ${pr.prNumber} (${pr.receivedFrom}, PKR ${nextAmount.toLocaleString()}) was corrected and resubmitted for approval.`,
+    );
+
+    return this.getProvisionalReceiptById(prId);
   }
 
   /**
@@ -941,7 +1368,11 @@ export class ProvisionalReceiptsService {
     prId: string,
     dto: UpdateProvisionalReceiptDto,
     _userId?: string,
+    actor?: AuthUser,
   ) {
+    if (actor) {
+      this.geoScope?.assertFinancialMutationAllowed(actor, 'edit posted Provisional Receipts');
+    }
     return this.prisma.$transaction(async (tx) => {
       const pr = await tx.provisionalReceipt.findUnique({
         where: { id: prId },
@@ -1252,7 +1683,11 @@ export class ProvisionalReceiptsService {
     prId: string,
     reversalReason: string,
     userId?: string,
+    actor?: AuthUser,
   ) {
+    if (actor) {
+      this.geoScope?.assertFinancialMutationAllowed(actor, 'reverse Provisional Receipts');
+    }
     return this.prisma.$transaction(async (tx) => {
       const pr = await tx.provisionalReceipt.findUnique({
         where: { id: prId },
@@ -1397,7 +1832,7 @@ export class ProvisionalReceiptsService {
    * PR Drill-Down Detail:
    * Returns header, products, allocations, dealer ledger impact, credit impact
    */
-  async getProvisionalReceiptById(id: string, customTx?: any) {
+  async getProvisionalReceiptById(id: string, customTx?: any, actor?: AuthUser) {
     const client = customTx || this.prisma;
     const pr = await client.provisionalReceipt.findUnique({
       where: { id },
@@ -1432,6 +1867,7 @@ export class ProvisionalReceiptsService {
         region: { select: { id: true, code: true, name: true } },
         territory: { select: { id: true, code: true, name: true } },
         products: { orderBy: { srNo: 'asc' } },
+        attachments: { orderBy: { createdAt: 'desc' } },
         allocations: {
           include: {
             dealer: {
@@ -1451,6 +1887,22 @@ export class ProvisionalReceiptsService {
     });
 
     if (!pr) throw new NotFoundException('Provisional Receipt not found');
+
+    // Enforce Geo-RBAC on single PR lookup when called with an actor
+    if (actor && this.geoScope) {
+      const scope = await this.geoScope.resolveScope(actor, pr.companyId);
+      if (!scope.isCompanyWide) {
+        const allowed =
+          pr.salesOfficerId === actor.id ||
+          pr.createdById === actor.id ||
+          (pr.partyDealerId && scope.allowedDealerIds?.includes(pr.partyDealerId)) ||
+          (pr.regionId && scope.allowedRegionIds?.includes(pr.regionId)) ||
+          (pr.territoryId && scope.allowedTerritoryIds?.includes(pr.territoryId));
+        if (!allowed) {
+          throw new ForbiddenException('Access denied: this Provisional Receipt is outside your authorized geographical scope.');
+        }
+      }
+    }
 
     // Look up Sales Officer details if available
     let salesOfficer: any = null;
@@ -1495,6 +1947,14 @@ export class ProvisionalReceiptsService {
 
     return {
       ...pr,
+      attachments: (pr.attachments || []).map((a: any) => ({
+        id: a.id,
+        fileName: a.fileName,
+        mimeType: a.mimeType,
+        sizeBytes: a.sizeBytes,
+        url: `/api/v1/attachments/${a.id}/file`,
+        createdAt: a.createdAt,
+      })),
       salesOfficer: salesOfficer
         ? {
             id: salesOfficer.id,
@@ -1509,23 +1969,66 @@ export class ProvisionalReceiptsService {
   /**
    * List Provisional Receipts with filters
    */
-  async getProvisionalReceipts(filters: {
-    companyId?: string;
-    status?: string;
-    allocationStatus?: string;
-    paymentMethod?: string;
-    fromDate?: string;
-    toDate?: string;
-    search?: string;
-  }) {
+  async getProvisionalReceipts(
+    filters: {
+      companyId?: string;
+      status?: string;
+      allocationStatus?: string;
+      paymentMethod?: string;
+      salesOfficerId?: string;
+      dealerId?: string;
+      fromDate?: string;
+      toDate?: string;
+      search?: string;
+    },
+    actor?: AuthUser,
+  ) {
     const where: any = {};
     if (filters.companyId && filters.companyId !== 'ALL') where.companyId = filters.companyId;
-    if (filters.status && filters.status !== 'ALL') where.status = filters.status;
+    if (filters.status && filters.status !== 'ALL') {
+      const statuses = String(filters.status)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      where.status = statuses.length > 1 ? { in: statuses } : statuses[0];
+    }
     if (filters.allocationStatus && filters.allocationStatus !== 'ALL') {
       where.allocationStatus = filters.allocationStatus;
     }
     if (filters.paymentMethod && filters.paymentMethod !== 'ALL') {
       where.paymentMethod = filters.paymentMethod;
+    }
+    if (filters.salesOfficerId) where.salesOfficerId = filters.salesOfficerId;
+    if (filters.dealerId) where.partyDealerId = filters.dealerId;
+
+    // Enforce Geo-RBAC on PR listing
+    if (actor && this.geoScope) {
+      const scope = await this.geoScope.resolveScope(actor, where.companyId || actor.companyId);
+      if (!scope.isCompanyWide) {
+        if (scope.roleTier === 'SALES_OFFICER') {
+          const allowedDealers = scope.allowedDealerIds || [];
+          where.AND = [
+            ...(where.AND || []),
+            {
+              OR: [
+                { salesOfficerId: actor.id },
+                { createdById: actor.id },
+                ...(allowedDealers.length > 0 ? [{ partyDealerId: { in: allowedDealers } }] : []),
+              ],
+            },
+          ];
+        } else {
+          const geoOr: any[] = [];
+          if (scope.allowedRegionIds?.length) geoOr.push({ regionId: { in: scope.allowedRegionIds } });
+          if (scope.allowedTerritoryIds?.length) geoOr.push({ territoryId: { in: scope.allowedTerritoryIds } });
+          if (scope.allowedDealerIds?.length) geoOr.push({ partyDealerId: { in: scope.allowedDealerIds } });
+          if (scope.allowedOfficerIds?.length) geoOr.push({ salesOfficerId: { in: scope.allowedOfficerIds } });
+          where.AND = [
+            ...(where.AND || []),
+            geoOr.length > 0 ? { OR: geoOr } : { id: '00000000-0000-0000-0000-000000000000' },
+          ];
+        }
+      }
     }
 
     if (filters.fromDate || filters.toDate) {
@@ -1551,7 +2054,8 @@ export class ProvisionalReceiptsService {
         dealer: { select: { id: true, code: true, name: true } },
         region: { select: { id: true, code: true, name: true } },
         territory: { select: { id: true, code: true, name: true } },
-        _count: { select: { products: true, allocations: true } },
+        attachments: { select: { id: true, fileName: true, mimeType: true, sizeBytes: true, createdAt: true } },
+        _count: { select: { products: true, allocations: true, attachments: true } },
       },
       orderBy: { receiptDate: 'desc' },
       take: 200,

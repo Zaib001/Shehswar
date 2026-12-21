@@ -126,7 +126,16 @@ export interface SalesOrderRecord {
   salesOfficer?: { id: string; firstName?: string; lastName?: string; name?: string; email?: string };
   warehouseId?: string;
   totalAmount: number;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CONVERTED_TO_SALE';
+  status:
+    | 'PENDING'
+    | 'PENDING_RM_APPROVAL'
+    | 'PENDING_ADMIN_APPROVAL'
+    | 'APPROVED'
+    | 'REJECTED'
+    | 'REJECTED_BY_RM'
+    | 'REJECTED_BY_ADMIN'
+    | 'CREDIT_HOLD'
+    | 'CONVERTED_TO_SALE';
   isAcknowledged?: boolean;
   acknowledgedAt?: string;
   rejectionReason?: string;
@@ -1224,11 +1233,19 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
     setIsInvoiceModalOpen(true);
   };
 
-  // Order Approval
+  // Order Approval (Two-Stage Canonical Workflow: RM -> Admin -> Approved)
   const handleApproveOrder = async (orderId: string) => {
     try {
-      await ApiClient.patch(`/api/v1/sales-orders/${orderId}/approve`, { approved: true });
-      showToast({ title: 'Order Approved', message: 'Sales officer notified on mobile app', type: 'success' });
+      const res = await ApiClient.patch<any>(`/api/v1/sales-orders/${orderId}/approve`, { approved: true });
+      const nextStatus = res.data?.status;
+      showToast({
+        title: nextStatus === 'PENDING_ADMIN_APPROVAL' ? 'Regional Approval Recorded' : 'Order Final Approved',
+        message:
+          nextStatus === 'PENDING_ADMIN_APPROVAL'
+            ? 'Forwarded to Admin final approval queue. Sales officer notified.'
+            : 'Order received final approval and is ready for dispatch/invoicing.',
+        type: 'success',
+      });
       loadData();
     } catch (err: any) {
       showToast({ title: 'Error', message: err.message || 'Failed to approve order', type: 'error' });
@@ -1267,7 +1284,8 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
     }
   };
 
-  const isOrderPending = (status: string) => status === 'PENDING' || status === 'PENDING_APPROVAL';
+  const isOrderPending = (status: string) =>
+    ['PENDING', 'PENDING_APPROVAL', 'PENDING_RM_APPROVAL', 'PENDING_ADMIN_APPROVAL', 'CREDIT_HOLD'].includes(status);
   const isOrderApproved = (status: string) => status === 'APPROVED';
   const isOrderPendingOrApproved = (status: string) => isOrderPending(status) || isOrderApproved(status);
 
@@ -1973,20 +1991,16 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
 
   // KPIs
   const totalOrders = orders.length;
-  const pendingOrders = orders.filter((o) => o.status === 'PENDING').length;
+  const pendingOrders = orders.filter((o) => isOrderPending(o.status)).length;
   const approvedOrders = orders.filter((o) => o.status === 'APPROVED').length;
   const convertedSales = orders.filter((o) => o.status === 'CONVERTED_TO_SALE').length;
 
   const pendingOrdersList = React.useMemo(() => {
-    return filteredOrders.filter(
-      (o) => o.status === 'PENDING' || (o.status as string) === 'CREDIT_HOLD'
-    );
+    return filteredOrders.filter((o) => isOrderPending(o.status));
   }, [filteredOrders]);
 
   const pendingOrdersCount = React.useMemo(() => {
-    return orders.filter(
-      (o) => o.status === 'PENDING' || (o.status as string) === 'CREDIT_HOLD'
-    ).length;
+    return orders.filter((o) => isOrderPending(o.status)).length;
   }, [orders]);
 
   const distinctSalesOfficers = React.useMemo(() => {

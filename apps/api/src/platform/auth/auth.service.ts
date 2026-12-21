@@ -147,6 +147,8 @@ export class AuthService {
     const permissions = Array.from(permissionsSet);
 
     // Sign Access Token (30 days duration)
+    // Keep JWT compact (JwtStrategy loads authoritative permissions fresh from DB on every request,
+    // avoiding HTTP 431 Request Header Fields Too Large for Admin roles with 400+ permissions).
     const accessPayload: JwtPayload = {
       sub: user.id,
       email: user.email,
@@ -154,7 +156,7 @@ export class AuthService {
       companyId: user.companyId,
       sessionId,
       roles,
-      permissions,
+      permissions: [],
     };
 
     const accessToken = this.jwtService.sign(accessPayload, {
@@ -275,9 +277,7 @@ export class AuthService {
         permissionsSet.add(rp.permission.code);
       }
     }
-    const permissions = Array.from(permissionsSet);
-
-    // Sign new access token
+    // Sign new access token (keep JWT compact; JwtStrategy loads fresh DB permissions)
     const newAccessPayload: JwtPayload = {
       sub: user.id,
       email: user.email,
@@ -285,7 +285,7 @@ export class AuthService {
       companyId: user.companyId,
       sessionId: session.id,
       roles,
-      permissions,
+      permissions: [],
     };
 
     const newAccessToken = this.jwtService.sign(newAccessPayload, {
@@ -470,6 +470,38 @@ export class AuthService {
         regionTerritories.forEach((t) => authorizedTerritoryIdsSet.add(t.id));
       }
     }
+
+    // Also resolve hierarchy directly from Region/Zone/Territory managerId assignments
+    const [managedRegions, managedZones, managedTerrs] = await Promise.all([
+      this.prisma.region.findMany({
+        where: { companyId: user.companyId, managerId: user.id, isActive: true },
+        select: { id: true, name: true },
+      }),
+      this.prisma.zone.findMany({
+        where: { managerId: user.id, isActive: true, region: { companyId: user.companyId } },
+        select: { id: true, name: true, regionId: true },
+      }),
+      this.prisma.territory.findMany({
+        where: { managerId: user.id, isActive: true, zone: { region: { companyId: user.companyId } } },
+        select: { id: true, name: true, zoneId: true },
+      }),
+    ]);
+
+    if (managedRegions.length > 0) {
+      const rTerrs = await this.prisma.territory.findMany({
+        where: { zone: { regionId: { in: managedRegions.map((r) => r.id) } }, isActive: true },
+        select: { id: true },
+      });
+      rTerrs.forEach((t) => authorizedTerritoryIdsSet.add(t.id));
+    }
+    if (managedZones.length > 0) {
+      const zTerrs = await this.prisma.territory.findMany({
+        where: { zoneId: { in: managedZones.map((z) => z.id) }, isActive: true },
+        select: { id: true },
+      });
+      zTerrs.forEach((t) => authorizedTerritoryIdsSet.add(t.id));
+    }
+    managedTerrs.forEach((t) => authorizedTerritoryIdsSet.add(t.id));
 
     let authorizedDealers: { id: string }[] = [];
     const isSuperOrAdmin = user.isSuperAdmin || roles.includes('ROLE_SUPER_ADMIN') || roles.includes('ROLE_COMPANY_ADMIN');

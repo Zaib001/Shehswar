@@ -1,701 +1,283 @@
-# SHEHSWAR ONE360 — Field Force Mobile App Developer API Specification
-**Version:** 1.0.0 (Enterprise Production)  
-**Target Platform:** iOS & Android (React Native, Flutter, Swift, Kotlin)  
-**Backend Architecture:** NestJS / TypeScript / PostgreSQL / Prisma ORM  
-**Security Standard:** Stateless JWT Bearer Authentication & Token Rotation  
+# SHEHSWAR ONE360 — Canonical Unified Web & Mobile API Documentation
+
+**Version:** 2.0.0 (Unified Single Source of Truth Architecture)  
+**Target Roles:** Regional Manager (`ROLE_BUSINESS_MANAGER`) & Sales Officer (`ROLE_SALES_OFFICER`)  
+**Architecture:** `Web ERP + Mobile (/mobile) → Shared Frontend Hooks (apps/web/src/hooks/erp) → Canonical /api/v1/* API → Shared NestJS Services → Shared PostgreSQL Database`  
+**Authentication:** Stateless JWT Bearer (`Authorization: Bearer <token>`) + Active Company Header (`X-Company-ID: <company-uuid>`)
+
+> **Security Notice:** This specification contains zero hardcoded passwords, tokens, or production credentials. Use authorized ERP accounts provisioned via User Management.
 
 ---
 
-## 1. Executive Architecture & Overview
+## 1. Architecture & Shared Frontend Layer
 
-The **Shehswar ONE360 Mobile Application** is designed for Field Sales Officers, Area Managers, and Field Agronomists operating across Pakistan's agricultural market. 
+Both the Desktop Web ERP (`/`) and the Mobile Workspace (`/mobile`) consume the **exact same canonical `/api/v1/*` endpoints** and **shared frontend functional hooks** located in `apps/web/src/hooks/erp/`:
 
-### Key Design Principles:
-1. **Single Source of Truth**: The mobile app and the ERP Web portal read and write to the **exact same PostgreSQL database records**. An order booked on mobile is instantly visible in the ERP.
-2. **Offline-First Resilience**: Field officers frequently work in rural areas with intermittent cellular coverage. The mobile app stores catalog, dealers, and order queues locally and synchronizes atomically with the backend.
-3. **Role & Territory Scoping**: Sales Officers only see dealers, orders, and targets belonging to their authorized territory/zone.
-
----
-
-## 2. Server Base URLs & Networking
-
-| Environment | Base URL | Notes |
-| :--- | :--- | :--- |
-| **Local Dev (Android Emulator)** | `http://10.0.2.2:4000` | Android loopback alias for host machine |
-| **Local Dev (iOS Simulator)** | `http://localhost:4000` | Native loopback to host |
-| **Local Dev (Physical Device on LAN)** | `http://<YOUR_COMPUTER_LAN_IP>:4000` | Ensure port `4000` is open on firewall |
-| **Staging / Production** | `https://api.shehswar360.com` | HTTPS mandatory |
-
-### Global Headers
-Every authenticated request must include:
-```http
-Content-Type: application/json
-Authorization: Bearer <ACCESS_TOKEN>
-```
-
----
-
-## 3. Test Credentials for Development
-
-Use these verified test credentials to develop and test the mobile application:
-
-| Role | Name | Email | Password |
+| Shared Hook / Utility | File Path | Desktop Consumer(s) | Mobile Consumer(s) |
 | :--- | :--- | :--- | :--- |
-| **Sales Officer** | Usman Tariq | `usman.so.2885@shehswar.test` | `Shehswar@2026!` |
-| **Sales Officer** | Hamza Akram | `hamza.so.2892@shehswar.test` | `Shehswar@2026!` |
-| **Area Manager** | Bilal Hassan | `bilal.am.2866@shehswar.test` | `Shehswar@2026!` |
-| **Business Manager** | Ahmed Raza | `ahmed.bm.2833@shehswar.test` | `Shehswar@2026!` |
+| `useDealerSearch` | `apps/web/src/hooks/erp/useDealerSearch.ts` | Shared utility | `MobileSalesOrderForm`, `MobileProvisionalReceiptForm`, `MobileSalesOfficerWorkspace`, `MobileRegionalManagerWorkspace` |
+| `useDealerLedger` | `apps/web/src/hooks/erp/useDealerLedger.ts` | `DealerLedgerModal.tsx` | `MobileDealerLedgerSheet.tsx` |
+| `useSalesOrderEngine` | `apps/web/src/hooks/erp/useSalesOrderEngine.ts` | `SalesOrdersView.tsx` (shared approval/status helpers) | `MobileSalesOrderForm.tsx`, `MobileRegionalManagerWorkspace.tsx`, `MobileSalesOfficerWorkspace.tsx` |
+| `useProvisionalReceiptEngine` | `apps/web/src/hooks/erp/useProvisionalReceiptEngine.ts` | `ProvisionalReceiptsView.tsx` | `MobileProvisionalReceiptForm.tsx`, `MobileRegionalManagerWorkspace.tsx`, `MobileSalesOfficerWorkspace.tsx` |
+| `useAreaReporting` | `apps/web/src/hooks/erp/useAreaReporting.ts` | `AreaReportingWorkspace.tsx` | `MobileRegionalManagerWorkspace.tsx` (all 38 reports + PDF/Excel/Print) |
+| `area-reporting-export.ts` | `apps/web/src/lib/area-reporting-export.ts` | `AreaReportingWorkspace.tsx` | `MobileRegionalManagerWorkspace.tsx` |
+| `display-cleanup.ts` | `apps/web/src/lib/display-cleanup.ts` | All Web tables/modals/PDFs | All Mobile cards/forms/ledgers |
 
 ---
 
-## 4. Authentication & User Profile APIs
+## 2. Authentication & Session Context
 
-### 4.1 Mobile Login
-Authenticates the sales officer and returns a short-lived access token and long-lived refresh token.
-
-- **Method:** `POST`
-- **Endpoint:** `/api/mobile/auth/login` (or `/api/v1/auth/login`)
-- **Public:** Yes (No Authorization header needed)
-
-#### Request Body
+### 2.1 Login
+- **Screen:** Login (`/login` & `/mobile` unauthenticated gate)
+- **Roles:** All ERP users (`ROLE_BUSINESS_MANAGER`, `ROLE_SALES_OFFICER`, `ROLE_COMPANY_ADMIN`, `ROLE_SUPER_ADMIN`)
+- **Endpoint:** `POST /api/v1/auth/login`
+- **Corresponding Web Module:** `apps/web/src/app/login/page.tsx`
+- **Shared Frontend Layer:** `AuthContext` (`apps/web/src/context/auth-context.tsx`)
+- **Request Body:**
 ```json
 {
-  "email": "usman.so.2885@shehswar.test",
-  "password": "Shehswar@2026!"
+  "email": "<user-email>",
+  "password": "<user-password>"
 }
 ```
-
-#### Success Response (`200 OK`)
+- **Response (`200 OK`):**
 ```json
 {
-  "tokens": {
-    "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-    "refreshToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-    "expiresIn": 900,
-    "tokenType": "Bearer"
-  },
+  "accessToken": "<jwt>",
+  "refreshToken": "<jwt>",
   "user": {
-    "id": "e4f8d29a-1122-4889-8d1e-927361849102",
-    "email": "usman.so.2885@shehswar.test",
+    "id": "uuid",
+    "email": "officer@example.com",
     "firstName": "Usman",
     "lastName": "Tariq",
-    "isSuperAdmin": false,
-    "organization": {
-      "id": "org_default_01",
-      "code": "SHEHSWAR",
-      "name": "Shehswar Chemicals Pakistan"
-    },
-    "company": {
-      "id": "cmp_default_01",
-      "code": "SCPL",
-      "name": "Shehswar Chemicals Pvt Ltd",
-      "isParent": true
-    },
+    "companyId": "uuid",
     "roles": ["ROLE_SALES_OFFICER"],
-    "permissions": ["SALES_CREATE", "SALES_VIEW", "DEALER_VIEW"]
+    "permissions": ["dealer:view", "sales_order:create", "provisional_receipt:create"]
   }
 }
 ```
+- **Errors:** `401 Unauthorized` (invalid credentials / inactive account).
+
+### 2.2 User Profile & Geographical Scope Context
+- **Screen:** App Bootstrap & Header Company Context
+- **Roles:** All authenticated roles
+- **Endpoint:** `GET /api/v1/auth/me`
+- **Geo Scope:** Returns `marketAssignments` derived from `UserMarketAssignment` AND direct `Region/Zone/Territory.managerId` assignments. Field roles (`ROLE_SALES_OFFICER`, `ROLE_BUSINESS_MANAGER`) are locked to their assigned company by `DataScopeGuard`.
 
 ---
 
-### 4.2 Refresh Access Token
-When an API request returns `401 Unauthorized`, use the refresh token to obtain a fresh access token without prompting the user to re-enter their password.
+## 3. Regional Manager Mobile Workspace (`/mobile` — `ROLE_BUSINESS_MANAGER`)
 
-- **Method:** `POST`
-- **Endpoint:** `/api/v1/auth/refresh`
-- **Public:** Yes
+### 3.1 Regional Dashboard (Home Tab)
+- **Endpoints:**
+  1. `GET /api/v1/area-reporting/dashboard` — 16 authoritative financial KPIs (Net Sales, Actual Collection, Outstanding, Recovery %, etc.)
+  2. `GET /api/v1/area-reporting/filters` — Assigned Zones, Territories, Sales Officers, Dealers, Schemes
+  3. `GET /api/v1/sales-orders?status=PENDING_RM_APPROVAL,PENDING,CREDIT_HOLD&limit=50` — Pending Stage-1 order queue
+  4. `GET /api/v1/provisional-receipts` — Submitted PRs in assigned region (read-only + uploaded evidence)
+  5. `GET /api/v1/notifications` — Live user notifications
+- **Permissions:** `report:view`, `sales_order:view`, `provisional_receipt:view`
+- **Geo Scope:** `GeoScopeService.resolveScope` restricts all KPIs, officers, dealers, orders, and PRs strictly to the RM's assigned Region(s).
+- **Corresponding Web Module:** `AreaReportingWorkspace.tsx`, `MarketPerformanceView.tsx`, `SalesOrdersView.tsx`, `ProvisionalReceiptsView.tsx`
+- **Shared Frontend Hook:** `useAreaReporting`, `fetchAuthenticatedAttachmentUrl`
 
-#### Request Body
+### 3.2 Sales Order Approvals (Approve Tab)
+- **Screen:** RM Approval Queue & Order Detail Modal
+- **Role:** `ROLE_BUSINESS_MANAGER` (and Admin on web)
+- **Endpoints:**
+  - `GET /api/v1/sales-orders?status=...&limit=50` (List scoped orders)
+  - `GET /api/v1/sales-orders/:id` (Order detail with dealer credit, items, scheme pricing, `isAcknowledged`)
+  - `GET /api/v1/sales-orders/:id/approval-history` (Complete chronological audit trail)
+  - `PATCH /api/v1/sales-orders/:id/approve`
+  - `PATCH /api/v1/sales-orders/:id/reject`
+- **Required Permission:** `sales_order:approve` (backend also enforces `!isStrictlySalesOfficer` and Geo-RBAC)
+- **Approve Request Body:**
 ```json
 {
-  "refreshToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+  "approved": true,
+  "stage": "REGIONAL",
+  "remarks": "Verified dealer credit and quantities"
 }
 ```
-
-#### Success Response (`200 OK`)
+- **Reject Request Body:**
 ```json
 {
-  "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-  "refreshToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-  "expiresIn": 900,
-  "tokenType": "Bearer"
+  "rejectionReason": "Quantity exceeds seasonal quota; reduce to 40 bags."
 }
 ```
+- **State Transitions:**
+  - `PENDING_RM_APPROVAL` (or legacy `PENDING`) → RM Approve → `PENDING_ADMIN_APPROVAL` (notifies Admin & SO; zero financial/inventory posting)
+  - `PENDING_RM_APPROVAL` → RM Reject → `REJECTED_BY_RM` (mandatory reason; notifies SO)
+  - `PENDING_ADMIN_APPROVAL` → Admin Approve → `APPROVED` (ready for authorized invoice conversion/posting)
+  - `CREDIT_HOLD` → Blocked from approval unless live credit check now passes OR an `APPROVED` `CreditOverrideRequest` exists for that order.
+- **Validation & Errors:**
+  - `403 Forbidden`: Sales Officer attempting approval; RM attempting approval outside assigned region.
+  - `400 Bad Request`: Duplicate approval; missing rejection reason; attempting to approve `CREDIT_HOLD` without approved override; Admin attempting to skip Stage-1 RM approval when RM is assigned.
+- **Corresponding Web Module:** `SalesOrdersView.tsx`
+- **Shared Frontend Helpers:** `approveSalesOrderApi`, `rejectSalesOrderApi`, `fetchSalesOrderApprovalHistoryApi` (`apps/web/src/hooks/erp/useSalesOrderEngine.ts`)
+
+- **RM Employee Expense Approvals (Approve Tab → Employee Expenses):**
+  - `GET /api/v1/employee-cost/expenses?status=PENDING_APPROVAL|APPROVED|REJECTED` (Geo-RBAC scoped strictly to RM's assigned region)
+  - `PATCH /api/v1/employee-cost/expenses/:id/approve` & `/reject` (`employee_cost:approve`; out-of-region expenses and Sales Officers return `403 Forbidden`)
+  - **Shared Frontend Hook:** `useEmployeeExpenseApprovals` (used by both Web `EmployeeCostView.tsx` and Mobile `MobileRegionalManagerWorkspace.tsx`)
+
+### 3.3 Area Hierarchy, Sales Officer Ledger & Dealer Ledger (Area Tab)
+- **Endpoints:**
+  - `GET /api/v1/dealers?search=...&limit=100` (Geo-scoped fuzzy dealer search)
+  - `GET /api/v1/market-performance/officer/:officerId` (Read-only Sales Officer performance & dealer breakdown)
+  - `GET /api/v1/dealers/:dealerId/ledger?startDate=&endDate=` (Read-only Official Dealer Ledger)
+- **Permissions:** `dealer:view`, `report:view`
+- **Geo Scope:** `GeoScopeService.assertOfficerAccess` / `assertDealerAccess` returns `403 Forbidden` for any out-of-region officer or dealer.
+- **Corresponding Web Module:** `MarketPerformanceView.tsx`, `DealerLedgerModal.tsx`
+- **Shared Frontend Hooks:** `useDealerSearch`, `useDealerLedger` (`readOnlyAck: true` for RM)
+
+### 3.4 All 38 Area Accounts Reports & Exports (Reports Tab)
+- **Endpoints:**
+  - `GET /api/v1/area-reporting/catalog` (Returns all 38 report definitions across `COLLECTION` (6), `SALES` (15), `LEDGERS` (14), `OTHERS` (3))
+  - `GET /api/v1/area-reporting/filters?zoneIds=&territoryIds=&salesOfficerIds=` (Cascading dependent filter lists)
+  - `GET /api/v1/area-reporting/reports/:reportKey?fromDate=&toDate=&zoneIds=&territoryIds=&salesOfficerIds=&dealerIds=&schemes=&page=&pageSize=&exportAll=`
+- **Permissions:** `report:view` (plus `report:export` / `report:print` for exports)
+- **Geo Scope:** Backend automatically injects the RM's `allowedRegionIds` / `allowedZoneIds` / `allowedTerritoryIds` / `allowedDealerIds` into every report query.
+- **Exports:** PDF Export, Excel (`.xls`) Export, and Direct Print execute via `exportAreaReportToPdf`, `exportAreaReportToExcel`, and `directPrintAreaReport` (`apps/web/src/lib/area-reporting-export.ts`), fetching `exportAll=true` so exported totals match on-screen totals identically.
+- **Corresponding Web Module:** `AreaReportingWorkspace.tsx`
+- **Shared Frontend Hook:** `useAreaReporting`
+
+### 3.5 Notifications (Alerts Tab)
+- **Endpoints:**
+  - `GET /api/v1/notifications`
+  - `PATCH /api/v1/notifications/:id/read`
+  - `POST /api/v1/notifications/mark-all-read`
+- **Corresponding Web Module:** `TopHeader.tsx` notification drawer.
 
 ---
 
-### 4.3 Current Officer Profile (`/auth/me`)
-Retrieves the logged-in officer's basic profile.
+## 4. Sales Officer Mobile Workspace (`/mobile` — `ROLE_SALES_OFFICER`)
 
-- **Method:** `GET`
-- **Endpoint:** `/api/mobile/auth/me`
-- **Headers:** `Authorization: Bearer <ACCESS_TOKEN>`
+### 4.1 Field Dashboard (Home Tab)
+- **Endpoints:**
+  - `GET /api/v1/market-performance/officer/:ownUserId` (Personal sales, collection, recovery %, dealer breakdown)
+  - `GET /api/v1/credit/targets` (Monthly & seasonal sales targets — Geo-RBAC filtered to officer's own scope)
+  - `GET /api/v1/sales-orders?limit=60` (Own orders & status counts)
+  - `GET /api/v1/provisional-receipts` (Own PRs & status counts)
+  - `GET /api/v1/notifications` (Approval/rejection alerts)
+- **Geo Scope:** `GeoScopeService.assertOfficerAccess` blocks viewing another Sales Officer's metrics (`403 Forbidden`).
 
-#### Success Response (`200 OK`)
+### 4.2 Assigned Dealers & Official Dealer Ledger (Dealers Tab)
+- **Endpoints:**
+  - `GET /api/v1/dealers?search=...&limit=60` (Territory-aware multi-keyword fuzzy search)
+  - `GET /api/v1/dealers/:id/ledger?startDate=&endDate=` (Official Dealer Ledger — identical balance to Web ERP)
+  - `PATCH /api/v1/sales-orders/:orderId/acknowledgement` (`{ "isAcknowledged": true }` — confirmed-order Ack only)
+- **Validation Rules for Ack:** For `ROLE_SALES_OFFICER`, `PATCH /:id/acknowledgement` only allows setting `isAcknowledged: true` on confirmed orders (`APPROVED` / `CONVERTED_TO_SALE`) belonging to their authorized scope; setting `false` on a confirmed order returns `403 Forbidden`.
+- **Corresponding Web Module:** `DealerLedgerModal.tsx`
+- **Shared Frontend Hooks:** `useDealerSearch`, `useDealerLedger`
+
+### 4.3 Sales Order Creation, Credit Pre-Check, Override Request, Resubmission & Read-Only History (Orders Tab)
+- **Sub-tabs:** `Orders` | `Invoices (Read-Only)` | `Returns (Read-Only)` | `Stock & Batches`
+- **Endpoints:**
+  - `GET /api/v1/master-data/warehouses`
+  - `GET /api/v1/pricing/schemes/active`
+  - `GET /api/v1/sales-orders/available-products?warehouseId=<uuid>` (Live on-hand, reserved across `PENDING`, `PENDING_RM_APPROVAL`, `PENDING_ADMIN_APPROVAL`, `APPROVED`, `PARTIALLY_DISPATCHED`, and available stock + active batches)
+  - `POST /api/v1/pricing/resolve` (Server-authoritative rate list base rate, discount %, net unit rate)
+  - `POST /api/v1/credit/check` (Live 5-tier credit pre-check before submission)
+  - `POST /api/v1/credit/overrides` & `GET /api/v1/credit/overrides` (Submit & track Credit Override Requests for `CREDIT_HOLD` orders)
+  - `POST /api/v1/sales-orders` (Create SO with `isAcknowledged: true | false`; enters `PENDING_RM_APPROVAL` or `CREDIT_HOLD`)
+  - `POST /api/v1/sales-orders/:id/resubmit` (Edit & resubmit rejected/credit-hold order; re-runs server pricing + credit check and restarts at `PENDING_RM_APPROVAL`)
+  - `GET /api/v1/sales-invoices?limit=40` (Read-only posted sales invoices for assigned dealers — Geo-RBAC enforced)
+  - `GET /api/v1/sales-returns?limit=40` (Read-only sales returns for assigned dealers — Geo-RBAC enforced)
+- **Create Order Request Body:**
 ```json
 {
-  "id": "e4f8d29a-1122-4889-8d1e-927361849102",
-  "email": "usman.so.2885@shehswar.test",
-  "firstName": "Usman",
-  "lastName": "Tariq",
-  "phone": "+92 300 1234567",
-  "companyId": "cmp_default_01",
-  "organizationId": "org_default_01",
-  "company": {
-    "id": "cmp_default_01",
-    "name": "Shehswar Chemicals Pvt Ltd",
-    "code": "SCPL"
-  },
-  "organization": {
-    "id": "org_default_01",
-    "name": "Shehswar Chemicals Pakistan"
-  }
-}
-```
-
----
-
-### 4.4 Complete Market Hierarchy Context
-Provides full details of the officer's hierarchy: assigned Territory, Zone, Region, responsible Area Manager, and Business Manager.
-
-- **Method:** `GET`
-- **Endpoint:** `/api/v1/auth/context`
-- **Headers:** `Authorization: Bearer <ACCESS_TOKEN>`
-
-#### Success Response (`200 OK`)
-```json
-{
-  "id": "e4f8d29a-1122-4889-8d1e-927361849102",
-  "firstName": "Usman",
-  "lastName": "Tariq",
-  "role": "ROLE_SALES_OFFICER",
-  "marketAssignments": [
-    {
-      "id": "ma_98212",
-      "roleScope": "TERRITORY",
-      "isPrimary": true,
-      "regionName": "South Punjab",
-      "zoneName": "Multan Zone",
-      "territoryName": "Multan Sadar"
-    }
-  ],
-  "responsibleManagers": {
-    "businessManager": {
-      "id": "bm_019283",
-      "name": "Ahmed Raza",
-      "phone": "+92 301 9876543"
-    },
-    "areaManager": {
-      "id": "am_018274",
-      "name": "Bilal Hassan",
-      "phone": "+92 302 4567890"
-    }
-  },
-  "authorizedTerritoryIds": ["terr_multan_01"],
-  "authorizedDealerIds": ["dealer_01", "dealer_02", "dealer_03"]
-}
-```
-
----
-
-## 5. Product Catalog & Live Stock API
-
-Returns the authoritative product catalog with active pricing and real-time stock across warehouses so sales officers know what is available to sell.
-
-- **Method:** `GET`
-- **Endpoint:** `/api/mobile/products`
-- **Headers:** `Authorization: Bearer <ACCESS_TOKEN>`
-
-#### Success Response (`200 OK`)
-```json
-[
-  {
-    "id": "0194e41b-4b2b-7c38-8c11-123456789abc",
-    "productCode": "FP-SUL-80WG",
-    "productName": "Sulphur 80% WG (1000g)",
-    "defaultSellingPrice": 1450.00,
-    "standardCost": 980.00,
-    "stockOnHand": 450,
-    "stockByWarehouse": [
-      {
-        "warehouseId": "wh_multan_central",
-        "warehouseName": "Multan Central Distribution Depot",
-        "quantity": 300
-      },
-      {
-        "warehouseId": "wh_khanewal_transit",
-        "warehouseName": "Khanewal Satellite Warehouse",
-        "quantity": 150
-      }
-    ]
-  },
-  {
-    "id": "0194e41b-4b2b-7c38-8c11-987654321def",
-    "productCode": "FP-ZIN-33GR",
-    "productName": "Zinc Sulphate 33% (3kg)",
-    "defaultSellingPrice": 820.00,
-    "standardCost": 550.00,
-    "stockOnHand": 1200,
-    "stockByWarehouse": [
-      {
-        "warehouseId": "wh_multan_central",
-        "warehouseName": "Multan Central Distribution Depot",
-        "quantity": 1200
-      }
-    ]
-  }
-]
-```
-
----
-
-## 6. Dealer Management APIs
-
-### 6.1 Assigned Dealers Portfolio
-Returns all agricultural dealers assigned to the logged-in sales officer.
-
-- **Method:** `GET`
-- **Endpoint:** `/api/mobile/sales-officer/dealers`
-- **Headers:** `Authorization: Bearer <ACCESS_TOKEN>`
-
-#### Success Response (`200 OK`)
-```json
-{
-  "total": 3,
-  "data": [
-    {
-      "id": "0194e401-d72b-7c18-8f12-321456987a11",
-      "code": "DLR-MLT-001",
-      "name": "Bismillah Zarai Corporation",
-      "businessName": "Bismillah Zarai Corp",
-      "contactPerson": "Chaudhry Akram",
-      "phone": "+92 300 8654321",
-      "city": "Multan",
-      "address": "Shop 14, Grain Market, Multan",
-      "creditLimit": 2500000.00,
-      "currentBalance": 1850000.00,
-      "status": "ACTIVE",
-      "territory": {
-        "id": "terr_multan_01",
-        "code": "TER-MLT-01",
-        "name": "Multan Sadar"
-      }
-    }
-  ]
-}
-```
-
----
-
-### 6.2 Dealer Credit Balance Inquiry
-Returns the current ledger balance and credit limit to check whether a dealer can place a new order.
-
-- **Method:** `GET`
-- **Endpoint:** `/api/mobile/dealers/:id/balance`
-- **Headers:** `Authorization: Bearer <ACCESS_TOKEN>`
-
-#### Success Response (`200 OK`)
-```json
-{
-  "dealerId": "0194e401-d72b-7c18-8f12-321456987a11",
-  "dealerName": "Bismillah Zarai Corporation",
-  "creditLimit": 2500000.00,
-  "currentBalance": 1850000.00,
-  "availableCredit": 650000.00,
-  "isCreditOverLimit": false
-}
-```
-
----
-
-### 6.3 Dealer Ledger Statement
-Returns the detailed ledger statement of account (debits, credits, running balances, invoices, and payment receipts).
-
-- **Method:** `GET`
-- **Endpoint:** `/api/mobile/dealers/:id/ledger?startDate=2026-09-01&endDate=2026-10-12&limit=50&offset=0`
-- **Headers:** `Authorization: Bearer <ACCESS_TOKEN>`
-
-#### Query Parameters:
-| Parameter | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `startDate` | string | Optional | Filter from date (`YYYY-MM-DD`) |
-| `endDate` | string | Optional | Filter to date (`YYYY-MM-DD`) |
-| `limit` | number | Optional | Default `50`, max `200` |
-| `offset` | number | Optional | Default `0` for pagination |
-
-#### Success Response (`200 OK`)
-```json
-{
-  "dealerId": "0194e401-d72b-7c18-8f12-321456987a11",
-  "openingBalance": 1200000.00,
-  "closingBalance": 1850000.00,
-  "totalDebits": 1150000.00,
-  "totalCredits": 500000.00,
-  "entries": [
-    {
-      "id": "ledg_001",
-      "entryDate": "2026-10-02T10:30:00Z",
-      "entryType": "SALES_INVOICE",
-      "voucherNumber": "INV-2026-0042",
-      "description": "Sales Invoice - Order SO-2026-0089",
-      "debit": 1150000.00,
-      "credit": 0.00,
-      "runningBalance": 2350000.00
-    },
-    {
-      "id": "ledg_002",
-      "entryDate": "2026-10-08T14:15:00Z",
-      "entryType": "PAYMENT_RECEIPT",
-      "voucherNumber": "DRCPT-2026-0019",
-      "description": "CHEQUE Payment - Habib Bank Limited",
-      "debit": 0.00,
-      "credit": 500000.00,
-      "runningBalance": 1850000.00
-    }
-  ]
-}
-```
-
----
-
-### 6.4 Dealer Market Hierarchy Context
-Provides full commercial chain for the dealer.
-
-- **Method:** `GET`
-- **Endpoint:** `/api/v1/dealers/:id/market-hierarchy`
-- **Headers:** `Authorization: Bearer <ACCESS_TOKEN>`
-
-#### Success Response (`200 OK`)
-```json
-{
-  "dealerId": "0194e401-d72b-7c18-8f12-321456987a11",
-  "dealerCode": "DLR-MLT-001",
-  "dealerName": "Bismillah Zarai Corporation",
-  "creditLimit": 2500000,
-  "currentBalance": 1850000,
-  "region": {
-    "id": "reg_south_punjab",
-    "code": "REG-SP",
-    "name": "South Punjab",
-    "businessManager": "Ahmed Raza"
-  },
-  "zone": {
-    "id": "zone_multan",
-    "code": "ZONE-MLT",
-    "name": "Multan Zone",
-    "areaManager": "Bilal Hassan"
-  },
-  "territory": {
-    "id": "terr_multan_01",
-    "code": "TER-MLT-01",
-    "name": "Multan Sadar"
-  },
-  "salesOfficer": {
-    "id": "e4f8d29a-1122-4889-8d1e-927361849102",
-    "name": "Usman Tariq",
-    "phone": "+92 300 1234567"
-  }
-}
-```
-
----
-
-## 7. Sales Order Booking APIs
-
-### 7.1 Book New Sales Order
-Book a new order directly from the dealer's shop.
-
-- **Method:** `POST`
-- **Endpoint:** `/api/mobile/sales-orders`
-- **Headers:** `Authorization: Bearer <ACCESS_TOKEN>`
-
-#### Canonical Order Life-Cycle:
-1. Mobile app books the order ➔ Status is `PENDING`.
-2. ERP Manager reviews and approves/customizes ➔ Status becomes `APPROVED`.
-3. Warehouse dispatches and posts invoice ➔ Status becomes `CONVERTED_TO_SALE` (inventory deducted, dealer ledger debited).
-
-#### Request Body
-```json
-{
-  "dealerId": "0194e401-d72b-7c18-8f12-321456987a11",
-  "orderDate": "2026-10-12",
-  "notes": "Urgent booking for Wheat Season first spraying phase",
-  "pricingPhase": "SEASONAL",
+  "dealerId": "uuid",
+  "warehouseId": "uuid",
+  "orderDate": "2026-12-18",
+  "paymentTerm": "CREDIT",
+  "schemeId": "uuid",
+  "isAcknowledged": true,
+  "notes": "Urgent dispatch",
   "items": [
     {
-      "finishedProductId": "0194e41b-4b2b-7c38-8c11-123456789abc",
-      "productName": "Sulphur 80% WG (1000g)",
-      "quantity": 100,
-      "unitPrice": 1450.00,
-      "totalPrice": 145000.00
-    },
-    {
-      "finishedProductId": "0194e41b-4b2b-7c38-8c11-987654321def",
-      "productName": "Zinc Sulphate 33% (3kg)",
-      "quantity": 50,
-      "unitPrice": 820.00,
-      "totalPrice": 41000.00
+      "schemeId": "uuid",
+      "finishedProductId": "uuid",
+      "batchId": "uuid",
+      "batchNumber": "B-2026-01",
+      "productName": "Vilson 1000ML",
+      "quantity": 10
     }
   ]
 }
 ```
+- **Errors:** `400 Bad Request` (no active rate list for scheme/product; insufficient available warehouse/batch stock), `403 Forbidden` (dealer outside officer territory; attempting to approve own order; attempting to convert order or post invoice).
+- **Corresponding Web Module:** `SalesOrdersView.tsx`
+- **Shared Frontend Hook:** `useSalesOrderEngine`, `useDealerSearch`
 
-#### Success Response (`201 Created`)
-```json
-{
-  "id": "0194e502-8a9c-7d12-9c23-876543210fed",
-  "orderNumber": "SO-2026-0094",
-  "orderDate": "2026-10-12T00:00:00.000Z",
-  "status": "PENDING",
-  "dealerId": "0194e401-d72b-7c18-8f12-321456987a11",
-  "salesOfficerId": "e4f8d29a-1122-4889-8d1e-927361849102",
-  "totalAmount": 186000.00,
-  "notes": "Urgent booking for Wheat Season first spraying phase",
-  "items": [
-    {
-      "id": "so_item_01",
-      "productName": "Sulphur 80% WG (1000g)",
-      "quantity": 100,
-      "unitPrice": 1450.00,
-      "totalPrice": 145000.00
-    },
-    {
-      "id": "so_item_02",
-      "productName": "Zinc Sulphate 33% (3kg)",
-      "quantity": 50,
-      "unitPrice": 820.00,
-      "totalPrice": 41000.00
-    }
-  ],
-  "createdAt": "2026-10-12T16:45:00.000Z"
-}
-```
+### 4.4 Provisional Receipt (PR) Submission, Camera/Gallery Upload & Resubmission (PRs Tab)
+- **Endpoints:**
+  - `GET /api/v1/provisional-receipts/next-number` (`{ "prNumber": "PR-2026-0001" }`)
+  - `GET /api/v1/financial-transactions/bank-accounts` (Company bank accounts)
+  - `POST /api/v1/attachments/upload` (`multipart/form-data`: `file`, `entityType=PROVISIONAL_RECEIPT`, optional `provisionalReceiptId`)
+  - `GET /api/v1/attachments/:id/file` (Authenticated binary stream — Company + Geo-RBAC enforced)
+  - `DELETE /api/v1/attachments/:id` (Uploader/Admin only; blocked once linked PR is `POSTED`)
+  - `POST /api/v1/provisional-receipts` (Always forces `status: 'PENDING_APPROVAL'`, `allocationStatus: 'UNALLOCATED'`, `autoPost: false` for Sales Officers — ZERO premature GL/dealer ledger/collection impact)
+  - `POST /api/v1/provisional-receipts/:id/resubmit` (Edit & resubmit `REJECTED` PR)
+- **Web ERP Finance/Admin Approval Endpoints:**
+  - `POST /api/v1/provisional-receipts/:id/approve` (Atomically posts GL + Dealer Ledger + Collection once; blocked for SO & RM with `403 Forbidden`)
+  - `POST /api/v1/provisional-receipts/:id/reject` (Mandatory reason; notifies SO; blocked for SO & RM with `403 Forbidden`)
+- **Attachment Validation & Security:**
+  - Attachments are **optional** for all PR payment methods (Cash, Bank Transfer, Cheque, DD, Online, Other). When submitted without attachments, Web and Mobile approvers see `"No supporting attachment provided"`. All PRs still follow the mandatory Finance/Admin approval workflow before financial posting.
+  - Allowed MIME types (when uploaded): `image/jpeg`, `image/jpg`, `image/png`, `image/webp`, `application/pdf`.
+  - Max size: `10 MB` (client also auto-compresses large camera photos).
+  - Persistent disk storage: `SHEHSWAR_STORAGE_DIR` (defaults to `C:\ShehswarServer\storage\attachments` on Windows production — outside rotating release directories).
+  - Reassignment protection: `attachmentIds` can only be linked by the original uploader (or Admin) when unlinked (`provisionalReceiptId IS NULL`).
+- **Corresponding Web Module:** `ProvisionalReceiptsView.tsx`
+- **Shared Frontend Hook:** `useProvisionalReceiptEngine`, `useDealerSearch`
 
----
-
-### 7.2 Get Booked Orders History
-Lists all sales orders booked by the sales officer with their live status.
-
-- **Method:** `GET`
-- **Endpoint:** `/api/mobile/sales-orders?dealerId=<optional>&status=<optional>&limit=20&offset=0`
-- **Headers:** `Authorization: Bearer <ACCESS_TOKEN>`
-
-#### Query Parameters:
-| Parameter | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `status` | string | Optional | `ALL`, `PENDING`, `APPROVED`, `CONVERTED_TO_SALE`, `REJECTED` |
-| `dealerId` | string | Optional | Filter orders for a specific dealer |
-| `limit` | number | Optional | Number of orders per page (default `20`) |
-| `offset` | number | Optional | Offset for pagination |
-
-#### Success Response (`200 OK`)
-```json
-{
-  "total": 12,
-  "data": [
-    {
-      "id": "0194e502-8a9c-7d12-9c23-876543210fed",
-      "orderNumber": "SO-2026-0094",
-      "orderDate": "2026-10-12T00:00:00.000Z",
-      "status": "APPROVED",
-      "totalAmount": 186000.00,
-      "dealer": {
-        "id": "0194e401-d72b-7c18-8f12-321456987a11",
-        "name": "Bismillah Zarai Corporation",
-        "code": "DLR-MLT-001"
-      },
-      "items": [
-        {
-          "productName": "Sulphur 80% WG (1000g)",
-          "quantity": 100,
-          "unitPrice": 1450.00,
-          "totalPrice": 145000.00
-        }
-      ],
-      "salesInvoices": []
-    }
-  ]
-}
-```
+### 4.5 Personal Official Ledger & Independent Reconciliation Ledger (Ledger Tab)
+- **Sub-tabs:** `Official Sales & Collection` | `Payment & PR Recon`
+- **Endpoints:**
+  - `GET /api/v1/market-performance/officer/:ownUserId` (Official performance & dealer collection breakdown)
+  - `GET /api/v1/sales-officer-reconciliation/ledger/:ownUserId?startDate=&endDate=` (Independent Excel-style Payment & PR Reconciliation Ledger; completely separate from official dealer accounting)
+- **Geo Scope:** `SalesOfficerReconciliationController` enforces `assertOfficerAccess` so an officer can only view their own reconciliation ledger (`403` for other officers).
+- **Corresponding Web Module:** `MarketPerformanceView.tsx`, `SalesOfficerReconciliationView.tsx`
 
 ---
 
-## 8. Dealer Recovery & Payment Collection API
+## 5. Blocked Financial Mutation Endpoints (Defense-in-Depth)
 
-When an officer collects recovery (Cash, Cheque, Online Transfer) from a dealer in the field:
-
-- **Method:** `POST`
-- **Endpoint:** `/api/mobile/dealer-payments`
-- **Headers:** `Authorization: Bearer <ACCESS_TOKEN>`
-
-### Request Body
-```json
-{
-  "dealerId": "0194e401-d72b-7c18-8f12-321456987a11",
-  "paymentType": "CHEQUE",
-  "amount": 250000.00,
-  "paymentDate": "2026-10-12",
-  "bankName": "Habib Bank Limited (HBL)",
-  "referenceNumber": "CHQ-8901234",
-  "receiptImageUrl": "https://storage.shehswar360.com/receipts/chq_8901234.jpg",
-  "notes": "Post-dated cheque for Oct 20th clear"
-}
-```
-
-#### Payment Types:
-- `CASH`
-- `CHEQUE`
-- `ONLINE_TRANSFER`
-- `DEMAND_DRAFT`
-
-### Success Response (`201 Created`)
-```json
-{
-  "id": "0194e612-4d2a-7e32-9c44-765432109fed",
-  "receiptNumber": "DRCPT-2026-0028",
-  "dealerId": "0194e401-d72b-7c18-8f12-321456987a11",
-  "amount": 250000.00,
-  "paymentType": "CHEQUE",
-  "bankName": "Habib Bank Limited (HBL)",
-  "referenceNumber": "CHQ-8901234",
-  "status": "CONFIRMED",
-  "paymentDate": "2026-10-12T00:00:00.000Z",
-  "createdAt": "2026-10-12T17:10:00.000Z"
-}
-```
-*(Automatically creates credit entry in dealer ledger, reducing outstanding balance).*
+Regardless of database role permissions (even if stale production permissions exist), `GeoScopeService.assertFinancialMutationAllowed` unconditionally returns `403 Forbidden` when `ROLE_SALES_OFFICER` or `ROLE_BUSINESS_MANAGER` (without Admin/Finance role) invokes:
+- `POST /api/v1/financial-transactions/cash-receipt`
+- `POST /api/v1/financial-transactions/bank-receipt`
+- `POST /api/v1/financial-transactions/cash-payment`
+- `POST /api/v1/financial-transactions/bank-payment`
+- `POST /api/v1/financial-transactions/salary-payment`
+- `POST /api/v1/financial-transactions/bank-accounts`
+- `DELETE /api/v1/financial-transactions/:id`
+- `POST /api/v1/dealer-payments`
+- `POST /api/v1/provisional-receipts/:id/approve`, `/reject`, `/allocate`, `/reverse`, `PUT /:id`
+- `POST /api/v1/sales-orders/:id/convert-to-sale`
+- `POST /api/v1/sales-invoices`, `PATCH /:id`, `POST /:id/post*`, `POST /:id/reverse`, `DELETE /:id`
+- `POST /api/v1/sales-returns`, `POST /:id/post*`, `POST /:id/reverse`, `DELETE /:id`
+- `POST /api/v1/dealers/:id/ledger/regenerate`
+- `PUT /api/v1/ledger/source-document`
+- `PATCH /api/v1/credit/overrides/:id/approve`, `/reject`, `POST /api/v1/credit/limits` (Admin-only)
+- `POST/PUT/DELETE /api/v1/pricing/rate-lists*`, `/schemes*`, `PUT /api/v1/pricing/authority-limits` (Admin-only)
 
 ---
 
-## 9. AI Camera OCR Deposit Slip Scanner API
+## 6. Legacy `/api/mobile/*` Endpoints (Backward-Compatibility Only)
 
-Allows the sales officer to take a photo of a bank deposit slip or cheque and automatically parse the amount, date, bank name, and reference number:
+The unified `/mobile` application **does NOT call or depend on any `/api/mobile/*` endpoint**. All mobile screens call the canonical `/api/v1/*` endpoints above.
 
-- **Method:** `POST`
-- **Endpoint:** `/api/v1/operations/ocr/upload`
-- **Headers:** `Authorization: Bearer <ACCESS_TOKEN>`, `Content-Type: multipart/form-data`
+The following legacy routes remain mounted in `apps/api/src/operations/mobile/mobile.controller.ts` solely as thin delegating facades for any older external clients:
 
-#### Form Data Fields:
-- `file`: The binary image captured from camera (JPEG/PNG)
-- `documentType`: `"BANK_RECEIPT"`
-
-#### Success Response (`200 OK`)
-```json
-{
-  "success": true,
-  "extractedData": {
-    "documentType": "BANK_RECEIPT",
-    "amount": 250000.00,
-    "bankName": "Habib Bank Limited",
-    "referenceNumber": "8901234",
-    "date": "2026-10-12",
-    "confidenceScore": 0.96
-  }
-}
-```
-
----
-
-## 10. Offline-First Mobile Sync Strategy
-
-Field Officers often operate without reliable cellular internet. The mobile app should implement the following synchronization architecture:
-
-```mermaid
-flowchart TD
-    A[Sales Officer in Field] -->|Books Order / Payment| B[Local SQLite / WatermelonDB]
-    B --> C{Internet Available?}
-    C -- No --> D[Save with syncStatus: PENDING_SYNC]
-    C -- Yes --> E[POST to Backend API]
-    E -- Success 200/201 --> F[Mark syncStatus: SYNCED]
-    E -- Network Failure --> D
-    D --> G[Background Sync Worker Listener]
-    G -->|Network Restored| E
-```
-
-### Local Database Tables Recommendation:
-1. `products`: Cache products and stock on hand.
-2. `dealers`: Cache officer's assigned dealers and current balances.
-3. `offline_orders`: Store booked orders with `sync_status: 'PENDING_SYNC' | 'SYNCED' | 'FAILED'`.
-4. `offline_payments`: Store collected receipts with `sync_status`.
-
----
-
-## 11. Complete Flutter / React Native Interceptor Example
-
-### TypeScript / Axios Example:
-```typescript
-import axios from 'axios';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-
-const apiClient = axios.create({
-  baseURL: 'http://10.0.2.2:4000', // Or your LAN IP for physical device
-  timeout: 15000,
-});
-
-// 1. Request Interceptor: Attach Bearer Token
-apiClient.interceptors.request.use(async (config) => {
-  const token = await AsyncStorage.getItem('accessToken');
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  return config;
-});
-
-// 2. Response Interceptor: Auto Token Refresh on 401
-apiClient.interceptors.response.use(
-  (response) => response,
-  async (error) => {
-    const originalRequest = error.config;
-    if (error.response?.status === 401 && !originalRequest._retry) {
-      originalRequest._retry = true;
-      const refreshToken = await AsyncStorage.getItem('refreshToken');
-      if (refreshToken) {
-        try {
-          const res = await axios.post('http://10.0.2.2:4000/api/v1/auth/refresh', { refreshToken });
-          const newAccessToken = res.data.accessToken;
-          const newRefreshToken = res.data.refreshToken;
-
-          await AsyncStorage.setItem('accessToken', newAccessToken);
-          await AsyncStorage.setItem('refreshToken', newRefreshToken);
-
-          originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
-          return apiClient(originalRequest);
-        } catch (refreshErr) {
-          await AsyncStorage.multiRemove(['accessToken', 'refreshToken']);
-          // Navigate to Login screen
-        }
-      }
-    }
-    return Promise.reject(error);
-  }
-);
-
-export default apiClient;
-```
-
----
-
-## 12. Standard Error Response Format
-
-All API errors return consistent JSON:
-```json
-{
-  "success": false,
-  "error": {
-    "code": "Forbidden",
-    "message": "Cannot create sales order: dealer belongs to an unauthorized territory.",
-    "correlationId": "1d23413a-bff0-4a4e-9c18-0e72485e67dd",
-    "timestamp": "2026-10-12T16:50:00.000Z"
-  }
-}
-```
-
-### Common HTTP Status Codes:
-- `200 OK`: Request succeeded.
-- `201 Created`: Resource (Order, Payment) successfully created.
-- `400 Bad Request`: Validation failure (e.g., negative quantity, missing dealer).
-- `401 Unauthorized`: Token expired or invalid credentials.
-- `403 Forbidden`: Sales officer attempted to access an unauthorized dealer outside their assigned territory.
-- `404 Not Found`: Dealer, Product, or Order not found.
-- `500 Internal Server Error`: Backend error (includes `correlationId` for log tracing).
+| Legacy Endpoint | Canonical Delegation | Used by `/mobile`? |
+| :--- | :--- | :--- |
+| `POST /api/mobile/auth/login` | `AuthService.login` (`/api/v1/auth/login`) | **No** |
+| `POST /api/mobile/auth/refresh` | `AuthService.refreshToken` (`/api/v1/auth/refresh`) | **No** |
+| `GET /api/mobile/me` | `AuthService.getUserContext` (`/api/v1/auth/me`) | **No** |
+| `GET /api/mobile/dealers` | `SalesService.findAllDealers` (`/api/v1/dealers`) | **No** |
+| `GET /api/mobile/dealers/:id/ledger` | `DealerLedgerService.getDealerLedger` (`/api/v1/dealers/:id/ledger`) | **No** |
+| `GET /api/mobile/catalog` | `SalesService.getProductsForSale` (`/api/v1/sales-orders/available-products`) | **No** |
+| `GET /api/mobile/schemes` | `PricingService.getPricingSchemes` (`/api/v1/pricing/schemes/active`) | **No** |
+| `POST /api/mobile/orders` | `SalesService.createOrder` (`/api/v1/sales-orders`) | **No** |
+| `GET /api/mobile/orders` | `SalesService.findAllOrders` (`/api/v1/sales-orders`) | **No** |
+| `POST /api/mobile/provisional-receipts` | `ProvisionalReceiptsService.createProvisionalReceipt` (`/api/v1/provisional-receipts`) | **No** |
+| `POST /api/mobile/collections` | Returns `403 Forbidden` for field roles (must submit PR) | **No** |

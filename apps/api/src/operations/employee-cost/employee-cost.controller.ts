@@ -14,6 +14,7 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
   Body,
   Param,
   Query,
@@ -154,5 +155,48 @@ export class EmployeeCostController {
       employeeId,
       limit: limit ? parseInt(limit, 10) : 50,
     });
+  }
+
+  @Get('expenses')
+  @RequireAnyPermission('employee_cost:view', 'employee_cost:approve', 'accounting:view')
+  async listEmployeeExpenses(
+    @CurrentUser() user: AuthUser,
+    @Query('companyId') companyId?: string,
+    @Query('status') status?: string,
+  ) {
+    const targetCompanyId = companyId || user.companyId;
+    return this.costService.listEmployeeExpenses(targetCompanyId, user, status);
+  }
+
+  @Patch('expenses/:id/approve')
+  @RequirePermissions('employee_cost:approve')
+  async approveEmployeeExpense(
+    @Param('id') id: string,
+    @Body() body: { expenseType?: 'GENERAL_EXPENSE' | 'VEHICLE_EXPENSE'; remarks?: string },
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.costService.approveOrRejectEmployeeExpense(
+      id,
+      body?.expenseType || 'GENERAL_EXPENSE',
+      true,
+      user,
+      body?.remarks,
+    );
+  }
+
+  @Patch('expenses/:id/reject')
+  @RequirePermissions('employee_cost:approve')
+  async rejectEmployeeExpense(
+    @Param('id') id: string,
+    @Body() body: { expenseType?: 'GENERAL_EXPENSE' | 'VEHICLE_EXPENSE'; reason?: string; remarks?: string },
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.costService.approveOrRejectEmployeeExpense(
+      id,
+      body?.expenseType || 'GENERAL_EXPENSE',
+      false,
+      user,
+      body?.reason || body?.remarks,
+    );
   }
 }

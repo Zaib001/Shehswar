@@ -214,7 +214,16 @@ export interface CreatePurchaseReturnDto {
 // SALES ORDER TYPES
 // ============================================================
 
-export type SalesOrderStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CONVERTED_TO_SALE';
+export type SalesOrderStatus =
+  | 'PENDING'
+  | 'PENDING_RM_APPROVAL'
+  | 'PENDING_ADMIN_APPROVAL'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'REJECTED_BY_RM'
+  | 'REJECTED_BY_ADMIN'
+  | 'CREDIT_HOLD'
+  | 'CONVERTED_TO_SALE';
 
 export interface CreateSalesOrderItemDto {
   finishedProductId?: string;
@@ -251,12 +260,16 @@ export interface CreateSalesOrderDto {
   pricingPhase?: 'CASH' | 'SEASONAL' | 'ADVANCE_BOOKING' | 'VD' | 'NET_RATE' | string;
   commercialCondition?: string;
   documentFormat?: 'BASIC_DELIVERY' | 'STANDARD_SALES' | 'COMMERCIAL_FULL' | string;
+  isAcknowledged?: boolean;
   items: CreateSalesOrderItemDto[];
 }
 
 export interface ApproveSalesOrderDto {
   approved: boolean;
   rejectionReason?: string;
+  remarks?: string;
+  stage?: 'REGIONAL' | 'ADMIN';
+  items?: CreateSalesOrderItemDto[];
 }
 
 // ============================================================

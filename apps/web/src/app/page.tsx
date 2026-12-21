@@ -158,6 +158,23 @@ export default function ShowroomPage() {
 
   useEffect(() => {
     if (!user) return;
+    const roles = (user.roles || []).map((r) => String(r).toUpperCase());
+    const isFieldMobileRole =
+      !user.isSuperAdmin &&
+      !roles.includes('ROLE_SUPER_ADMIN') &&
+      !roles.includes('ROLE_COMPANY_ADMIN') &&
+      roles.some((r) => ['ROLE_SALES_OFFICER', 'ROLE_BUSINESS_MANAGER'].includes(r));
+
+    if (
+      typeof window !== 'undefined' &&
+      isFieldMobileRole &&
+      window.innerWidth < 768 &&
+      !window.location.search.includes('desktop=1')
+    ) {
+      window.location.href = '/mobile';
+      return;
+    }
+
     if (user.isSuperAdmin) {
       setCurrentRoute('dashboard');
     } else if (user.roles?.includes('ROLE_PROCUREMENT_MGR')) {

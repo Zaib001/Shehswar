@@ -30,7 +30,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
-import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
+import { RequirePermissions } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { CurrentContext } from '../../core/decorators/current-context.decorator';
 import {
@@ -45,11 +45,15 @@ import {
   ResolvePriceDto,
 } from '@shehswar/types';
 import { PricingService, UpsertRateListDto } from './pricing.service';
+import { GeoScopeService } from '../../core/security/geo-scope.service';
 
 @Controller('api/v1/pricing')
 @UseGuards(JwtAuthGuard)
 export class PricingController {
-  constructor(private readonly pricingService: PricingService) {}
+  constructor(
+    private readonly pricingService: PricingService,
+    private readonly geoScope: GeoScopeService,
+  ) {}
 
   // ==========================================
   // RATE LISTS
@@ -90,13 +94,14 @@ export class PricingController {
   }
 
   @Post('rate-lists')
-  @RequireAnyPermission('sales_order:modify_price', 'sales_order:create')
+  @RequirePermissions('sales_order:modify_price')
   async createRateList(
     @Body() dto: CreateRateListDto | UpsertRateListDto,
     @CurrentUser() user: AuthUser,
     @CurrentContext() ctx: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
   ) {
+    this.geoScope.assertAdminOnly(user, 'creating rate lists or overriding pricing');
     const targetCompanyId = (dto as any).companyId || queryCompanyId || ctx?.companyId || user.companyId;
     // If legacy UpsertRateListDto was passed
     if ('finishedProductId' in dto && 'phase' in dto) {
@@ -114,6 +119,7 @@ export class PricingController {
     @CurrentContext() ctx: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
   ) {
+    this.geoScope.assertAdminOnly(user, 'updating rate lists or overriding pricing');
     const effectiveCompanyId = (dto as any).companyId || queryCompanyId || ctx?.companyId || user.companyId;
     return this.pricingService.updateRateList(id, dto, user, effectiveCompanyId);
   }
@@ -127,6 +133,7 @@ export class PricingController {
     @CurrentContext() ctx: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
   ) {
+    this.geoScope.assertAdminOnly(user, 'creating rate list versions');
     const effectiveCompanyId = (dto as any).companyId || queryCompanyId || ctx?.companyId || user.companyId;
     return this.pricingService.createRateListVersion({ ...dto, rateListId: id, companyId: effectiveCompanyId }, user);
   }
@@ -138,6 +145,7 @@ export class PricingController {
     @Body() body: { newCode: string; newName: string },
     @CurrentUser() user: AuthUser,
   ) {
+    this.geoScope.assertAdminOnly(user, 'duplicating rate lists');
     return this.pricingService.duplicateRateList(id, body.newCode, body.newName, user);
   }
 
@@ -149,6 +157,7 @@ export class PricingController {
     @CurrentContext() ctx: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
   ) {
+    this.geoScope.assertAdminOnly(user, 'archiving rate lists');
     const effectiveCompanyId = queryCompanyId || ctx?.companyId || user.companyId;
     return this.pricingService.archiveRateList(id, user, effectiveCompanyId);
   }
@@ -162,6 +171,7 @@ export class PricingController {
     @CurrentContext() ctx: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
   ) {
+    this.geoScope.assertAdminOnly(user, 'modifying rate list products');
     const effectiveCompanyId = body?.companyId || queryCompanyId || ctx?.companyId || user.companyId;
     return this.pricingService.addNewProductsToRateList(id, body || {}, user, effectiveCompanyId);
   }
@@ -202,10 +212,12 @@ export class PricingController {
   }
 
   @Post('scheme-types')
+  @RequirePermissions('sales_order:modify_price')
   async createSchemeType(
     @Body() body: { code: string; name: string; defaultShortCode?: string; description?: string; status?: string },
     @CurrentUser() user: AuthUser,
   ) {
+    this.geoScope.assertAdminOnly(user, 'creating scheme types');
     return this.pricingService.createSchemeType(body, user);
   }
 
@@ -219,10 +231,12 @@ export class PricingController {
   }
 
   @Post('payment-types')
+  @RequirePermissions('sales_order:modify_price')
   async createSchemePaymentType(
     @Body() body: { code: string; name: string; description?: string; status?: string },
     @CurrentUser() user: AuthUser,
   ) {
+    this.geoScope.assertAdminOnly(user, 'creating scheme payment types');
     return this.pricingService.createSchemePaymentType(body, user);
   }
 
@@ -288,6 +302,7 @@ export class PricingController {
     @CurrentUser() user: AuthUser,
     @CurrentContext() ctx: SecurityContext,
   ) {
+    this.geoScope.assertAdminOnly(user, 'creating commercial pricing schemes');
     const targetCompanyId = dto.companyId || ctx?.companyId || user.companyId;
     return this.pricingService.createPricingScheme(dto, user, targetCompanyId);
   }
@@ -310,6 +325,7 @@ export class PricingController {
     @CurrentContext() ctx: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
   ) {
+    this.geoScope.assertAdminOnly(user, 'modifying pricing scheme products');
     const targetCompanyId = body?.companyId || queryCompanyId || ctx?.companyId || user.companyId;
     return this.pricingService.addProductToScheme(id, body, user, targetCompanyId);
   }
@@ -323,6 +339,7 @@ export class PricingController {
     @CurrentContext() ctx: SecurityContext,
     @Query('companyId') queryCompanyId?: string,
   ) {
+    this.geoScope.assertAdminOnly(user, 'updating commercial pricing schemes');
     const targetCompanyId = (dto as any).companyId || queryCompanyId || ctx?.companyId || user.companyId;
     return this.pricingService.updatePricingScheme(id, dto, user, targetCompanyId);
   }
@@ -333,6 +350,7 @@ export class PricingController {
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
   ) {
+    this.geoScope.assertAdminOnly(user, 'deleting pricing schemes');
     return this.pricingService.deletePricingScheme(id, user);
   }
 
@@ -356,6 +374,7 @@ export class PricingController {
     @Body() dto: UpdatePricingAuthorityLimitDto,
     @CurrentUser() user: AuthUser,
   ) {
+    this.geoScope.assertAdminOnly(user, 'updating pricing authority limits');
     return this.pricingService.updateAuthorityLimit(dto, user);
   }
 

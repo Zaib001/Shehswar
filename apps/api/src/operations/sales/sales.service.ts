@@ -22,8 +22,10 @@ import {
   ConflictException,
   ForbiddenException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
+import { GeoScopeService } from '../../core/security/geo-scope.service';
 import { Prisma } from '@shehswar/database';
 import { TransactionService } from '../../common/services/transaction.service';
 import { InventoryService } from '../inventory/inventory.service';
@@ -62,7 +64,92 @@ export class SalesService {
     private readonly financeService: FinanceService,
     private readonly creditControlService: CreditControlService,
     private readonly codeGen: CodeGenerationService,
+    @Optional() private readonly geoScope?: GeoScopeService,
   ) { }
+
+  private async notifyCompanyAdmins(
+    organizationId: string,
+    companyId: string,
+    templateCode: string,
+    title: string,
+    body: string,
+    data?: Record<string, unknown>,
+  ) {
+    try {
+      if (!this.prisma?.user?.findMany || !this.notificationService?.dispatch) return;
+      const admins = await this.prisma.user.findMany({
+        where: {
+          organizationId,
+          isActive: true,
+          OR: [
+            { isSuperAdmin: true },
+            {
+              companyId,
+              userRoles: {
+                some: {
+                  role: {
+                    code: { in: ['ROLE_SUPER_ADMIN', 'ROLE_COMPANY_ADMIN', 'ROLE_FINANCE_MGR'] },
+                  },
+                },
+              },
+            },
+          ],
+        },
+        select: { id: true },
+        take: 15,
+      });
+      await Promise.all(
+        admins.map((a) =>
+          this.notificationService
+            .dispatch({
+              recipientId: a.id,
+              organizationId,
+              companyId,
+              templateCode,
+              channel: NotificationChannel.IN_APP,
+              title,
+              body,
+              data,
+            })
+            .catch(() => undefined),
+        ),
+      );
+    } catch {
+      // Non-blocking notification failure
+    }
+  }
+
+  private async recordOrderApprovalHistory(params: {
+    salesOrderId: string;
+    companyId: string;
+    stage: 'SUBMISSION' | 'RM_APPROVAL' | 'ADMIN_APPROVAL' | 'RESUBMISSION';
+    action: 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'RESUBMITTED' | 'MODIFIED_RESET';
+    fromStatus?: string | null;
+    toStatus: string;
+    actor: AuthUser;
+    remarks?: string | null;
+  }) {
+    try {
+      if (!(this.prisma as any)?.salesOrderApprovalHistory?.create) return;
+      await (this.prisma as any).salesOrderApprovalHistory.create({
+        data: {
+          id: uuidv7(),
+          salesOrderId: params.salesOrderId,
+          companyId: params.companyId,
+          stage: params.stage,
+          action: params.action,
+          fromStatus: params.fromStatus ?? null,
+          toStatus: params.toStatus,
+          actorId: params.actor.id,
+          actorName: `${params.actor.firstName || ''} ${params.actor.lastName || ''}`.trim() || params.actor.email,
+          actorRole: params.actor.roles?.[0] || (params.actor.isSuperAdmin ? 'ROLE_SUPER_ADMIN' : 'USER'),
+          remarks: params.remarks ?? null,
+        },
+      });
+    } catch {
+      // Non-blocking in legacy unit tests without approval history mock
+    }
+  }
 
   /**
    * Helper to resolve all valid company IDs for the current company context
@@ -124,34 +211,46 @@ export class SalesService {
       ];
     }
 
-    // Role-based Market Scope Enforcement (Section 11)
-    if (actor && !actor.isSuperAdmin && !actor.roles.includes('ROLE_SUPER_ADMIN') && !actor.roles.includes('ROLE_COMPANY_ADMIN')) {
-      const assignments = await this.prisma.userMarketAssignment.findMany({
-        where: { userId: actor.id, status: 'ACTIVE' },
-      });
-      if (assignments.length > 0) {
-        const authorizedTerritoryIds = new Set<string>();
-        for (const ma of assignments) {
-          if (ma.territoryId) authorizedTerritoryIds.add(ma.territoryId);
-          if (ma.zoneId) {
-            const zTerrs = await this.prisma.territory.findMany({ where: { zoneId: ma.zoneId, isActive: true }, select: { id: true } });
-            zTerrs.forEach((t) => authorizedTerritoryIds.add(t.id));
-          }
-          if (ma.regionId) {
-            const rTerrs = await this.prisma.territory.findMany({ where: { zone: { regionId: ma.regionId }, isActive: true }, select: { id: true } });
-            rTerrs.forEach((t) => authorizedTerritoryIds.add(t.id));
-          }
+    // Role-based Market Scope Enforcement (Unified GeoScopeService)
+    if (actor) {
+      if (this.geoScope) {
+        const scope = await this.geoScope.resolveScope(actor, companyId);
+        if (!scope.isCompanyWide) {
+          const allowedDealers = scope.allowedDealerIds || [];
+          where.AND = [
+            ...(where.AND || []),
+            { id: { in: allowedDealers.length > 0 ? allowedDealers : ['00000000-0000-0000-0000-000000000000'] } },
+          ];
         }
-        const terrList = Array.from(authorizedTerritoryIds);
-        where.AND = [
-          {
-            OR: [
-              ...(terrList.length > 0 ? [{ territoryId: { in: terrList } }] : []),
-              { assignedFieldOfficerId: actor.id },
-              { officerAssignments: { some: { userId: actor.id } } },
-            ],
-          },
-        ];
+      } else if (!actor.isSuperAdmin && !actor.roles.includes('ROLE_SUPER_ADMIN') && !actor.roles.includes('ROLE_COMPANY_ADMIN')) {
+        const assignments = await this.prisma.userMarketAssignment.findMany({
+          where: { userId: actor.id, status: 'ACTIVE' },
+        });
+        if (assignments.length > 0) {
+          const authorizedTerritoryIds = new Set<string>();
+          for (const ma of assignments) {
+            if (ma.territoryId) authorizedTerritoryIds.add(ma.territoryId);
+            if (ma.zoneId) {
+              const zTerrs = await this.prisma.territory.findMany({ where: { zoneId: ma.zoneId, isActive: true }, select: { id: true } });
+              zTerrs.forEach((t) => authorizedTerritoryIds.add(t.id));
+            }
+            if (ma.regionId) {
+              const rTerrs = await this.prisma.territory.findMany({ where: { zone: { regionId: ma.regionId }, isActive: true }, select: { id: true } });
+              rTerrs.forEach((t) => authorizedTerritoryIds.add(t.id));
+            }
+          }
+          const terrList = Array.from(authorizedTerritoryIds);
+          where.AND = [
+            ...(where.AND || []),
+            {
+              OR: [
+                ...(terrList.length > 0 ? [{ territoryId: { in: terrList } }] : []),
+                { assignedFieldOfficerId: actor.id },
+                { officerAssignments: { some: { userId: actor.id } } },
+              ],
+            },
+          ];
+        }
       }
     }
 
@@ -950,7 +1049,46 @@ export class SalesService {
     }
     if (filters?.dealerId) where.dealerId = filters.dealerId;
     if (filters?.salesOfficerId) where.salesOfficerId = filters.salesOfficerId;
-    if (filters?.status && filters.status !== 'ALL') where.status = filters.status;
+    if (filters?.status && filters.status !== 'ALL') {
+      const statuses = String(filters.status)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      where.status = statuses.length > 1 ? { in: statuses } : statuses[0];
+    }
+
+    // Unified Geo-RBAC Enforcement for Orders List (Sales Officer -> own orders; RM/AM -> assigned geo scope)
+    if (actor && this.geoScope) {
+      const scope = await this.geoScope.resolveScope(actor, where.companyId || companyId);
+      if (!scope.isCompanyWide) {
+        if (scope.roleTier === 'SALES_OFFICER') {
+          const allowedDealers = scope.allowedDealerIds || [];
+          where.AND = [
+            ...(where.AND || []),
+            {
+              OR: [
+                { salesOfficerId: actor.id },
+                { createdById: actor.id },
+                ...(allowedDealers.length > 0 ? [{ dealerId: { in: allowedDealers } }] : []),
+              ],
+            },
+          ];
+        } else {
+          const geoOr: any[] = [];
+          if (scope.allowedRegionIds?.length) geoOr.push({ regionId: { in: scope.allowedRegionIds } });
+          if (scope.allowedZoneIds?.length) geoOr.push({ zoneId: { in: scope.allowedZoneIds } });
+          if (scope.allowedTerritoryIds?.length) geoOr.push({ territoryId: { in: scope.allowedTerritoryIds } });
+          if (scope.allowedDealerIds?.length) geoOr.push({ dealerId: { in: scope.allowedDealerIds } });
+          if (scope.allowedOfficerIds?.length) geoOr.push({ salesOfficerId: { in: scope.allowedOfficerIds } });
+          where.AND = [
+            ...(where.AND || []),
+            geoOr.length > 0
+              ? { OR: geoOr }
+              : { id: '00000000-0000-0000-0000-000000000000' },
+          ];
+        }
+      }
+    }
 
     if (filters?.acknowledgement) {
       if (filters.acknowledgement === 'ACKNOWLEDGED' || filters.acknowledgement === 'true') {
@@ -1132,6 +1270,35 @@ export class SalesService {
 
     if (!order) throw new NotFoundException('Sales order not found');
 
+    // Enforce Geo-RBAC on single order lookup
+    if (actor && this.geoScope) {
+      const scope = await this.geoScope.resolveScope(actor, order.companyId);
+      if (!scope.isCompanyWide) {
+        const allowed =
+          order.salesOfficerId === actor.id ||
+          order.createdById === actor.id ||
+          (order.dealerId && scope.allowedDealerIds?.includes(order.dealerId)) ||
+          (order.regionId && scope.allowedRegionIds?.includes(order.regionId)) ||
+          (order.zoneId && scope.allowedZoneIds?.includes(order.zoneId)) ||
+          (order.territoryId && scope.allowedTerritoryIds?.includes(order.territoryId));
+        if (!allowed) {
+          throw new ForbiddenException('Access denied: this sales order is outside your authorized geographical scope.');
+        }
+      }
+    }
+
+    let approvalHistory: any[] = [];
+    try {
+      if ((this.prisma as any)?.salesOrderApprovalHistory?.findMany) {
+        approvalHistory = await (this.prisma as any).salesOrderApprovalHistory.findMany({
+          where: { salesOrderId: order.id },
+          orderBy: { createdAt: 'asc' },
+        });
+      }
+    } catch {
+      approvalHistory = [];
+    }
+
     // Attach recent payments for admin review context
     const recentPayments = await this.prisma.dealerPaymentReceipt.findMany({
       where: { dealerId: order.dealerId, companyId },
@@ -1178,6 +1345,7 @@ export class SalesService {
       ...this.serializeOrder(order),
       items: itemsWithStock,
       recentPayments: recentPayments.map((p) => ({ ...p, amount: Number(p.amount) })),
+      approvalHistory,
     };
   }
 
@@ -1189,11 +1357,10 @@ export class SalesService {
       throw new BadRequestException('A company cannot be selected as a customer dealer. Please select a valid commercial dealer.');
     }
 
-    const allowedCompanyIds = await this.resolveAllowedCompanyIds(companyId);
-    let dealer = await this.prisma.dealer.findFirst({
+    const dealer = await this.prisma.dealer.findFirst({
       where: {
         id: dto.dealerId,
-        ...(allowedCompanyIds.length > 0 ? { companyId: { in: allowedCompanyIds } } : { companyId }),
+        companyId,
       },
       include: {
         territory: {
@@ -1207,26 +1374,12 @@ export class SalesService {
         },
       },
     });
-    if (!dealer) {
-      dealer = await this.prisma.dealer.findFirst({
-        where: { id: dto.dealerId },
-        include: {
-          territory: {
-            include: {
-              zone: {
-                include: {
-                  region: true,
-                },
-              },
-            },
-          },
-        },
-      });
-    }
-    if (!dealer) throw new NotFoundException('Dealer not found');
+    if (!dealer) throw new NotFoundException('Dealer not found in active company');
 
-    // Section 11 & 16: Validate market scope for non-admin users
-    if (!actor.isSuperAdmin && !actor.roles.includes('ROLE_SUPER_ADMIN') && !actor.roles.includes('ROLE_COMPANY_ADMIN')) {
+    // Unified Geo-RBAC Scope Validation (prevents cross-territory & cross-company order creation)
+    if (this.geoScope) {
+      await this.geoScope.assertDealerAccess(actor, companyId, dealer.id);
+    } else if (!actor.isSuperAdmin && !actor.roles.includes('ROLE_SUPER_ADMIN') && !actor.roles.includes('ROLE_COMPANY_ADMIN')) {
       const assignments = await this.prisma.userMarketAssignment.findMany({
         where: { userId: actor.id, status: 'ACTIVE' },
       });
@@ -1294,10 +1447,13 @@ export class SalesService {
       let itemRateListId = item.rateListId || dto.rateListId || null;
       let itemRateListVersionId = item.rateListVersionId || dto.rateListVersionId || null;
 
-      const canManualOverride = Boolean(
-        actor.isSuperAdmin ||
-        actor.roles?.some((r) => ['ROLE_SUPER_ADMIN', 'SUPER_ADMIN', 'ADMIN', 'ROLE_COMPANY_ADMIN', 'BUSINESS_MANAGER', 'AREA_MANAGER'].includes(r.toUpperCase())),
-      );
+      // Pricing override authority is strictly Admin-only (enforced on backend regardless of UI)
+      const canManualOverride = this.geoScope
+        ? this.geoScope.isAdminOrSuper(actor)
+        : Boolean(
+            actor.isSuperAdmin ||
+              actor.roles?.some((r) => ['ROLE_SUPER_ADMIN', 'SUPER_ADMIN', 'ADMIN', 'ROLE_COMPANY_ADMIN'].includes(r.toUpperCase())),
+          );
       let resolvedRateFound = true;
       let resolvedOriginalBaseRate = 0;
       let resolvedOriginalDiscountPct = 0;
@@ -1437,7 +1593,7 @@ export class SalesService {
                 salesOrder: {
                   companyId,
                   warehouseId: dto.warehouseId,
-                  status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
+                  status: { in: ['PENDING', 'PENDING_RM_APPROVAL', 'PENDING_ADMIN_APPROVAL', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
                   salesInvoices: { none: { postingStatus: 'POSTED' } },
                 },
               },
@@ -1489,7 +1645,7 @@ export class SalesService {
                 salesOrder: {
                   companyId,
                   ...(dto.warehouseId ? { warehouseId: dto.warehouseId } : {}),
-                  status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
+                  status: { in: ['PENDING', 'PENDING_RM_APPROVAL', 'PENDING_ADMIN_APPROVAL', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
                   salesInvoices: { none: { postingStatus: 'POSTED' } },
                 },
               },
@@ -1556,10 +1712,34 @@ export class SalesService {
       }
     }
 
-    const orderStatus = isCreditHold ? 'CREDIT_HOLD' : 'PENDING';
+    const isActorAdmin = this.geoScope
+      ? this.geoScope.isAdminOrSuper(actor)
+      : Boolean(actor.isSuperAdmin || actor.roles?.some((r) => ['ROLE_SUPER_ADMIN', 'ROLE_COMPANY_ADMIN'].includes(r.toUpperCase())));
+    const isActorRegionalMgr = this.geoScope
+      ? (this.geoScope.isRegionalOrBusinessManager(actor) || this.geoScope.isAreaManager(actor)) && !isActorAdmin
+      : Boolean(!isActorAdmin && actor.roles?.some((r) => ['ROLE_BUSINESS_MANAGER', 'ROLE_AREA_MANAGER'].includes(r.toUpperCase())));
+
+    const orderStatus = isCreditHold
+      ? 'CREDIT_HOLD'
+      : isActorAdmin
+        ? 'PENDING'
+        : isActorRegionalMgr
+          ? 'PENDING_ADMIN_APPROVAL'
+          : 'PENDING_RM_APPROVAL';
+    const approvalStage = isCreditHold
+      ? 'PENDING_RM'
+      : isActorAdmin
+        ? 'PENDING_ADMIN'
+        : isActorRegionalMgr
+          ? 'PENDING_ADMIN'
+          : 'PENDING_RM';
+
     const finalReason = isCreditHold
       ? creditHoldReason
       : (requiresEscalation ? 'Pending manager approval: Line items exceed standard role pricing authority' : null);
+
+    const isAcknowledged = Boolean((dto as any).isAcknowledged);
+    const now = new Date();
 
     const order = await this.prisma.salesOrder.create({
       data: {
@@ -1576,8 +1756,11 @@ export class SalesService {
         businessManagerId,
         createdById,
         warehouseId: dto.warehouseId ?? null,
-        orderDate: dto.orderDate ? new Date(dto.orderDate) : new Date(),
+        orderDate: dto.orderDate ? new Date(dto.orderDate) : now,
         status: orderStatus as any,
+        approvalStage,
+        rmApprovedById: isActorRegionalMgr ? actor.id : null,
+        rmApprovedAt: isActorRegionalMgr ? now : null,
         rejectionReason: finalReason,
         totalAmount: orderTotalAmount,
         discountAmount: orderTotalDiscount,
@@ -1591,6 +1774,8 @@ export class SalesService {
         commercialCondition: dto.commercialCondition ?? (primarySchemeName || null),
         documentFormat: dto.documentFormat ?? 'COMMERCIAL_FULL',
         notes: dto.notes ?? null,
+        isAcknowledged,
+        acknowledgedAt: isAcknowledged ? now : null,
         items: {
           create: resolvedItems,
         },
@@ -1607,7 +1792,55 @@ export class SalesService {
       },
     });
 
-    this.logger.log(`Sales Order created: ${orderNumber} for dealer ${dealer.name} | Total: ${orderTotalAmount} PKR | Scheme: ${primarySchemeName || 'Standard'}`);
+    await this.recordOrderApprovalHistory({
+      salesOrderId: order.id,
+      companyId,
+      stage: 'SUBMISSION',
+      action: 'SUBMITTED',
+      fromStatus: null,
+      toStatus: orderStatus,
+      actor,
+      remarks: dto.notes || (isAcknowledged ? 'Submitted with dealer acknowledgement' : 'Order submitted'),
+    });
+
+    // Notify Stage-1 Regional Manager (or Admins if RM not assigned / RM created order)
+    if (orderStatus === 'PENDING_RM_APPROVAL' || orderStatus === 'CREDIT_HOLD') {
+      const rmRecipientId = businessManagerId || areaManagerId;
+      if (rmRecipientId && rmRecipientId !== actor.id) {
+        await this.notificationService
+          .dispatch({
+            recipientId: rmRecipientId,
+            organizationId,
+            companyId,
+            templateCode: 'SO_PENDING_RM_APPROVAL',
+            channel: NotificationChannel.IN_APP,
+            title: `New Sales Order Awaiting Regional Approval`,
+            body: `Order ${orderNumber} for ${dealer.name} (PKR ${orderTotalAmount.toLocaleString()}) requires your approval.`,
+            data: { orderId: order.id, orderNumber, status: orderStatus, category: 'SALES' },
+          })
+          .catch(() => undefined);
+      } else {
+        await this.notifyCompanyAdmins(
+          organizationId,
+          companyId,
+          'SO_PENDING_ADMIN_APPROVAL',
+          'New Sales Order Awaiting Approval',
+          `Order ${orderNumber} for ${dealer.name} (PKR ${orderTotalAmount.toLocaleString()}) was submitted.`,
+          { orderId: order.id, orderNumber, status: orderStatus, category: 'SALES' },
+        );
+      }
+    } else if (orderStatus === 'PENDING_ADMIN_APPROVAL') {
+      await this.notifyCompanyAdmins(
+        organizationId,
+        companyId,
+        'SO_PENDING_ADMIN_APPROVAL',
+        'Sales Order Awaiting Final Admin Approval',
+        `Order ${orderNumber} for ${dealer.name} (PKR ${orderTotalAmount.toLocaleString()}) requires final approval.`,
+        { orderId: order.id, orderNumber, status: orderStatus, category: 'SALES' },
+      );
+    }
+
+    this.logger.log(`Sales Order created: ${orderNumber} [${orderStatus}] for dealer ${dealer.name} | Total: ${orderTotalAmount} PKR | Ack: ${isAcknowledged}`);
     return this.serializeOrder(order);
   }
 
@@ -1671,6 +1904,15 @@ export class SalesService {
     if (order.status === 'CONVERTED_TO_SALE') {
       throw new BadRequestException('Cannot modify order that has already been converted to sales invoice');
     }
+    const isAdminActor = this.geoScope
+      ? this.geoScope.isAdminOrSuper(actor)
+      : Boolean(actor.isSuperAdmin || actor.roles?.some((r) => ['ROLE_SUPER_ADMIN', 'ROLE_COMPANY_ADMIN'].includes(r.toUpperCase())));
+    if (!isAdminActor && order.status === 'APPROVED') {
+      throw new ForbiddenException('Cannot modify an order after final Admin approval.');
+    }
+    if (this.geoScope) {
+      await this.geoScope.assertDealerAccess(actor, order.companyId, order.dealerId);
+    }
 
     return this.transactionService.runInTransaction(async (tx) => {
       let totalAmount = Number(order.totalAmount);
@@ -1729,6 +1971,8 @@ export class SalesService {
         appliedSchemeName = undefined;
       }
 
+      const isRequiringReapproval = order.status === 'APPROVED' && (dto.items !== undefined || dto.discountAmount !== undefined || dto.schemeId !== undefined || dto.rateListId !== undefined);
+
       const updated = await tx.salesOrder.update({
         where: { id },
         data: {
@@ -1744,6 +1988,16 @@ export class SalesService {
           discountAmount: totalDiscount,
           freeQuantityTotal: totalFreeQty,
           totalAmount,
+          ...(isRequiringReapproval
+            ? {
+                status: 'PENDING_ADMIN_APPROVAL',
+                approvalStage: 'PENDING_ADMIN',
+                adminApprovedById: null,
+                adminApprovedAt: null,
+                approvedById: null,
+                approvedAt: null,
+              }
+            : {}),
         },
         include: {
           dealer: { select: { id: true, name: true, code: true } },
@@ -1754,14 +2008,31 @@ export class SalesService {
         },
       });
 
-      this.logger.log(`Sales Order ${order.orderNumber} updated by ${actor.email}. Total: ${totalAmount} | Scheme: ${appliedSchemeName || 'None'}`);
+      if (isRequiringReapproval) {
+        await this.recordOrderApprovalHistory({
+          salesOrderId: order.id,
+          companyId: order.companyId,
+          stage: 'ADMIN_APPROVAL',
+          action: 'MODIFIED_RESET',
+          fromStatus: 'APPROVED',
+          toStatus: 'PENDING_ADMIN_APPROVAL',
+          actor,
+          remarks: 'Approved order modified; prior Admin approval invalidated and re-approval required.',
+        });
+      }
+
+      this.logger.log(`Sales Order ${order.orderNumber} updated by ${actor.email}. Total: ${totalAmount} | Scheme: ${appliedSchemeName || 'None'}${isRequiringReapproval ? ' (Re-approval required)' : ''}`);
       return this.serializeOrder(updated);
     });
   }
 
   /**
-   * Approve or reject a sales order.
-   * This is the SINGLE record — mobile sees the same status change immediately.
+   * Canonical Two-Stage Sales Order Approval Workflow (Shared by Web & Mobile):
+   *   Stage 1 (Regional Manager / Business Manager):
+   *     PENDING_RM_APPROVAL / PENDING -> PENDING_ADMIN_APPROVAL (or REJECTED_BY_RM)
+   *   Stage 2 (Company Admin / Super Admin / Finance):
+   *     PENDING_ADMIN_APPROVAL / PENDING -> APPROVED (or REJECTED_BY_ADMIN)
+   * Prevents Sales Officer self-approval, duplicate approvals, skipped stages, and out-of-scope approvals.
    */
   async approveOrRejectOrder(
     id: string,
@@ -1769,6 +2040,18 @@ export class SalesService {
     actor: AuthUser,
     queryCompanyId?: string,
   ) {
+    // 1. Block Sales Officers from ever approving or rejecting orders
+    const isStrictlySo = this.geoScope
+      ? this.geoScope.isStrictlySalesOfficer(actor)
+      : Boolean(
+          actor.roles?.some((r) => ['ROLE_SALES_OFFICER', 'SALES_OFFICER'].includes(r.toUpperCase())) &&
+            !actor.isSuperAdmin &&
+            !actor.roles?.some((r) => ['ROLE_SUPER_ADMIN', 'ROLE_COMPANY_ADMIN', 'ROLE_BUSINESS_MANAGER', 'ROLE_AREA_MANAGER', 'ROLE_FINANCE_MGR'].includes(r.toUpperCase())),
+        );
+    if (isStrictlySo) {
+      throw new ForbiddenException('Sales Officers are not authorized to approve or reject sales orders.');
+    }
+
     const isSuper = Boolean(actor && (actor.isSuperAdmin || actor.roles?.includes('ROLE_SUPER_ADMIN')));
     const targetCompId = dto?.companyId || queryCompanyId || actor.companyId;
     const allowedCompanyIds = await this.resolveAllowedCompanyIds(targetCompId);
@@ -1781,43 +2064,201 @@ export class SalesService {
     }
     const order = await this.prisma.salesOrder.findFirst({
       where,
+      include: { dealer: { select: { id: true, name: true } } },
     });
     if (!order) throw new NotFoundException('Sales order not found');
-    if (order.status !== 'PENDING') {
-      throw new BadRequestException(`Order is already ${order.status}`);
+
+    // 2. Enforce Geo-RBAC for Regional/Area Managers
+    if (this.geoScope) {
+      const scope = await this.geoScope.resolveScope(actor, order.companyId);
+      if (!scope.isCompanyWide) {
+        const inScope =
+          (order.regionId && scope.allowedRegionIds?.includes(order.regionId)) ||
+          (order.zoneId && scope.allowedZoneIds?.includes(order.zoneId)) ||
+          (order.territoryId && scope.allowedTerritoryIds?.includes(order.territoryId)) ||
+          (order.dealerId && scope.allowedDealerIds?.includes(order.dealerId));
+        if (!inScope) {
+          throw new ForbiddenException('Access denied: you cannot approve or reject an order outside your assigned region/territory.');
+        }
+      }
     }
 
-    const newStatus = dto.approved ? 'APPROVED' : 'REJECTED';
+    const isAdminApprover = this.geoScope
+      ? this.geoScope.canApproveSalesOrderAdmin(actor)
+      : Boolean(actor.isSuperAdmin || actor.roles?.some((r) => ['ROLE_SUPER_ADMIN', 'ROLE_COMPANY_ADMIN', 'ROLE_FINANCE_MGR'].includes(r.toUpperCase())));
+
+    const prevStatus = order.status;
+    if (['APPROVED', 'CONVERTED_TO_SALE'].includes(prevStatus)) {
+      throw new BadRequestException(`Order is already ${prevStatus} and cannot be approved again.`);
+    }
+    if (['REJECTED', 'REJECTED_BY_RM', 'REJECTED_BY_ADMIN'].includes(prevStatus)) {
+      throw new BadRequestException(`Order is currently ${prevStatus}. The Sales Officer must edit and resubmit it before review.`);
+    }
+
+    const now = new Date();
+    let newStatus: string;
+    let approvalStage: string;
+    let historyStage: 'RM_APPROVAL' | 'ADMIN_APPROVAL';
+    const updateData: Record<string, any> = {};
+
+    if (dto.approved) {
+      // Credit Hold Enforcement: CREDIT_HOLD orders cannot bypass credit controls unless
+      // an APPROVED CreditOverrideRequest exists or live credit check now passes.
+      if (prevStatus === 'CREDIT_HOLD') {
+        const approvedOverride = (this.prisma as any).creditOverrideRequest?.findFirst
+          ? await (this.prisma as any).creditOverrideRequest.findFirst({
+              where: {
+                salesOrderId: order.id,
+                status: 'APPROVED',
+              },
+              select: { id: true },
+            })
+          : null;
+
+        if (!approvedOverride) {
+          const liveCredit = this.creditControlService?.checkCredit
+            ? await this.creditControlService.checkCredit({
+                companyId: order.companyId,
+                dealerId: order.dealerId,
+                salesOfficerId: order.salesOfficerId ?? undefined,
+                territoryId: order.territoryId ?? undefined,
+                zoneId: order.zoneId ?? undefined,
+                regionId: order.regionId ?? undefined,
+                orderAmount: Number(order.totalAmount),
+                paymentTerm: 'CREDIT',
+              })
+            : { overall: { allowed: false, reason: 'Credit control check required' } };
+
+          if (!liveCredit?.overall?.allowed) {
+            throw new BadRequestException(
+              `Order ${order.orderNumber} is on CREDIT_HOLD (${liveCredit?.overall?.reason || order.rejectionReason || 'Credit limit exceeded'}). An approved Credit Override Request or dealer payment reduction is required before approval.`,
+            );
+          }
+        }
+      }
+
+      const actingAsRegional = !isAdminApprover || dto.stage === 'REGIONAL';
+
+      if (actingAsRegional) {
+        if (!['PENDING_RM_APPROVAL', 'PENDING', 'CREDIT_HOLD'].includes(prevStatus)) {
+          throw new BadRequestException(
+            prevStatus === 'PENDING_ADMIN_APPROVAL'
+              ? 'Order is already approved by Regional Manager and awaiting Admin final approval.'
+              : `Order in status "${prevStatus}" cannot undergo Regional approval.`,
+          );
+        }
+        newStatus = 'PENDING_ADMIN_APPROVAL';
+        approvalStage = 'PENDING_ADMIN';
+        historyStage = 'RM_APPROVAL';
+        updateData.status = newStatus;
+        updateData.approvalStage = approvalStage;
+        updateData.rmApprovedById = actor.id;
+        updateData.rmApprovedAt = now;
+        updateData.rejectionReason = null;
+      } else {
+        // Stage 2: Admin Final Approval — prevent skipping Regional Manager when an RM is assigned
+        if (prevStatus === 'PENDING_RM_APPROVAL' && order.businessManagerId) {
+          throw new BadRequestException(
+            'Stage-1 Regional Manager approval is required before Admin final approval.',
+          );
+        }
+        if (!['PENDING_ADMIN_APPROVAL', 'PENDING', 'PENDING_RM_APPROVAL', 'CREDIT_HOLD'].includes(prevStatus)) {
+          throw new BadRequestException(`Order in status "${prevStatus}" cannot be approved.`);
+        }
+        newStatus = 'APPROVED';
+        approvalStage = 'COMPLETED';
+        historyStage = 'ADMIN_APPROVAL';
+        updateData.status = newStatus;
+        updateData.approvalStage = approvalStage;
+        updateData.adminApprovedById = actor.id;
+        updateData.adminApprovedAt = now;
+        updateData.approvedById = actor.id;
+        updateData.approvedAt = now;
+        updateData.rejectionReason = null;
+      }
+    } else {
+      const cleanReason = String(dto.rejectionReason || dto.remarks || '').trim();
+      if (!cleanReason) {
+        throw new BadRequestException('A rejection reason is required when rejecting a sales order.');
+      }
+      const actingAsRegional = !isAdminApprover || dto.stage === 'REGIONAL';
+      if (actingAsRegional && prevStatus === 'PENDING_ADMIN_APPROVAL') {
+        throw new BadRequestException('Order has already progressed to Admin approval and cannot be rejected at the Regional stage.');
+      }
+      newStatus = actingAsRegional ? 'REJECTED_BY_RM' : 'REJECTED_BY_ADMIN';
+      approvalStage = 'REJECTED';
+      historyStage = actingAsRegional ? 'RM_APPROVAL' : 'ADMIN_APPROVAL';
+      updateData.status = newStatus;
+      updateData.approvalStage = approvalStage;
+      updateData.rejectionReason = cleanReason;
+      updateData.rejectedById = actor.id;
+      updateData.rejectedAt = now;
+    }
 
     const updated = await this.prisma.salesOrder.update({
       where: { id },
-      data: {
-        status: newStatus,
-        rejectionReason: dto.approved ? null : (dto.rejectionReason ?? null),
-        approvedAt: dto.approved ? new Date() : null,
-        approvedById: dto.approved ? actor.id : null,
-      },
+      data: updateData,
     });
 
-    // Notify the sales officer who created the order
+    await this.recordOrderApprovalHistory({
+      salesOrderId: order.id,
+      companyId: order.companyId,
+      stage: historyStage,
+      action: dto.approved ? 'APPROVED' : 'REJECTED',
+      fromStatus: prevStatus,
+      toStatus: newStatus,
+      actor,
+      remarks: dto.approved ? (dto.remarks || `Approved at ${historyStage}`) : updateData.rejectionReason,
+    });
+
+    // Notify stakeholders
+    const dealerLabel = (order as any).dealer?.name || 'Dealer';
     if (order.salesOfficerId) {
-      await this.notificationService.dispatch({
-        recipientId: order.salesOfficerId,
-        organizationId: order.organizationId,
-        companyId: order.companyId,
-        templateCode: dto.approved ? 'SO_APPROVED' : 'SO_REJECTED',
-        channel: NotificationChannel.IN_APP,
-        title: `Sales Order ${dto.approved ? 'Approved' : 'Rejected'}`,
-        body: `Order ${order.orderNumber} has been ${newStatus.toLowerCase()}`,
-        data: {
-          orderNumber: order.orderNumber,
-          status: newStatus,
-          reason: dto.rejectionReason,
-        },
-      });
+      const title =
+        newStatus === 'PENDING_ADMIN_APPROVAL'
+          ? 'Sales Order Approved by Regional Manager'
+          : newStatus === 'APPROVED'
+            ? 'Sales Order Final Approved'
+            : 'Sales Order Rejected';
+      const body =
+        newStatus === 'PENDING_ADMIN_APPROVAL'
+          ? `Order ${order.orderNumber} (${dealerLabel}) was approved by Regional Manager and forwarded to Admin.`
+          : newStatus === 'APPROVED'
+            ? `Order ${order.orderNumber} (${dealerLabel}) received final approval and is ready for dispatch.`
+            : `Order ${order.orderNumber} (${dealerLabel}) was rejected: ${updateData.rejectionReason}`;
+
+      await this.notificationService
+        .dispatch({
+          recipientId: order.salesOfficerId,
+          organizationId: order.organizationId,
+          companyId: order.companyId,
+          templateCode: dto.approved ? (newStatus === 'APPROVED' ? 'SO_APPROVED' : 'SO_RM_APPROVED') : 'SO_REJECTED',
+          channel: NotificationChannel.IN_APP,
+          title,
+          body,
+          data: {
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            status: newStatus,
+            reason: updateData.rejectionReason,
+            category: 'SALES',
+          },
+        })
+        .catch(() => undefined);
     }
 
-    this.logger.log(`Sales Order ${order.orderNumber} → ${newStatus} by ${actor.email}`);
+    if (newStatus === 'PENDING_ADMIN_APPROVAL') {
+      await this.notifyCompanyAdmins(
+        order.organizationId,
+        order.companyId,
+        'SO_PENDING_ADMIN_APPROVAL',
+        'Sales Order Ready for Final Admin Approval',
+        `Order ${order.orderNumber} (${dealerLabel}) was approved by Regional Manager and awaits final approval.`,
+        { orderId: order.id, orderNumber: order.orderNumber, status: newStatus, category: 'SALES' },
+      );
+    }
+
+    this.logger.log(`Sales Order ${order.orderNumber} ${prevStatus} → ${newStatus} by ${actor.email}`);
     return this.serializeOrder(updated);
   }
 
@@ -1829,12 +2270,231 @@ export class SalesService {
     return this.approveOrRejectOrder(id, { approved: false, rejectionReason }, actor, queryCompanyId);
   }
 
+  async resubmitOrder(
+    id: string,
+    dto: {
+      notes?: string;
+      isAcknowledged?: boolean;
+      warehouseId?: string;
+      items?: any[];
+      companyId?: string;
+    },
+    actor: AuthUser,
+    queryCompanyId?: string,
+  ) {
+    const order = await this.prisma.salesOrder.findUnique({
+      where: { id },
+      include: { dealer: { select: { id: true, name: true } }, items: true },
+    });
+    if (!order) throw new NotFoundException('Sales order not found');
+
+    const isAdmin = this.geoScope
+      ? this.geoScope.isAdminOrSuper(actor)
+      : Boolean(actor.isSuperAdmin || actor.roles?.includes('ROLE_COMPANY_ADMIN'));
+    if (!isAdmin && order.salesOfficerId !== actor.id && order.createdById !== actor.id) {
+      throw new ForbiddenException('Only the originating Sales Officer or an Administrator can resubmit this order.');
+    }
+
+    if (!['REJECTED', 'REJECTED_BY_RM', 'REJECTED_BY_ADMIN', 'CREDIT_HOLD'].includes(order.status)) {
+      throw new BadRequestException(`Only rejected or credit-hold orders can be resubmitted (current status: ${order.status}).`);
+    }
+
+    const prevStatus = order.status;
+    let effectiveTotalAmount = Number(order.totalAmount || 0);
+    if (dto.items && Array.isArray(dto.items) && dto.items.length > 0) {
+      // Re-resolve server-authoritative pricing for items with schemeId + finishedProductId
+      const normalizedItems: any[] = [];
+      for (const rawItem of dto.items) {
+        const qty = Number(rawItem.quantity || 0);
+        if (qty <= 0) throw new BadRequestException('Order item quantity must be greater than zero.');
+        let baseRate = Number(rawItem.baseRate ?? rawItem.unitPrice ?? 0);
+        let unitPrice = Number(rawItem.unitPrice ?? baseRate);
+        let discountPercent = Number(rawItem.discountPercent ?? 0);
+        let discountAmount = Number(rawItem.discountAmount ?? 0);
+        let rateListId = rawItem.rateListId ?? order.rateListId ?? undefined;
+        let rateListVersionId = rawItem.rateListVersionId ?? order.rateListVersionId ?? undefined;
+        const itemSchemeId = rawItem.schemeId ?? order.schemeId ?? undefined;
+
+        if (itemSchemeId && rawItem.finishedProductId && this.pricingService?.resolvePrice) {
+          const resolved = await this.pricingService.resolvePrice(
+            {
+              companyId: order.companyId,
+              finishedProductId: rawItem.finishedProductId,
+              quantity: qty,
+              requestedSchemeId: itemSchemeId,
+              dealerId: order.dealerId,
+              orderDate: order.orderDate ? new Date(order.orderDate).toISOString().slice(0, 10) : undefined,
+              paymentTerm: order.paymentTerm || undefined,
+            },
+            actor,
+          );
+          if (resolved && resolved.rateFound !== false && Number(resolved.baseRate || 0) > 0) {
+            baseRate = Number(resolved.baseRate);
+            discountPercent = Number(resolved.discountPercent ?? 0);
+            discountAmount = Number(resolved.discountAmount ?? 0);
+            unitPrice = Number(resolved.finalUnitRate ?? (baseRate - discountAmount));
+            rateListId = resolved.rateListId ?? rateListId;
+            rateListVersionId = resolved.rateListVersionId ?? rateListVersionId;
+          }
+        }
+        const totalPrice = Math.round(unitPrice * qty * 100) / 100;
+        normalizedItems.push({
+          ...rawItem,
+          schemeId: itemSchemeId,
+          rateListId,
+          rateListVersionId,
+          quantity: qty,
+          baseRate,
+          unitPrice,
+          discountPercent,
+          discountAmount,
+          totalPrice,
+        });
+      }
+
+      effectiveTotalAmount = normalizedItems.reduce((s, it) => s + Number(it.totalPrice || 0), 0);
+
+      await this.updateOrder(
+        id,
+        {
+          companyId: order.companyId,
+          warehouseId: dto.warehouseId ?? order.warehouseId ?? undefined,
+          notes: dto.notes ?? order.notes ?? undefined,
+          items: normalizedItems,
+        },
+        actor,
+        queryCompanyId || order.companyId,
+      );
+    }
+
+    // Re-check credit controls on resubmission so CREDIT_HOLD cannot be bypassed via resubmit
+    let nextStatus = 'PENDING_RM_APPROVAL';
+    let nextApprovalStage = 'PENDING_RM';
+    let nextCreditHoldReason: string | null = null;
+    if ((order.paymentTerm || 'CREDIT').toUpperCase() === 'CREDIT' && this.creditControlService?.checkCredit) {
+      const approvedOverride = (this.prisma as any).creditOverrideRequest?.findFirst
+        ? await (this.prisma as any).creditOverrideRequest.findFirst({
+            where: { salesOrderId: order.id, status: 'APPROVED' },
+            select: { id: true },
+          })
+        : null;
+      if (!approvedOverride) {
+        const creditRes = await this.creditControlService.checkCredit({
+          companyId: order.companyId,
+          dealerId: order.dealerId,
+          salesOfficerId: order.salesOfficerId ?? undefined,
+          territoryId: order.territoryId ?? undefined,
+          zoneId: order.zoneId ?? undefined,
+          regionId: order.regionId ?? undefined,
+          orderAmount: effectiveTotalAmount,
+          paymentTerm: 'CREDIT',
+        });
+        if (creditRes?.overall && !creditRes.overall.allowed) {
+          nextStatus = 'CREDIT_HOLD';
+          nextCreditHoldReason = `Credit Limit Exceeded at ${creditRes.overall.blockingLevel} tier: ${creditRes.overall.reason}`;
+        }
+      }
+    }
+
+    const now = new Date();
+    const ackUpdated = dto.isAcknowledged !== undefined;
+    const updated = await this.prisma.salesOrder.update({
+      where: { id },
+      data: {
+        status: nextStatus,
+        approvalStage: nextApprovalStage,
+        rejectionReason: nextCreditHoldReason,
+        rejectedById: null,
+        rejectedAt: null,
+        rmApprovedById: null,
+        rmApprovedAt: null,
+        adminApprovedById: null,
+        adminApprovedAt: null,
+        notes: dto.notes !== undefined ? dto.notes : order.notes,
+        ...(ackUpdated
+          ? { isAcknowledged: Boolean(dto.isAcknowledged), acknowledgedAt: dto.isAcknowledged ? now : null }
+          : {}),
+      },
+      include: {
+        dealer: { select: { id: true, name: true, code: true } },
+        items: true,
+      },
+    });
+
+    await this.recordOrderApprovalHistory({
+      salesOrderId: order.id,
+      companyId: order.companyId,
+      stage: 'RESUBMISSION',
+      action: 'RESUBMITTED',
+      fromStatus: prevStatus,
+      toStatus: nextStatus,
+      actor,
+      remarks: dto.notes || (nextStatus === 'CREDIT_HOLD' ? nextCreditHoldReason || 'Resubmitted (Credit Hold)' : 'Corrected and resubmitted by Sales Officer'),
+    });
+
+    const rmRecipientId = order.businessManagerId || order.areaManagerId;
+    if (rmRecipientId && rmRecipientId !== actor.id) {
+      await this.notificationService
+        .dispatch({
+          recipientId: rmRecipientId,
+          organizationId: order.organizationId,
+          companyId: order.companyId,
+          templateCode: 'SO_RESUBMITTED',
+          channel: NotificationChannel.IN_APP,
+          title: 'Rejected Sales Order Resubmitted',
+          body: `Order ${order.orderNumber} (${(order as any).dealer?.name || 'Dealer'}) was updated and resubmitted for your approval.`,
+          data: { orderId: order.id, orderNumber: order.orderNumber, status: 'PENDING_RM_APPROVAL', category: 'SALES' },
+        })
+        .catch(() => undefined);
+    }
+
+    return this.serializeOrder(updated);
+  }
+
+  async getOrderApprovalHistory(id: string, actor: AuthUser, companyId?: string) {
+    const order = await this.prisma.salesOrder.findUnique({ where: { id } });
+    if (!order) throw new NotFoundException('Sales order not found');
+    if (this.geoScope) {
+      const scope = await this.geoScope.resolveScope(actor, companyId || order.companyId);
+      if (!scope.isCompanyWide) {
+        const allowed =
+          order.salesOfficerId === actor.id ||
+          order.createdById === actor.id ||
+          (order.dealerId && scope.allowedDealerIds?.includes(order.dealerId)) ||
+          (order.regionId && scope.allowedRegionIds?.includes(order.regionId));
+        if (!allowed) {
+          throw new ForbiddenException('Access denied: approval history is outside your geographical scope.');
+        }
+      }
+    }
+    if (!(this.prisma as any)?.salesOrderApprovalHistory?.findMany) return [];
+    return (this.prisma as any).salesOrderApprovalHistory.findMany({
+      where: { salesOrderId: id },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
   async updateAcknowledgement(id: string, isAcknowledged: boolean, actor: AuthUser) {
     const existing = await this.prisma.salesOrder.findUnique({
       where: { id },
     });
     if (!existing) {
       throw new NotFoundException(`Sales Order ${id} not found`);
+    }
+    if (this.geoScope) {
+      await this.geoScope.assertDealerAccess(actor, existing.companyId, existing.dealerId);
+      if (this.geoScope.isStrictlySalesOfficer(actor)) {
+        if (!['APPROVED', 'CONVERTED_TO_SALE'].includes(existing.status)) {
+          throw new BadRequestException(
+            `Only confirmed (Approved or Invoiced) orders can be marked as acknowledged by a Sales Officer (current status: ${existing.status}).`,
+          );
+        }
+        if (existing.isAcknowledged && !Boolean(isAcknowledged)) {
+          throw new ForbiddenException(
+            'Once a confirmed order is acknowledged, only an Administrator or Dispatch user can revert it to Pending.',
+          );
+        }
+      }
     }
 
     const updated = await this.prisma.salesOrder.update({
@@ -1904,6 +2564,7 @@ export class SalesService {
     actor: AuthUser,
     queryCompanyId?: string,
   ) {
+    this.geoScope?.assertFinancialMutationAllowed(actor, 'convert sales orders to sales invoices');
     const isSuper = Boolean(actor && (actor.isSuperAdmin || actor.roles?.includes('ROLE_SUPER_ADMIN')));
     const targetCompId = (dto as any)?.companyId || queryCompanyId || actor.companyId;
     const allowedCompanyIds = await this.resolveAllowedCompanyIds(targetCompId);
@@ -2368,6 +3029,18 @@ export class SalesService {
       where.companyId = { in: allowed };
     }
     if (filters?.dealerId) where.dealerId = filters.dealerId;
+    if (this.geoScope && actor) {
+      const scope = await this.geoScope.resolveScope(actor, companyId);
+      if (!scope.isCompanyWide) {
+        const allowedDealers = scope.allowedDealerIds || [];
+        if (filters?.dealerId && !allowedDealers.includes(filters.dealerId)) {
+          return { total: 0, data: [] };
+        }
+        if (!filters?.dealerId) {
+          where.dealerId = { in: allowedDealers.length > 0 ? allowedDealers : ['00000000-0000-0000-0000-000000000000'] };
+        }
+      }
+    }
     if (filters?.warehouseId) where.warehouseId = filters.warehouseId;
     if (filters?.status) where.postingStatus = filters.status;
     if (filters?.financialStatus) where.financialPostingStatus = filters.financialStatus;
@@ -2508,10 +3181,14 @@ export class SalesService {
       },
     });
     if (!invoice) throw new NotFoundException('Sales invoice not found');
+    if (this.geoScope && actor && invoice.dealerId) {
+      await this.geoScope.assertDealerAccess(actor, invoice.companyId, invoice.dealerId);
+    }
     return this.serializeInvoice(invoice);
   }
 
   async createInvoice(dto: CreateSalesInvoiceDto, actor: AuthUser) {
+    this.geoScope?.assertFinancialMutationAllowed(actor, 'create sales invoices');
     const organizationId = dto.organizationId || actor.organizationId;
     const companyId = dto.companyId || actor.companyId;
 
@@ -3085,6 +3762,7 @@ export class SalesService {
     actor: AuthUser,
     options?: { mode?: 'NORMAL' | 'HISTORICAL'; migrationRef?: string; companyId?: string },
   ) {
+    this.geoScope?.assertFinancialMutationAllowed(actor, 'post sales invoice financial entries');
     const mode: 'NORMAL' | 'HISTORICAL' = options?.mode === 'HISTORICAL' ? 'HISTORICAL' : 'NORMAL';
     if (mode === 'HISTORICAL') {
       this.assertAdminActor(actor, 'post historical financial transactions');
@@ -3171,6 +3849,7 @@ export class SalesService {
    * Performs warehouse stock deduction (validating non-negative stock & batches) without touching Dealer Ledger/Revenue GL.
    */
   async postInvoiceInventory(id: string, actor: AuthUser, companyId?: string) {
+    this.geoScope?.assertFinancialMutationAllowed(actor, 'post sales invoice inventory deductions');
     return this.transactionService.runInTransaction(async (tx) => {
       await this.lockSalesInvoiceInTx(tx, id);
 
@@ -3242,6 +3921,7 @@ export class SalesService {
    * only performs the pending Inventory deduction and marks complete.
    */
   async postInvoice(id: string, actor: AuthUser, companyId?: string) {
+    this.geoScope?.assertFinancialMutationAllowed(actor, 'post sales invoices');
     return this.transactionService.runInTransaction(async (tx) => {
       await this.lockSalesInvoiceInTx(tx, id);
 
@@ -3576,6 +4256,7 @@ export class SalesService {
    * Prevent unauthorized editing of financially or inventory posted invoices.
    */
   async updateInvoice(id: string, dto: any, actor: AuthUser, companyId?: string) {
+    this.geoScope?.assertFinancialMutationAllowed(actor, 'edit sales invoices');
     const invoice = await this.prisma.salesInvoice.findUnique({ where: { id } });
     if (!invoice) throw new NotFoundException('Sales invoice not found');
     await this.assertCompanyAccess(invoice.companyId, actor, companyId);
@@ -3608,6 +4289,7 @@ export class SalesService {
    * Only clean DRAFT unposted invoices with zero ledger/journal/stock/return links can be deleted.
    */
   async deleteInvoice(id: string, actor: AuthUser, companyId?: string) {
+    this.geoScope?.assertFinancialMutationAllowed(actor, 'delete sales invoices');
     return this.transactionService.runInTransaction(async (tx) => {
       await this.lockSalesInvoiceInTx(tx, id);
 
@@ -4072,6 +4754,7 @@ export class SalesService {
   }
 
   async createSalesReturn(dto: CreateSalesReturnDto, actor: AuthUser) {
+    this.geoScope?.assertFinancialMutationAllowed(actor, 'create sales returns');
     const organizationId = dto.organizationId || actor.organizationId;
     let companyId = dto.companyId && dto.companyId !== 'ALL' ? dto.companyId : actor.companyId;
     const postImmediately = dto.postImmediately !== false;
@@ -4315,6 +4998,7 @@ export class SalesService {
     actor: AuthUser,
     options?: { mode?: 'NORMAL' | 'HISTORICAL'; migrationRef?: string; companyId?: string },
   ) {
+    this.geoScope?.assertFinancialMutationAllowed(actor, 'post sales return financial entries');
     const mode: 'NORMAL' | 'HISTORICAL' = options?.mode === 'HISTORICAL' ? 'HISTORICAL' : 'NORMAL';
     if (mode === 'HISTORICAL') {
       this.assertAdminActor(actor, 'post historical sales return financial transactions');
@@ -4387,6 +5071,7 @@ export class SalesService {
   }
 
   async postSalesReturnInventory(id: string, actor: AuthUser, companyId?: string) {
+    this.geoScope?.assertFinancialMutationAllowed(actor, 'post sales return inventory entries');
     return this.transactionService.runInTransaction(async (tx) => {
       await this.lockSalesReturnInTx(tx, id);
 
@@ -4450,6 +5135,7 @@ export class SalesService {
   }
 
   async postSalesReturnComplete(id: string, actor: AuthUser, companyId?: string) {
+    this.geoScope?.assertFinancialMutationAllowed(actor, 'post sales returns');
     return this.transactionService.runInTransaction(async (tx) => {
       await this.lockSalesReturnInTx(tx, id);
 
@@ -4687,6 +5373,7 @@ export class SalesService {
   }
 
   async deleteSalesReturn(id: string, actor: AuthUser, companyId?: string) {
+    this.geoScope?.assertFinancialMutationAllowed(actor, 'delete sales returns');
     return this.transactionService.runInTransaction(async (tx) => {
       await this.lockSalesReturnInTx(tx, id);
       const sr = await tx.salesReturn.findUnique({ where: { id } });
@@ -4744,6 +5431,18 @@ export class SalesService {
       where.companyId = { in: allowed };
     }
     if (filters?.dealerId) where.dealerId = filters.dealerId;
+    if (this.geoScope && actor) {
+      const scope = await this.geoScope.resolveScope(actor, companyId);
+      if (!scope.isCompanyWide) {
+        const allowedDealers = scope.allowedDealerIds || [];
+        if (filters?.dealerId && !allowedDealers.includes(filters.dealerId)) {
+          return { total: 0, data: [] };
+        }
+        if (!filters?.dealerId) {
+          where.dealerId = { in: allowedDealers.length > 0 ? allowedDealers : ['00000000-0000-0000-0000-000000000000'] };
+        }
+      }
+    }
     if (filters?.status) where.postingStatus = filters.status;
     if (filters?.financialStatus) where.financialPostingStatus = filters.financialStatus;
     if (filters?.inventoryStatus) where.inventoryPostingStatus = filters.inventoryStatus;
@@ -4782,6 +5481,14 @@ export class SalesService {
   // ============================
 
   async createDealerPayment(dto: any, actor: AuthUser) {
+    // Field roles (Sales Officer, Regional/Area Manager) MUST submit Provisional Receipts for ERP approval
+    // rather than posting unapproved confirmed receipts directly into GL and Dealer Ledgers.
+    if (this.geoScope && !this.geoScope.canApproveProvisionalReceipt(actor)) {
+      throw new ForbiddenException(
+        'Direct confirmed dealer payment posting is restricted to Finance/Admin. Please submit a Provisional Receipt (PR) for approval.',
+      );
+    }
+
     const organizationId = dto.organizationId || actor.organizationId;
     const companyId = dto.companyId || actor.companyId;
 
@@ -5156,7 +5863,7 @@ export class SalesService {
           salesOrder: {
             companyId,
             ...(warehouseId ? { warehouseId } : {}),
-            status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
+            status: { in: ['PENDING', 'PENDING_RM_APPROVAL', 'PENDING_ADMIN_APPROVAL', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
             salesInvoices: { none: { postingStatus: 'POSTED' } },
           },
         },
@@ -5169,7 +5876,7 @@ export class SalesService {
           salesOrder: {
             companyId,
             ...(warehouseId ? { warehouseId } : {}),
-            status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
+            status: { in: ['PENDING', 'PENDING_RM_APPROVAL', 'PENDING_ADMIN_APPROVAL', 'APPROVED', 'PARTIALLY_DISPATCHED'] },
             salesInvoices: { none: { postingStatus: 'POSTED' } },
           },
         },

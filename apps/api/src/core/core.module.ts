@@ -13,10 +13,12 @@ import { RbacGuard } from './guards/rbac.guard';
 import { DataScopeGuard } from './guards/data-scope.guard';
 import { IdempotencyModule } from './idempotency/idempotency.module';
 import { IdempotentInterceptor } from './idempotency/idempotent.interceptor';
+import { GeoScopeService } from './security/geo-scope.service';
 
 @Module({
   imports: [DatabaseModule, IdempotencyModule],
   providers: [
+    GeoScopeService,
     {
       provide: APP_FILTER,
       useClass: GlobalExceptionFilter,
@@ -46,7 +48,7 @@ import { IdempotentInterceptor } from './idempotency/idempotent.interceptor';
       useClass: DataScopeGuard,
     },
   ],
-  exports: [DatabaseModule],
+  exports: [DatabaseModule, GeoScopeService],
 })
 export class CoreModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {

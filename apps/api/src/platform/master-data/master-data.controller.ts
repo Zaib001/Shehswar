@@ -1600,6 +1600,7 @@ export class MasterDataController {
   }
 
   @Post('regions')
+  @RequireAnyPermission('region:create', 'company:edit')
   async createRegion(
     @Body() dto: CreateRegionDto,
     @CurrentUser() user: AuthUser,
@@ -1614,6 +1615,7 @@ export class MasterDataController {
 
   @Patch('regions/:id')
   @Put('regions/:id')
+  @RequireAnyPermission('region:edit', 'company:edit')
   async updateRegion(
     @Param('id') id: string,
     @Body() dto: UpdateRegionDto,
@@ -1623,6 +1625,7 @@ export class MasterDataController {
   }
 
   @Delete('regions/:id')
+  @RequireAnyPermission('region:delete', 'company:edit')
   async deleteRegion(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -1651,6 +1654,7 @@ export class MasterDataController {
   }
 
   @Post('zones')
+  @RequireAnyPermission('region:create', 'company:edit')
   async createZone(
     @Body() dto: CreateZoneDto,
     @CurrentUser() user: AuthUser,
@@ -1660,6 +1664,7 @@ export class MasterDataController {
 
   @Patch('zones/:id')
   @Put('zones/:id')
+  @RequireAnyPermission('region:edit', 'company:edit')
   async updateZone(
     @Param('id') id: string,
     @Body() dto: UpdateZoneDto,
@@ -1669,6 +1674,7 @@ export class MasterDataController {
   }
 
   @Delete('zones/:id')
+  @RequireAnyPermission('region:delete', 'company:edit')
   async deleteZone(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -1697,6 +1703,7 @@ export class MasterDataController {
   }
 
   @Post('territories')
+  @RequireAnyPermission('region:create', 'company:edit')
   async createTerritory(
     @Body() dto: CreateTerritoryDto,
     @CurrentUser() user: AuthUser,
@@ -1706,6 +1713,7 @@ export class MasterDataController {
 
   @Patch('territories/:id')
   @Put('territories/:id')
+  @RequireAnyPermission('region:edit', 'company:edit')
   async updateTerritory(
     @Param('id') id: string,
     @Body() dto: UpdateTerritoryDto,
@@ -1715,6 +1723,7 @@ export class MasterDataController {
   }
 
   @Delete('territories/:id')
+  @RequireAnyPermission('region:delete', 'company:edit')
   async deleteTerritory(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,
@@ -1751,6 +1760,7 @@ export class MasterDataController {
   }
 
   @Post('market-assignments')
+  @RequireAnyPermission('user:edit', 'region:edit', 'company:edit')
   async createMarketAssignment(
     @Body() dto: CreateMarketAssignmentDto,
     @CurrentUser() user: AuthUser,
@@ -1764,6 +1774,7 @@ export class MasterDataController {
   }
 
   @Patch('market-assignments/:id')
+  @RequireAnyPermission('user:edit', 'region:edit', 'company:edit')
   async updateMarketAssignment(
     @Param('id') id: string,
     @Body() dto: UpdateMarketAssignmentDto,
@@ -1773,6 +1784,7 @@ export class MasterDataController {
   }
 
   @Delete('market-assignments/:id')
+  @RequireAnyPermission('user:edit', 'region:delete', 'company:edit')
   async deleteMarketAssignment(
     @Param('id') id: string,
     @CurrentUser() user: AuthUser,

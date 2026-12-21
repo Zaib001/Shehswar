@@ -17,6 +17,7 @@ import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
 import { RequireAnyPermission, RequirePermissions } from '../../core/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { CurrentContext } from '../../core/decorators/current-context.decorator';
+import { GeoScopeService } from '../../core/security/geo-scope.service';
 import { AuthUser, SecurityContext } from '@shehswar/types';
 import {
   SalesOfficerReconciliationService,
@@ -31,7 +32,10 @@ import {
 @UseGuards(JwtAuthGuard)
 @Controller('api/v1/sales-officer-reconciliation')
 export class SalesOfficerReconciliationController {
-  constructor(private readonly service: SalesOfficerReconciliationService) {}
+  constructor(
+    private readonly service: SalesOfficerReconciliationService,
+    private readonly geoScope: GeoScopeService,
+  ) {}
 
   private resolveCompanyId(queryCompanyId?: string, ctx?: SecurityContext, user?: AuthUser): string | undefined {
     const canSwitchCompany = Boolean(
@@ -106,8 +110,8 @@ export class SalesOfficerReconciliationController {
   }
 
   @Get('ledger/:salesOfficerId')
-  @RequireAnyPermission('accounting:view', 'collection:view', 'provisional_receipt:view')
-  @ApiOperation({ summary: 'Independent chronological reconciliation ledger for one Sales Officer' })
+  @RequireAnyPermission('accounting:view', 'collection:view', 'provisional_receipt:view', 'report:view')
+  @ApiOperation({ summary: 'Independent chronological reconciliation ledger for one Sales Officer (Geo-RBAC enforced)' })
   async getOfficerLedger(
     @Param('salesOfficerId') salesOfficerId: string,
     @CurrentUser() user: AuthUser,
@@ -121,6 +125,7 @@ export class SalesOfficerReconciliationController {
     @Query('prNumber') prNumber?: string,
   ) {
     const effectiveCompanyId = this.resolveCompanyId(companyId, ctx, user);
+    await this.geoScope.assertOfficerAccess(user, effectiveCompanyId, salesOfficerId);
     return this.service.getOfficerLedger(effectiveCompanyId, salesOfficerId, {
       startDate,
       endDate,

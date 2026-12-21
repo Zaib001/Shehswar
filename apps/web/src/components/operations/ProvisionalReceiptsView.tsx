@@ -49,6 +49,7 @@ import { useCompany } from '../../context/company-context';
 import { useAuth } from '../../context/auth-context';
 import { hasPermission } from '../../lib/rbac';
 import { ApiClient } from '../../lib/api-client';
+import { fetchAuthenticatedAttachmentUrl } from '../mobile/mobile-helpers';
 import { exportProvisionalReceiptToPdf } from '../../lib/pdf-export';
 import { stripEntityCode } from '../../lib/display-cleanup';
 import { focusElementById, focusFirstValidId } from '../../lib/keyboard-nav';
@@ -882,6 +883,59 @@ export const ProvisionalReceiptsView: React.FC = () => {
     }
   };
 
+  // Approve & Post pending mobile/web PR
+  const handleApprovePr = async (pr: any) => {
+    if (!window.confirm(`Approve and post PR ${pr.prNumber} (PKR ${Number(pr.totalAmount).toLocaleString()}) to Dealer Ledger & GL?`)) {
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      await ApiClient.post(`/api/v1/provisional-receipts/${pr.id}/approve`, {});
+      notify(`PR ${pr.prNumber} approved & posted! Dealer ledger updated.`, 'success');
+      fetchDashboard();
+      fetchPrs();
+      if (isDetailOpen && prDetail?.id === pr.id) {
+        handleOpenDetail(pr);
+      }
+    } catch (err: any) {
+      notify(err?.message || 'Error approving PR', 'error');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Reject pending PR with mandatory reason
+  const handleRejectPr = async (pr: any) => {
+    const reason = window.prompt(`Enter rejection reason for PR ${pr.prNumber}:`);
+    if (!reason || !reason.trim()) return;
+    setIsSubmitting(true);
+    try {
+      await ApiClient.post(`/api/v1/provisional-receipts/${pr.id}/reject`, {
+        rejectionReason: reason.trim(),
+      });
+      notify(`PR ${pr.prNumber} rejected. Sales Officer has been notified.`, 'success');
+      fetchDashboard();
+      fetchPrs();
+      if (isDetailOpen && prDetail?.id === pr.id) {
+        handleOpenDetail(pr);
+      }
+    } catch (err: any) {
+      notify(err?.message || 'Error rejecting PR', 'error');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleOpenAttachmentPreview = async (url?: string) => {
+    if (!url) return;
+    const blobUrl = await fetchAuthenticatedAttachmentUrl(url);
+    if (blobUrl) {
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    } else {
+      notify('Unable to load attachment file.', 'error');
+    }
+  };
+
   // Submit Reversal
   const handleReverseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1137,8 +1191,10 @@ export const ProvisionalReceiptsView: React.FC = () => {
                 onChange={(e) => setStatusFilter(e.target.value)}
                 options={[
                   { label: 'All Statuses', value: 'ALL' },
+                  { label: 'PENDING APPROVAL (Mobile/Field)', value: 'PENDING_APPROVAL' },
                   { label: 'POSTED', value: 'POSTED' },
                   { label: 'PENDING ALLOCATION', value: 'PENDING_ALLOCATION' },
+                  { label: 'REJECTED', value: 'REJECTED' },
                   { label: 'REVERSED', value: 'REVERSED' },
                 ]}
               />
@@ -1264,6 +1320,30 @@ export const ProvisionalReceiptsView: React.FC = () => {
                             >
                               <IconTrendingUp size={13} /> Allocate
                             </Button>
+                          )}
+
+                          {(pr.status === 'PENDING_APPROVAL' || pr.status === 'PENDING_ALLOCATION') && (
+                            <>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={() => handleApprovePr(pr)}
+                                disabled={isSubmitting}
+                                title="Approve & Post PR to Dealer Ledger"
+                              >
+                                Approve & Post
+                              </Button>
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => handleRejectPr(pr)}
+                                disabled={isSubmitting}
+                                style={{ color: '#dc2626', borderColor: 'rgba(220,38,38,0.4)' }}
+                                title="Reject PR with reason"
+                              >
+                                Reject
+                              </Button>
+                            </>
                           )}
 
                           <Button
@@ -2446,6 +2526,74 @@ export const ProvisionalReceiptsView: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* Uploaded PR Pictures & Supporting Evidence */}
+            {((prDetail.attachments && prDetail.attachments.length > 0) || prDetail.attachmentUrl) ? (
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '8px',
+                  background: 'rgba(13, 148, 136, 0.06)',
+                  border: '1px solid rgba(13, 148, 136, 0.25)',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0f766e' }}>
+                  Uploaded PR Evidence ({prDetail.attachments?.length || 1} file(s))
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  {prDetail.attachments?.length > 0 ? (
+                    prDetail.attachments.map((att: any) => (
+                      <Button
+                        key={att.id}
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => handleOpenAttachmentPreview(att.url || `/api/v1/attachments/${att.id}/file`)}
+                      >
+                        View {att.fileName}
+                      </Button>
+                    ))
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handleOpenAttachmentPreview(prDetail.attachmentUrl)}
+                    >
+                      View Uploaded PR Image
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div
+                style={{
+                  padding: '10px 14px',
+                  borderRadius: '8px',
+                  background: '#F8FAFC',
+                  border: '1px dashed #CBD5E1',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  color: '#64748B',
+                }}
+              >
+                No supporting attachment provided
+              </div>
+            )}
+
+            {(prDetail.status === 'PENDING_APPROVAL' || prDetail.status === 'PENDING_ALLOCATION') && (
+              <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+                <Button variant="danger" size="sm" disabled={isSubmitting} onClick={() => handleRejectPr(prDetail)}>
+                  Reject PR
+                </Button>
+                <Button variant="primary" size="sm" disabled={isSubmitting} onClick={() => handleApprovePr(prDetail)}>
+                  Approve & Post PR
+                </Button>
+              </div>
+            )}
 
             {/* Product Lines Table */}
             {prDetail.products?.length > 0 && (

@@ -43,6 +43,23 @@ exit /b 1
 
 :finish
 echo.
-echo [SUCCESS] Backup completed: %BACKUP_FILE%
+echo [SUCCESS] Database backup completed: %BACKUP_FILE%
+
+:: Also back up persistent document attachments (PR pictures & supporting files)
+set ATTACH_SRC=C:\ShehswarServer\storage\attachments
+if not exist "%ATTACH_SRC%" set ATTACH_SRC=%~dp0..\apps\api\storage\attachments
+if exist "%ATTACH_SRC%" (
+    set ATTACH_BACKUP_DIR=%BACKUP_DIR%\attachments_%TIMESTAMP%
+    echo Backing up persistent attachments from "%ATTACH_SRC%" to "%ATTACH_BACKUP_DIR%"...
+    robocopy "%ATTACH_SRC%" "%ATTACH_BACKUP_DIR%" /E /R:2 /W:2 /NFL /NDL /NJH /NJS >nul
+    if %ERRORLEVEL% LSS 8 (
+        echo [SUCCESS] Attachments backed up to: %ATTACH_BACKUP_DIR%
+    ) else (
+        echo [WARNING] Attachments robocopy exited with code %ERRORLEVEL%. Please inspect "%ATTACH_SRC%".
+    )
+) else (
+    echo [INFO] No attachments directory found at "%ATTACH_SRC%"; skipping file backup.
+)
+
 echo =======================================================
 pause

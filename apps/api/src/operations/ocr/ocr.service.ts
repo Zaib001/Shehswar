@@ -184,8 +184,8 @@ export class OcrService {
       );
       if (direct) {
         matchedVendor = { id: direct.id, name: direct.name, code: direct.code, confidence: 0.95 };
-      } else {
-        // Auto-create APPROVED vendor directly in Vendor Master Section
+      } else if (documentType !== 'BANK_RECEIPT') {
+        // Auto-create APPROVED vendor directly in Vendor Master Section (disabled for BANK_RECEIPT)
         try {
           const cleanVName = parsedData.vendorName.trim();
           const vendorCode = `VEND-${cleanVName.replace(/[^A-Za-z0-9]/g, '').slice(0, 5).toUpperCase() || 'VEND'}-${Math.floor(100 + Math.random() * 900)}`;
@@ -228,7 +228,7 @@ export class OcrService {
       );
       if (directWh) {
         matchedWarehouse = { id: directWh.id, name: directWh.name, code: directWh.code };
-      } else {
+      } else if (documentType !== 'BANK_RECEIPT') {
         try {
           const whCode = `WH-${parsedData.warehouseName.replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase() || 'OCR'}-${Date.now().toString().slice(-3)}`;
           const newWh = await this.prisma.warehouse.create({
@@ -335,10 +335,10 @@ export class OcrService {
           };
         }
 
-        // Auto-create in Master Products / Materials Section so it's permanently available!
+        // Auto-create in Master Products / Materials Section (disabled for BANK_RECEIPT to prevent unauthorized master data creation)
         let autoId: string | undefined = undefined;
         let autoName: string = exactItemName || 'Purchased Material';
-        if (exactItemName && exactItemName.length > 1 && !exactItemName.startsWith('/')) {
+        if (documentType !== 'BANK_RECEIPT' && exactItemName && exactItemName.length > 1 && !exactItemName.startsWith('/')) {
           try {
             const codeBase = exactItemName
               .replace(/[^a-zA-Z0-9\s]/g, '')

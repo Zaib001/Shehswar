@@ -14,9 +14,11 @@ import {
 import { ApprovalEngineService } from './approval-engine.service';
 import { CurrentUser } from '../../core/decorators/current-user.decorator';
 import { CurrentContext } from '../../core/decorators/current-context.decorator';
+import { RequirePermissions, RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
 import { AuthUser, SecurityContext } from '@shehswar/types';
 
 @Controller('api/v1/approvals')
+@RequireAnyPermission('approval_workflow:view', 'approval_workflow:approve')
 export class ApprovalsController {
   constructor(private readonly approvalService: ApprovalEngineService) {}
 
@@ -33,6 +35,7 @@ export class ApprovalsController {
   }
 
   @Post('rules')
+  @RequirePermissions('approval_workflow:edit')
   async createRule(
     @Body()
     body: {
@@ -57,6 +60,7 @@ export class ApprovalsController {
   }
 
   @Patch('rules/:id')
+  @RequirePermissions('approval_workflow:edit')
   async updateRule(
     @Param('id') id: string,
     @Body()
@@ -71,6 +75,7 @@ export class ApprovalsController {
   }
 
   @Delete('rules/:id')
+  @RequirePermissions('approval_workflow:delete')
   async deleteRule(@Param('id') id: string) {
     return this.approvalService.deleteRule(id);
   }
@@ -95,6 +100,7 @@ export class ApprovalsController {
   }
 
   @Post('requests/:id/action')
+  @RequirePermissions('approval_workflow:approve')
   async processAction(
     @Param('id') id: string,
     @Body() body: { action: 'APPROVE' | 'REJECT' | 'SEND_BACK'; comments?: string },

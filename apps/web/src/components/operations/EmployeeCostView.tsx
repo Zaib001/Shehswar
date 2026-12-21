@@ -51,6 +51,7 @@ import {
   exportHierarchyRollupReportCsv,
 } from '../../lib/executive-reports-export';
 import { stripEntityCode, formatCollectionPercent } from '../../lib/display-cleanup';
+import { useEmployeeExpenseApprovals } from '../../hooks/erp';
 
 interface EmployeeCostSummary {
   totalEmployees: number;
@@ -163,6 +164,13 @@ export const EmployeeCostView: React.FC = () => {
 
   // Alert Feedback Banner
   const [alertMessage, setAlertMessage] = useState<{ text: string; type: 'success' | 'danger' | 'warning' } | null>(null);
+
+  // Shared Regional / Admin Employee Expense Approval Queue (identical to Mobile)
+  const pendingExpenseQueue = useEmployeeExpenseApprovals({
+    companyId: selectedCompanyId || undefined,
+    statusFilter: 'PENDING_APPROVAL',
+    enabled: Boolean(selectedCompanyId),
+  });
 
   const showAlert = (text: string, type: 'success' | 'danger' | 'warning' = 'success') => {
     setAlertMessage({ text, type });
@@ -524,6 +532,68 @@ export const EmployeeCostView: React.FC = () => {
           >
             <IconClose size={14} />
           </button>
+        </Card>
+      )}
+
+      {/* Shared Regional / Admin Pending Employee Expense Approvals Queue */}
+      {pendingExpenseQueue.expenses.length > 0 && (
+        <Card style={{ padding: '14px 16px', marginBottom: 'var(--space-md, 16px)', border: '1px solid #FDE68A', backgroundColor: '#FFFBEB' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+            <span style={{ fontWeight: 800, fontSize: '13.5px', color: '#92400E' }}>
+              Pending Employee Expense Approvals ({pendingExpenseQueue.expenses.length})
+            </span>
+            <Button size="sm" variant="outline" onClick={() => pendingExpenseQueue.reload()}>
+              Refresh
+            </Button>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            {pendingExpenseQueue.expenses.map((exp) => (
+              <div
+                key={`${exp.expenseType}-${exp.id}`}
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '10px',
+                  background: '#FFFFFF',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid #E2E8F0',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '13px', color: '#0F172A' }}>
+                    {exp.employeeName} · {exp.voucherNumber} ({exp.category})
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#64748B' }}>
+                    PKR {exp.amount.toLocaleString()} {exp.description ? `· ${exp.description}` : ''}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={pendingExpenseQueue.busyId === exp.id}
+                    onClick={() => {
+                      const reason = window.prompt('Enter rejection reason for this employee expense:');
+                      if (reason) pendingExpenseQueue.rejectExpense(exp, reason);
+                    }}
+                  >
+                    Reject
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={pendingExpenseQueue.busyId === exp.id}
+                    onClick={() => pendingExpenseQueue.approveExpense(exp)}
+                  >
+                    Approve
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
         </Card>
       )}
 

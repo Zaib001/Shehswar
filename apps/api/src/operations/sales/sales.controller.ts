@@ -29,6 +29,7 @@ import { CurrentContext } from '../../core/decorators/current-context.decorator'
 import { SalesService } from './sales.service';
 import { DealerLedgerService } from '../ledger/dealer-ledger.service';
 import { VendorLedgerService } from '../ledger/vendor-ledger.service';
+import { GeoScopeService } from '../../core/security/geo-scope.service';
 import {
   AuthUser,
   SecurityContext,
@@ -47,6 +48,7 @@ export class DealersController {
   constructor(
     private readonly salesService: SalesService,
     private readonly dealerLedgerService: DealerLedgerService,
+    private readonly geoScope: GeoScopeService,
   ) {}
 
   @Get()
@@ -103,6 +105,7 @@ export class DealersController {
       (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
       (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
       user.companyId;
+    await this.geoScope.assertDealerAccess(user, effectiveCompanyId, id);
     return this.salesService.getDealerMarketHierarchy(id, effectiveCompanyId);
   }
 
@@ -224,6 +227,7 @@ export class DealersController {
     @Query('offset') offset?: string,
   ) {
     const effectiveCompanyId = this.resolveEffectiveCompanyId(user, ctx, queryCompanyId);
+    await this.geoScope.assertDealerAccess(user, effectiveCompanyId, id);
 
     return this.dealerLedgerService.getDealerLedger(id, effectiveCompanyId, {
       startDate: startDate ? new Date(startDate) : undefined,
@@ -241,6 +245,7 @@ export class DealersController {
     @Query('companyId') queryCompanyId?: string,
   ) {
     const effectiveCompanyId = this.resolveEffectiveCompanyId(user, ctx, queryCompanyId);
+    await this.geoScope.assertDealerAccess(user, effectiveCompanyId, id);
     return this.dealerLedgerService.getDealerBalance(id, effectiveCompanyId);
   }
 
@@ -254,6 +259,7 @@ export class DealersController {
     @Query('dryRun') dryRun?: string,
     @Query('sync') sync?: string,
   ) {
+    this.geoScope.assertFinancialMutationAllowed(user, 'regenerate dealer ledgers');
     const effectiveCompanyId = this.resolveEffectiveCompanyId(user, ctx, queryCompanyId);
     return this.dealerLedgerService.recalculateLedger(id, effectiveCompanyId, {
       dryRun: dryRun === 'true' || dryRun === '1',
@@ -341,7 +347,7 @@ export class SalesOrdersController {
   }
 
   @Patch(':id/acknowledgement')
-  @RequireAnyPermission('dispatch:create', 'sales_order:edit')
+  @RequireAnyPermission('dispatch:create', 'sales_order:edit', 'sales_order:submit')
   async toggleAcknowledgement(
     @Param('id') id: string,
     @Body('isAcknowledged') isAcknowledged: boolean,
@@ -403,7 +409,7 @@ export class SalesOrdersController {
   }
 
   @Patch(':id/approve')
-  @RequireAnyPermission('sales_order:approve', 'invoice:create')
+  @RequirePermissions('sales_order:approve')
   async approve(
     @Param('id') id: string,
     @Body() dto: ApproveSalesOrderDto,
@@ -424,8 +430,33 @@ export class SalesOrdersController {
     return this.salesService.rejectOrder(id, rejectionReason, user, queryCompanyId);
   }
 
+  @Post(':id/resubmit')
+  @RequireAnyPermission('sales_order:edit', 'sales_order:submit', 'sales_order:create')
+  async resubmit(
+    @Param('id') id: string,
+    @Body() dto: any,
+    @CurrentUser() user: AuthUser,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    return this.salesService.resubmitOrder(id, dto || {}, user, queryCompanyId);
+  }
+
+  @Get(':id/approval-history')
+  async getApprovalHistory(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @CurrentContext() ctx?: SecurityContext,
+    @Query('companyId') queryCompanyId?: string,
+  ) {
+    const effectiveCompanyId =
+      (queryCompanyId && queryCompanyId !== 'ALL' ? queryCompanyId : undefined) ||
+      (ctx?.companyId && ctx.companyId !== 'ALL' ? ctx.companyId : undefined) ||
+      user.companyId;
+    return this.salesService.getOrderApprovalHistory(id, user, effectiveCompanyId);
+  }
+
   @Post(':id/convert-to-sale')
-  @RequireAnyPermission('invoice:create', 'dispatch:create', 'sales_order:create')
+  @RequireAnyPermission('invoice:create', 'dispatch:create')
   async convertToSale(
     @Param('id') id: string,
     @Body() body: { warehouseId: string; items?: any[]; netAmount?: number; notes?: string; companyId?: string },
@@ -536,7 +567,7 @@ export class SalesInvoicesController {
   }
 
   @Post()
-  @RequireAnyPermission('invoice:create', 'sales_order:create', 'accounting:create')
+  @RequireAnyPermission('invoice:create', 'accounting:create')
   async create(
     @Body() dto: CreateSalesInvoiceDto,
     @CurrentUser() user: AuthUser,
@@ -726,7 +757,7 @@ export class SalesReturnsController {
   }
 
   @Post()
-  @RequireAnyPermission('invoice:create', 'sales_order:create', 'accounting:create')
+  @RequireAnyPermission('invoice:create', 'accounting:create')
   async create(
     @Body() dto: CreateSalesReturnDto,
     @CurrentUser() user: AuthUser,

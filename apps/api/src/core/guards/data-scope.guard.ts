@@ -35,14 +35,30 @@ export class DataScopeGuard implements CanActivate {
       path.includes('/operations/intercompany/transfer') ||
       path.includes('/auth');
 
-    // Determine whether user belongs to Parent Company
+    // Determine whether user is explicitly authorized to switch across companies:
+    // Restricted to Super Admins, Parent Company Admins / Finance, or explicit cross_company_view holders.
+    // Field roles (Sales Officer, Area/Business Manager) remain strictly confined to their assigned company
+    // even when employed under the Parent company.
+    const rolesUpper = (user.roles || []).map((r) => String(r).toUpperCase());
+    const permsLower = (user.permissions || []).map((p) => String(p).toLowerCase());
+    const isFieldOnlyRole =
+      rolesUpper.some((r) => ['ROLE_SALES_OFFICER', 'ROLE_AREA_MANAGER', 'ROLE_BUSINESS_MANAGER'].includes(r)) &&
+      !user.isSuperAdmin &&
+      !rolesUpper.includes('ROLE_SUPER_ADMIN') &&
+      !rolesUpper.includes('ROLE_COMPANY_ADMIN') &&
+      !permsLower.includes('company:cross_company_view');
+
     let isParentCompanyUser = Boolean(
-      user.isSuperAdmin === true ||
-      user.company?.isParent === true ||
-      user.company?.code === 'COMP-SHEHSWAR'
+      !isFieldOnlyRole && (
+        user.isSuperAdmin === true ||
+        rolesUpper.includes('ROLE_SUPER_ADMIN') ||
+        permsLower.includes('company:cross_company_view') ||
+        user.company?.isParent === true ||
+        user.company?.code === 'COMP-SHEHSWAR'
+      )
     );
 
-    if (!isParentCompanyUser && user.companyId) {
+    if (!isParentCompanyUser && !isFieldOnlyRole && user.companyId) {
       const dbCompany = await this.prisma.company.findUnique({
         where: { id: user.companyId },
         select: { id: true, code: true, isParent: true, companyType: true },

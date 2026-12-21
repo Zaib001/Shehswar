@@ -31,25 +31,37 @@ export class ProvisionalReceiptsController {
   constructor(private readonly service: ProvisionalReceiptsService) {}
 
   @Get()
-  @ApiOperation({ summary: 'List Provisional Receipts with filters' })
+  @ApiOperation({ summary: 'List Provisional Receipts with filters (Geo-RBAC enforced)' })
   async getProvisionalReceipts(
     @Query('companyId') companyId?: string,
     @Query('status') status?: string,
     @Query('allocationStatus') allocationStatus?: string,
     @Query('paymentMethod') paymentMethod?: string,
+    @Query('salesOfficerId') salesOfficerId?: string,
+    @Query('dealerId') dealerId?: string,
     @Query('fromDate') fromDate?: string,
     @Query('toDate') toDate?: string,
     @Query('search') search?: string,
+    @Req() req?: any,
   ) {
-    return this.service.getProvisionalReceipts({
-      companyId,
-      status,
-      allocationStatus,
-      paymentMethod,
-      fromDate,
-      toDate,
-      search,
-    });
+    const resolvedCompanyId =
+      (companyId && companyId !== 'ALL' ? companyId : undefined) ||
+      req?.user?.companyId ||
+      req?.headers?.['x-company-id'];
+    return this.service.getProvisionalReceipts(
+      {
+        companyId: resolvedCompanyId,
+        status,
+        allocationStatus,
+        paymentMethod,
+        salesOfficerId,
+        dealerId,
+        fromDate,
+        toDate,
+        search,
+      },
+      req?.user,
+    );
   }
 
   @Get('dashboard')
@@ -117,9 +129,9 @@ export class ProvisionalReceiptsController {
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'PR Drill-down: Header, products, allocations, and financial impact' })
-  async getProvisionalReceiptById(@Param('id') id: string) {
-    return this.service.getProvisionalReceiptById(id);
+  @ApiOperation({ summary: 'PR Drill-down: Header, products, attachments, allocations, and financial impact' })
+  async getProvisionalReceiptById(@Param('id') id: string, @Req() req?: any) {
+    return this.service.getProvisionalReceiptById(id, undefined, req?.user);
   }
 
   @Get(':id/audit')
@@ -137,7 +149,41 @@ export class ProvisionalReceiptsController {
   ) {
     const orgId = req.user?.organizationId || req.user?.orgId;
     const userId = req.user?.id;
-    return this.service.createProvisionalReceipt(orgId, dto, userId);
+    const companyId = dto.companyId || req.user?.companyId || req.headers?.['x-company-id'];
+    return this.service.createProvisionalReceipt(orgId, { ...dto, companyId }, userId, req.user);
+  }
+
+  @Post(':id/approve')
+  @RequireAnyPermission('provisional_receipt:approve', 'accounting:create')
+  @ApiOperation({ summary: 'Approve and atomically post a pending Provisional Receipt' })
+  async approveProvisionalReceipt(
+    @Param('id') id: string,
+    @Body() body: { remarks?: string; allocations?: CreatePrAllocationDto[] },
+    @Req() req: any,
+  ) {
+    return this.service.approveProvisionalReceipt(id, req.user, body || {});
+  }
+
+  @Post(':id/reject')
+  @RequireAnyPermission('provisional_receipt:approve', 'accounting:create')
+  @ApiOperation({ summary: 'Reject a pending Provisional Receipt with mandatory reason' })
+  async rejectProvisionalReceipt(
+    @Param('id') id: string,
+    @Body() body: { rejectionReason?: string; reason?: string },
+    @Req() req: any,
+  ) {
+    return this.service.rejectProvisionalReceipt(id, body?.rejectionReason || body?.reason || '', req.user);
+  }
+
+  @Post(':id/resubmit')
+  @RequireAnyPermission('provisional_receipt:create', 'provisional_receipt:edit', 'provisional_receipt:submit')
+  @ApiOperation({ summary: 'Edit and resubmit a rejected Provisional Receipt' })
+  async resubmitProvisionalReceipt(
+    @Param('id') id: string,
+    @Body() dto: Partial<CreateProvisionalReceiptDto>,
+    @Req() req: any,
+  ) {
+    return this.service.resubmitProvisionalReceipt(id, dto || {}, req.user);
   }
 
   @Put(':id')
@@ -149,11 +195,11 @@ export class ProvisionalReceiptsController {
     @Req() req: any,
   ) {
     const userId = req.user?.id;
-    return this.service.updateProvisionalReceipt(id, dto, userId);
+    return this.service.updateProvisionalReceipt(id, dto, userId, req.user);
   }
 
   @Post(':id/allocate')
-  @RequireAnyPermission('provisional_receipt:create', 'collection:create', 'accounting:create')
+  @RequireAnyPermission('provisional_receipt:approve', 'accounting:create', 'collection:create')
   @ApiOperation({ summary: 'Allocate PR to Dealers (Reduces dealer outstanding & releases credit)' })
   async allocateProvisionalReceipt(
     @Param('id') id: string,
@@ -161,7 +207,7 @@ export class ProvisionalReceiptsController {
     @Req() req: any,
   ) {
     const userId = req.user?.id;
-    return this.service.allocateProvisionalReceipt(id, body.allocations, userId);
+    return this.service.allocateProvisionalReceipt(id, body.allocations, userId, req.user);
   }
 
   @Post(':id/reverse')
@@ -173,6 +219,6 @@ export class ProvisionalReceiptsController {
     @Req() req: any,
   ) {
     const userId = req.user?.id;
-    return this.service.reverseProvisionalReceipt(id, body?.reason || '', userId);
+    return this.service.reverseProvisionalReceipt(id, body?.reason || '', userId, req.user);
   }
 }

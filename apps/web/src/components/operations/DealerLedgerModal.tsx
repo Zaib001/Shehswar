@@ -1,14 +1,16 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Modal, Button, Input, TableSkeleton } from '../ui';
 import { IconRefresh, IconDownload } from '../icons';
 import { useToast } from '../../context/toast-context';
+import { useAuth } from '../../context/auth-context';
 import { ApiClient } from '../../lib/api-client';
 import { useCompany } from '../../context/company-context';
 import { resolveCompanyBranding } from '../../lib/company-branding';
 import { exportDealerLedgerToPdf } from '../../lib/pdf-export';
 import { stripEntityCode, formatDisplayRemarks } from '../../lib/display-cleanup';
+import { useDealerLedger } from '../../hooks/erp';
 import { SourceDocumentDrillDownModal } from './SourceDocumentDrillDownModal';
 
 export interface DealerLedgerModalProps {
@@ -70,7 +72,9 @@ export interface LedgerEntryRecord {
   provisionalReceiptAllocationId?: string;
   isAcknowledged?: boolean;
   acknowledgement?: string;
+  salesOrderId?: string | null;
   salesOrderNumber?: string;
+  salesOrderStatus?: string | null;
   // Product commercial attributes
   items?: LedgerEntryItem[];
   productName?: string;
@@ -155,6 +159,23 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
   initialScheme = 'ALL',
 }) => {
   const { showToast } = useToast();
+  const {
+    ledgerData: sharedLedgerData,
+    entries: sharedEntries,
+    loading: isLoading,
+    startDate,
+    setStartDate,
+    endDate,
+    setEndDate,
+    ackingOrderId,
+    confirmOrderAcknowledgement,
+    reload: loadLedger,
+  } = useDealerLedger({
+    dealerId: dealer?.id,
+    limit: 300,
+    enabled: Boolean(isOpen && dealer?.id),
+  });
+
   const [entries, setEntries] = useState<LedgerEntryRecord[]>([]);
   const [currentBalance, setCurrentBalance] = useState<number>(Number(dealer?.currentBalance || 0));
   const [dealerCreditLimit, setDealerCreditLimit] = useState<number>(Number(dealer?.creditLimit || 0));
@@ -174,7 +195,6 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
     availableCredit: number;
     collectionPercent: number;
   } | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
 
   useEffect(() => {
     if (dealer) {
@@ -187,9 +207,31 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
       });
     }
   }, [dealer]);
+
+  useEffect(() => {
+    if (!sharedLedgerData) return;
+    setEntries(Array.isArray(sharedEntries) ? sharedEntries : []);
+    const closing = Number(
+      sharedLedgerData.closingOutstandingBalance ??
+        sharedLedgerData.currentBalance ??
+        sharedLedgerData.dealer?.currentBalance ??
+        dealer?.currentBalance ??
+        0,
+    );
+    setCurrentBalance(closing);
+    const lim = Number(sharedLedgerData.creditLimit ?? sharedLedgerData.dealer?.creditLimit ?? dealer?.creditLimit ?? 0);
+    if (lim > 0) setDealerCreditLimit(lim);
+    if (sharedLedgerData.dealer) {
+      setDealerProfile({
+        address: sharedLedgerData.dealer.address || dealer?.address,
+        city: sharedLedgerData.dealer.city || dealer?.city,
+        phone: sharedLedgerData.dealer.phone || dealer?.phone,
+      });
+    }
+    setLedgerSummary(sharedLedgerData.summary || null);
+  }, [sharedLedgerData, sharedEntries, dealer]);
+
   const [isRegenerating, setIsRegenerating] = useState<boolean>(false);
-  const [startDate, setStartDate] = useState<string>('');
-  const [endDate, setEndDate] = useState<string>('');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
   const [viewMode, setViewMode] = useState<'ALL' | 'SCHEME_ONLY'>(initialViewMode);
   const [schemeFilter, setSchemeFilter] = useState<string>(initialScheme || 'ALL');
@@ -211,51 +253,32 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
     referenceId?: string;
   } | null>(null);
   const [isDrillDownOpen, setIsDrillDownOpen] = useState<boolean>(false);
+  const { user: authUser } = useAuth();
 
-  const loadLedger = useCallback(async () => {
-    if (!dealer?.id) return;
-    setIsLoading(true);
-    try {
-      let url = `/api/v1/dealers/${dealer.id}/ledger?limit=300`;
-      if (startDate) url += `&startDate=${startDate}`;
-      if (endDate) url += `&endDate=${endDate}`;
+  const canMarkLedgerAck = useMemo(() => {
+    const roles = (authUser?.roles || []).map((r) => String(r).toUpperCase());
+    return Boolean(
+      authUser?.isSuperAdmin ||
+        roles.includes('ROLE_SUPER_ADMIN') ||
+        roles.includes('ROLE_COMPANY_ADMIN') ||
+        roles.includes('ROLE_SALES_OFFICER') ||
+        roles.includes('ROLE_WAREHOUSE_MASTER'),
+    );
+  }, [authUser]);
 
-      const res = await ApiClient.get<any>(url);
-      const data = res.data?.data || res.data || {};
-      const list = Array.isArray(data.entries) ? data.entries : [];
-      setEntries(list);
-      const closing = Number(data.closingOutstandingBalance ?? data.currentBalance ?? data.dealer?.currentBalance ?? dealer.currentBalance ?? 0);
-      setCurrentBalance(closing);
-      const lim = Number(data.creditLimit ?? data.dealer?.creditLimit ?? dealer.creditLimit ?? 0);
-      if (lim > 0) setDealerCreditLimit(lim);
-      if (data.dealer) {
-        setDealerProfile({
-          address: data.dealer.address || dealer.address,
-          city: data.dealer.city || dealer.city,
-          phone: data.dealer.phone || dealer.phone,
-        });
-      }
-      if (data.summary) {
-        setLedgerSummary(data.summary);
-      } else {
-        setLedgerSummary(null);
-      }
-    } catch (err: any) {
-      showToast({
-        title: 'Error',
-        message: err.message || 'Failed to load dealer ledger statement',
-        type: 'error',
-      });
-    } finally {
-      setIsLoading(false);
+  const handleMarkLedgerAck = async (ev: React.MouseEvent, salesOrderId: string) => {
+    ev.stopPropagation();
+    const ok = await confirmOrderAcknowledgement(salesOrderId);
+    if (ok) {
+      setEntries((prev) =>
+        prev.map((row) =>
+          row.salesOrderId === salesOrderId
+            ? { ...row, isAcknowledged: true, acknowledgement: 'Received' }
+            : row,
+        ),
+      );
     }
-  }, [dealer, startDate, endDate, showToast]);
-
-  useEffect(() => {
-    if (isOpen && dealer?.id) {
-      loadLedger();
-    }
-  }, [isOpen, dealer?.id, loadLedger]);
+  };
 
   const handleOpenSource = (entry: LedgerEntryRecord) => {
     const isPrEntry =
@@ -1291,21 +1314,60 @@ export const DealerLedgerModal: React.FC<DealerLedgerModalProps> = ({
                                     }}
                                   >
                                     {(e.entryType === 'SALE_INVOICE' || e.entryType === 'SALES_INVOICE' || (e.salesInvoiceId && !e.entryType?.includes('RETURN') && !e.entryType?.includes('REVERSAL'))) ? (
-                                      <span
-                                        style={{
-                                          display: 'inline-block',
-                                          padding: '2px 8px',
-                                          borderRadius: '4px',
-                                          fontSize: '10px',
-                                          fontWeight: 700,
-                                          backgroundColor: e.isAcknowledged ? '#dcfce7' : '#fef3c7',
-                                          color: e.isAcknowledged ? '#15803d' : '#b45309',
-                                          border: `1px solid ${e.isAcknowledged ? '#86efac' : '#fde68a'}`,
-                                          whiteSpace: 'nowrap',
-                                        }}
-                                      >
-                                        {e.isAcknowledged ? '✓ Received' : 'Pending'}
-                                      </span>
+                                      e.isAcknowledged ? (
+                                        <span
+                                          style={{
+                                            display: 'inline-block',
+                                            padding: '2px 8px',
+                                            borderRadius: '4px',
+                                            fontSize: '10px',
+                                            fontWeight: 700,
+                                            backgroundColor: '#dcfce7',
+                                            color: '#15803d',
+                                            border: '1px solid #86efac',
+                                            whiteSpace: 'nowrap',
+                                          }}
+                                        >
+                                          ✓ Received
+                                        </span>
+                                      ) : canMarkLedgerAck && e.salesOrderId ? (
+                                        <button
+                                          type="button"
+                                          disabled={ackingOrderId === e.salesOrderId}
+                                          onClick={(ev) => handleMarkLedgerAck(ev, e.salesOrderId!)}
+                                          title="Mark confirmed order as Acknowledged (Received)"
+                                          style={{
+                                            display: 'inline-block',
+                                            padding: '3px 8px',
+                                            borderRadius: '4px',
+                                            fontSize: '10px',
+                                            fontWeight: 700,
+                                            backgroundColor: '#fef3c7',
+                                            color: '#b45309',
+                                            border: '1px solid #f59e0b',
+                                            cursor: ackingOrderId === e.salesOrderId ? 'wait' : 'pointer',
+                                            whiteSpace: 'nowrap',
+                                          }}
+                                        >
+                                          {ackingOrderId === e.salesOrderId ? 'Saving...' : 'Pending · Mark ✓'}
+                                        </button>
+                                      ) : (
+                                        <span
+                                          style={{
+                                            display: 'inline-block',
+                                            padding: '2px 8px',
+                                            borderRadius: '4px',
+                                            fontSize: '10px',
+                                            fontWeight: 700,
+                                            backgroundColor: '#fef3c7',
+                                            color: '#b45309',
+                                            border: '1px solid #fde68a',
+                                            whiteSpace: 'nowrap',
+                                          }}
+                                        >
+                                          Pending
+                                        </span>
+                                      )
                                     ) : (
                                       <span style={{ color: '#94a3b8', fontSize: '11px' }}>—</span>
                                     )}

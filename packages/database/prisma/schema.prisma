@@ -2323,25 +2323,33 @@ model SalesOrder {
   acknowledgedAt      DateTime? @map("acknowledged_at") @db.Timestamptz(6)
   approvedAt          DateTime? @db.Timestamptz(6)
   approvedById        String?   @db.VarChar(100)
+  rmApprovedById      String?   @map("rm_approved_by_id") @db.VarChar(100)
+  rmApprovedAt        DateTime? @map("rm_approved_at") @db.Timestamptz(6)
+  adminApprovedById   String?   @map("admin_approved_by_id") @db.VarChar(100)
+  adminApprovedAt     DateTime? @map("admin_approved_at") @db.Timestamptz(6)
+  rejectedById        String?   @map("rejected_by_id") @db.VarChar(100)
+  rejectedAt          DateTime? @map("rejected_at") @db.Timestamptz(6)
+  approvalStage       String?   @default("PENDING_RM") @map("approval_stage") @db.VarChar(40)
   createdAt           DateTime  @default(now()) @db.Timestamptz(6)
   updatedAt           DateTime  @updatedAt @db.Timestamptz(6)
 
-  organization           Organization            @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  company                Company                 @relation(fields: [companyId], references: [id], onDelete: Restrict)
-  dealer                 Dealer                  @relation(fields: [dealerId], references: [id], onDelete: Restrict)
-  salesOfficer           User?                   @relation(fields: [salesOfficerId], references: [id], onDelete: SetNull)
-  warehouse              Warehouse?              @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
-  rateList               RateList?               @relation(fields: [rateListId], references: [id], onDelete: SetNull)
-  rateListVersion        RateListVersion?        @relation(fields: [rateListVersionId], references: [id], onDelete: SetNull)
-  scheme                 PricingScheme?          @relation(fields: [schemeId], references: [id], onDelete: SetNull)
-  territory              Territory?              @relation(fields: [territoryId], references: [id], onDelete: SetNull)
-  zone                   Zone?                   @relation(fields: [zoneId], references: [id], onDelete: SetNull)
-  region                 Region?                 @relation(fields: [regionId], references: [id], onDelete: SetNull)
-  areaManager            User?                   @relation("SalesOrderAreaManager", fields: [areaManagerId], references: [id], onDelete: SetNull)
-  businessManager        User?                   @relation("SalesOrderBusinessManager", fields: [businessManagerId], references: [id], onDelete: SetNull)
+  organization           Organization                @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  company                Company                     @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  dealer                 Dealer                      @relation(fields: [dealerId], references: [id], onDelete: Restrict)
+  salesOfficer           User?                       @relation(fields: [salesOfficerId], references: [id], onDelete: SetNull)
+  warehouse              Warehouse?                  @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  rateList               RateList?                   @relation(fields: [rateListId], references: [id], onDelete: SetNull)
+  rateListVersion        RateListVersion?            @relation(fields: [rateListVersionId], references: [id], onDelete: SetNull)
+  scheme                 PricingScheme?              @relation(fields: [schemeId], references: [id], onDelete: SetNull)
+  territory              Territory?                  @relation(fields: [territoryId], references: [id], onDelete: SetNull)
+  zone                   Zone?                       @relation(fields: [zoneId], references: [id], onDelete: SetNull)
+  region                 Region?                     @relation(fields: [regionId], references: [id], onDelete: SetNull)
+  areaManager            User?                       @relation("SalesOrderAreaManager", fields: [areaManagerId], references: [id], onDelete: SetNull)
+  businessManager        User?                       @relation("SalesOrderBusinessManager", fields: [businessManagerId], references: [id], onDelete: SetNull)
   items                  SalesOrderItem[]
   salesInvoices          SalesInvoice[]
   creditOverrideRequests CreditOverrideRequest[]
+  approvalHistory        SalesOrderApprovalHistory[]
 
   // Market hierarchy snapshot for operational traceability
   territoryId       String? @db.Uuid
@@ -3596,7 +3604,15 @@ model ProvisionalReceipt {
   attachmentUrl          String?   @db.Text
   journalEntryId         String?   @db.Uuid
   bankAccountId          String?   @db.Uuid
+  schemeId               String?   @map("scheme_id") @db.Uuid
+  schemeName             String?   @map("scheme_name") @db.VarChar(150)
+  submittedFrom          String?   @default("WEB") @map("submitted_from") @db.VarChar(30)
   createdById            String?   @db.VarChar(100)
+  approvedById           String?   @map("approved_by_id") @db.VarChar(100)
+  approvedAt             DateTime? @map("approved_at") @db.Timestamptz(6)
+  rejectedById           String?   @map("rejected_by_id") @db.VarChar(100)
+  rejectedAt             DateTime? @map("rejected_at") @db.Timestamptz(6)
+  rejectionReason        String?   @map("rejection_reason") @db.Text
   postedById             String?   @db.VarChar(100)
   postedAt               DateTime? @db.Timestamptz(6)
   reversedById           String?   @db.VarChar(100)
@@ -3613,6 +3629,7 @@ model ProvisionalReceipt {
   bankAccount  BankAccount?                   @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
   products     ProvisionalReceiptProduct[]
   allocations  ProvisionalReceiptAllocation[]
+  attachments  DocumentAttachment[]
 
   @@unique([companyId, prNumber])
   @@index([organizationId])
@@ -3960,4 +3977,51 @@ model SalesOfficerReconciliationAudit {
   @@index([entryId, createdAt])
   @@index([companyId, salesOfficerId, createdAt])
   @@map("sales_officer_reconciliation_audits")
+}
+
+// ==========================================
+// 20. UNIFIED TWO-STAGE APPROVAL HISTORY & DOCUMENT ATTACHMENTS
+// ==========================================
+
+model SalesOrderApprovalHistory {
+  id           String   @id @default(uuid()) @db.Uuid
+  salesOrderId String   @map("sales_order_id") @db.Uuid
+  companyId    String   @map("company_id") @db.Uuid
+  stage        String   @db.VarChar(40) // SUBMISSION, RM_APPROVAL, ADMIN_APPROVAL, RESUBMISSION
+  action       String   @db.VarChar(40) // SUBMITTED, APPROVED, REJECTED, RESUBMITTED
+  fromStatus   String?  @map("from_status") @db.VarChar(50)
+  toStatus     String   @map("to_status") @db.VarChar(50)
+  actorId      String?  @map("actor_id") @db.VarChar(100)
+  actorName    String?  @map("actor_name") @db.VarChar(150)
+  actorRole    String?  @map("actor_role") @db.VarChar(80)
+  remarks      String?  @db.Text
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+
+  @@index([salesOrderId, createdAt])
+  @@index([companyId, createdAt])
+  @@map("sales_order_approval_history")
+}
+
+model DocumentAttachment {
+  id                   String   @id @default(uuid()) @db.Uuid
+  organizationId       String   @map("organization_id") @db.Uuid
+  companyId            String   @map("company_id") @db.Uuid
+  entityType           String   @map("entity_type") @db.VarChar(50) // PROVISIONAL_RECEIPT, SALES_ORDER, DEALER_PAYMENT, GENERAL
+  entityId             String?  @map("entity_id") @db.Uuid
+  provisionalReceiptId String?  @map("provisional_receipt_id") @db.Uuid
+  fileName             String   @map("file_name") @db.VarChar(255)
+  storedName           String   @map("stored_name") @db.VarChar(255)
+  mimeType             String   @map("mime_type") @db.VarChar(120)
+  sizeBytes            Int      @map("size_bytes")
+  storagePath          String   @map("storage_path") @db.Text
+  uploadedById         String?  @map("uploaded_by_id") @db.VarChar(100)
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  provisionalReceipt ProvisionalReceipt? @relation(fields: [provisionalReceiptId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, entityType, entityId])
+  @@index([provisionalReceiptId])
+  @@map("document_attachments")
 }
