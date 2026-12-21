@@ -11,7 +11,7 @@
  * 4. Automatic Release: Payments reduce exposure and automatically release hold without manual intervention.
  * 5. Credit Override Workflow: Management approval required to release an order exceeding credit limits.
  */
-import { Injectable, Logger, BadRequestException, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
 import { v7 as uuidv7 } from 'uuid';
 import { AuthUser, CreditLevel, CreditStatus, CreditCheckResult, CreditCheckLevelResult } from '@shehswar/types';
@@ -35,14 +35,23 @@ export interface CreditCheckInput {
 }
 
 export interface SetCreditLimitDto {
+  companyId?: string;
   level: CreditLevel;
   entityId: string;
   creditLimit: number;
   nearLimitThresholdPercent?: number;
+  warningThresholdPct?: number; // legacy frontend alias
+  maxCreditPercentage?: number;
+  creditControlMode?: 'FIXED' | 'PERCENTAGE' | 'BOTH' | string;
+  status?: 'ACTIVE' | 'INACTIVE' | 'SUSPENDED' | string;
   effectiveFrom?: string | Date;
-  effectiveTo?: string | Date;
+  effectiveTo?: string | Date | null;
   approvalAuthority?: string;
   notes?: string;
+  // Optional hierarchy validation context
+  regionId?: string;
+  zoneId?: string;
+  territoryId?: string;
 }
 
 export interface CreateCreditOverrideDto {
@@ -624,92 +633,969 @@ export class CreditControlService {
   }
 
   /**
-   * Set or update a credit limit
+   * Set or update a credit limit with full company isolation, hierarchy validation,
+   * duplicate active limit prevention, audit trail preservation, and Dealer Master sync.
    */
-  async setCreditLimit(dto: SetCreditLimitDto, actor: AuthUser) {
-    const companyId = actor.companyId;
+  async setCreditLimit(dto: SetCreditLimitDto, actor: AuthUser, explicitCompanyId?: string) {
+    const canSwitchCompany = Boolean(
+      actor?.isSuperAdmin ||
+      actor?.roles?.includes('ROLE_SUPER_ADMIN') ||
+      actor?.permissions?.includes('company:cross_company_view') ||
+      (actor as any)?.company?.isParent,
+    );
+
+    const requestedCompanyId = (explicitCompanyId || dto.companyId || '').trim();
+    if (requestedCompanyId && requestedCompanyId !== 'ALL' && !canSwitchCompany && requestedCompanyId !== actor.companyId) {
+      throw new ForbiddenException('Access denied: you cannot configure credit limits for another company.');
+    }
+
+    const companyId =
+      canSwitchCompany && requestedCompanyId && requestedCompanyId !== 'ALL'
+        ? requestedCompanyId
+        : actor.companyId;
     const organizationId = actor.organizationId;
 
-    if (dto.creditLimit < 0) {
-      throw new BadRequestException('Credit limit cannot be negative');
+    const validLevels: CreditLevel[] = ['COMPANY', 'REGION', 'ZONE', 'TERRITORY', 'SALES_OFFICER', 'DEALER'];
+    const level = String(dto.level || '').toUpperCase() as CreditLevel;
+    if (!validLevels.includes(level)) {
+      throw new BadRequestException(`Invalid hierarchy level "${dto.level}". Must be one of: ${validLevels.join(', ')}.`);
     }
 
-    // Deactivate existing active limits for this entity
-    await this.prisma.creditLimit.updateMany({
-      where: {
-        companyId,
-        level: dto.level,
-        entityId: dto.entityId,
-        status: 'ACTIVE',
-      },
-      data: { status: 'INACTIVE', effectiveTo: new Date() },
-    });
+    const entityId = String(dto.entityId || '').trim();
+    if (!entityId) {
+      throw new BadRequestException('Please select a valid target entity for this credit limit.');
+    }
 
-    const newLimit = await this.prisma.creditLimit.create({
-      data: {
-        id: uuidv7(),
-        organizationId,
-        companyId,
-        level: dto.level,
-        entityId: dto.entityId,
-        creditLimit: dto.creditLimit,
-        nearLimitThresholdPercent: dto.nearLimitThresholdPercent || 85,
-        effectiveFrom: dto.effectiveFrom ? new Date(dto.effectiveFrom) : new Date(),
-        effectiveTo: dto.effectiveTo ? new Date(dto.effectiveTo) : null,
-        status: 'ACTIVE',
-        approvalAuthority: dto.approvalAuthority ?? null,
-        notes: dto.notes ?? null,
-        createdById: actor.id,
-      },
-    });
+    const limitAmount = Number(dto.creditLimit);
+    if (!Number.isFinite(limitAmount) || limitAmount < 0) {
+      throw new BadRequestException('Credit limit must be a valid non-negative number (PKR 0 or greater).');
+    }
 
-    // If setting dealer limit, synchronize dealer record's denormalized column
-    if (dto.level === 'DEALER') {
-      await this.prisma.dealer.update({
-        where: { id: dto.entityId },
-        data: { creditLimit: dto.creditLimit },
+    const rawThreshold = dto.nearLimitThresholdPercent ?? dto.warningThresholdPct ?? 85;
+    const nearLimitThresholdPercent = Number(rawThreshold);
+    if (!Number.isFinite(nearLimitThresholdPercent) || nearLimitThresholdPercent < 1 || nearLimitThresholdPercent > 100) {
+      throw new BadRequestException('Warning threshold percentage must be between 1% and 100%.');
+    }
+
+    const maxCreditPercentage =
+      dto.maxCreditPercentage !== undefined && dto.maxCreditPercentage !== null
+        ? Number(dto.maxCreditPercentage)
+        : 20;
+    if (!Number.isFinite(maxCreditPercentage) || maxCreditPercentage < 0 || maxCreditPercentage > 100) {
+      throw new BadRequestException('Max credit percentage of sales must be between 0% and 100%.');
+    }
+
+    const controlMode = String(dto.creditControlMode || 'BOTH').toUpperCase();
+    if (!['FIXED', 'PERCENTAGE', 'BOTH'].includes(controlMode)) {
+      throw new BadRequestException('Credit control mode must be FIXED, PERCENTAGE, or BOTH.');
+    }
+
+    const targetStatus = String(dto.status || 'ACTIVE').toUpperCase();
+    if (!['ACTIVE', 'INACTIVE', 'SUSPENDED'].includes(targetStatus)) {
+      throw new BadRequestException('Credit limit status must be ACTIVE, INACTIVE, or SUSPENDED.');
+    }
+
+    const effectiveFrom = dto.effectiveFrom ? new Date(dto.effectiveFrom) : new Date();
+    const effectiveTo = dto.effectiveTo ? new Date(dto.effectiveTo) : null;
+    if (isNaN(effectiveFrom.getTime())) {
+      throw new BadRequestException('Invalid effective start date.');
+    }
+    if (effectiveTo && isNaN(effectiveTo.getTime())) {
+      throw new BadRequestException('Invalid effective end date.');
+    }
+    if (effectiveTo && effectiveTo.getTime() < effectiveFrom.getTime()) {
+      throw new BadRequestException('Effective end date cannot be earlier than effective start date.');
+    }
+
+    // Validate entity exists, belongs to target companyId, and matches any supplied parent hierarchy
+    const verifiedEntity = await this.validateEntityBelongsToCompanyAndHierarchy(
+      companyId,
+      level,
+      entityId,
+      {
+        regionId: dto.regionId,
+        zoneId: dto.zoneId,
+        territoryId: dto.territoryId,
+      },
+    );
+
+    const roundedLimit = roundMoney(limitAmount);
+
+    // Atomic update: preserve prior config as INACTIVE audit history, prevent duplicate active rows, sync Dealer Master
+    const newLimit = await this.prisma.$transaction(async (tx) => {
+      await tx.creditLimit.updateMany({
+        where: {
+          companyId,
+          level,
+          entityId,
+          status: { in: ['ACTIVE', 'SUSPENDED'] },
+        },
+        data: { status: 'INACTIVE', effectiveTo: new Date() },
       });
+
+      const created = await tx.creditLimit.create({
+        data: {
+          id: uuidv7(),
+          organizationId,
+          companyId,
+          level,
+          entityId,
+          creditLimit: roundedLimit,
+          maxCreditPercentage: roundMoney(maxCreditPercentage),
+          creditControlMode: controlMode,
+          nearLimitThresholdPercent: roundMoney(nearLimitThresholdPercent),
+          effectiveFrom,
+          effectiveTo,
+          status: targetStatus,
+          approvalAuthority: dto.approvalAuthority?.trim() || null,
+          notes: dto.notes?.trim() || null,
+          createdById: actor.id,
+        },
+      });
+
+      if (level === 'DEALER') {
+        await tx.dealer.update({
+          where: { id: entityId },
+          data: { creditLimit: targetStatus === 'INACTIVE' ? 0 : roundedLimit },
+        });
+      }
+
+      return created;
+    });
+
+    const summary = await this.getEntityCreditSummary(companyId, level, entityId);
+    const warnings: string[] = [];
+    if (summary.financials.outstandingBalance > roundedLimit && roundedLimit > 0 && targetStatus === 'ACTIVE') {
+      warnings.push(
+        `Configured limit (PKR ${roundedLimit.toLocaleString()}) is below current outstanding balance (PKR ${summary.financials.outstandingBalance.toLocaleString()}). Account will be placed on Credit Hold for new credit orders.`,
+      );
+    }
+    if (
+      summary.parentContext &&
+      summary.parentContext.configuredLimit > 0 &&
+      summary.parentContext.totalAllocatedToSiblings > summary.parentContext.configuredLimit
+    ) {
+      warnings.push(
+        `Total allocated ${level.toLowerCase()} limits (PKR ${summary.parentContext.totalAllocatedToSiblings.toLocaleString()}) exceed parent ${summary.parentContext.level.toLowerCase()} limit (PKR ${summary.parentContext.configuredLimit.toLocaleString()}).`,
+      );
     }
 
-    this.logger.log(`Credit limit set: ${dto.level} ${dto.entityId} → PKR ${dto.creditLimit} by ${actor.email}`);
-    return newLimit;
+    this.logger.log(
+      `Credit limit saved: [${companyId}] ${level} ${verifiedEntity.name} (${entityId}) -> PKR ${roundedLimit} (${controlMode}, ${targetStatus}) by ${actor.email}`,
+    );
+
+    return {
+      ...newLimit,
+      creditLimit: Number(newLimit.creditLimit),
+      nearLimitThresholdPercent: Number(newLimit.nearLimitThresholdPercent),
+      maxCreditPercentage: Number(newLimit.maxCreditPercentage || 20),
+      entityName: verifiedEntity.name,
+      hierarchyPath: verifiedEntity.hierarchyPath,
+      summary,
+      warnings,
+    };
   }
 
   /**
-   * List configured credit limits
+   * Validates that the target entity exists, belongs strictly to `companyId`,
+   * and satisfies any supplied parent Region -> Zone -> Territory hierarchy constraints.
+   */
+  private async validateEntityBelongsToCompanyAndHierarchy(
+    companyId: string,
+    level: CreditLevel,
+    entityId: string,
+    parents?: { regionId?: string; zoneId?: string; territoryId?: string },
+  ): Promise<{
+    id: string;
+    name: string;
+    code?: string | null;
+    hierarchyPath: string;
+    regionId?: string | null;
+    zoneId?: string | null;
+    territoryId?: string | null;
+  }> {
+    if (level === 'COMPANY') {
+      if (entityId !== companyId) {
+        throw new ForbiddenException('Company-level credit limit must target the currently selected company.');
+      }
+      const comp = await this.prisma.company.findUnique({ where: { id: companyId }, select: { id: true, name: true, code: true } });
+      if (!comp) throw new NotFoundException('Selected company not found.');
+      return { id: comp.id, name: comp.name, code: comp.code, hierarchyPath: comp.name };
+    }
+
+    if (level === 'REGION') {
+      const reg = await this.prisma.region.findFirst({ where: { id: entityId, companyId }, select: { id: true, name: true, code: true } });
+      if (!reg) throw new BadRequestException('Selected Region does not belong to the active company.');
+      const cleanName = stripInternalEntityCode(reg.name) || reg.name;
+      return { id: reg.id, name: cleanName, code: reg.code, hierarchyPath: cleanName, regionId: reg.id };
+    }
+
+    if (level === 'ZONE') {
+      const zone = await this.prisma.zone.findFirst({
+        where: { id: entityId, region: { companyId } },
+        include: { region: { select: { id: true, name: true } } },
+      });
+      if (!zone) throw new BadRequestException('Selected Zone does not belong to the active company.');
+      if (parents?.regionId && zone.regionId !== parents.regionId) {
+        throw new BadRequestException('Selected Zone does not belong to the selected Region.');
+      }
+      const zName = stripInternalEntityCode(zone.name) || zone.name;
+      const rName = stripInternalEntityCode(zone.region?.name || '') || '';
+      return {
+        id: zone.id,
+        name: zName,
+        code: zone.code,
+        hierarchyPath: [rName, zName].filter(Boolean).join(' → '),
+        regionId: zone.regionId,
+        zoneId: zone.id,
+      };
+    }
+
+    if (level === 'TERRITORY') {
+      const terr = await this.prisma.territory.findFirst({
+        where: { id: entityId, zone: { region: { companyId } } },
+        include: { zone: { include: { region: { select: { id: true, name: true } } } } },
+      });
+      if (!terr) throw new BadRequestException('Selected Territory does not belong to the active company.');
+      if (parents?.zoneId && terr.zoneId !== parents.zoneId) {
+        throw new BadRequestException('Selected Territory does not belong to the selected Zone.');
+      }
+      if (parents?.regionId && terr.zone?.regionId !== parents.regionId) {
+        throw new BadRequestException('Selected Territory does not belong to the selected Region.');
+      }
+      const tName = stripInternalEntityCode(terr.name) || terr.name;
+      const zName = stripInternalEntityCode(terr.zone?.name || '') || '';
+      const rName = stripInternalEntityCode(terr.zone?.region?.name || '') || '';
+      return {
+        id: terr.id,
+        name: tName,
+        code: terr.code,
+        hierarchyPath: [rName, zName, tName].filter(Boolean).join(' → '),
+        regionId: terr.zone?.regionId || null,
+        zoneId: terr.zoneId,
+        territoryId: terr.id,
+      };
+    }
+
+    if (level === 'DEALER') {
+      const dealer = await this.prisma.dealer.findFirst({
+        where: { id: entityId, companyId },
+        include: {
+          territory: {
+            include: { zone: { include: { region: { select: { id: true, name: true } } } } },
+          },
+        },
+      });
+      if (!dealer) throw new BadRequestException('Selected Dealer does not belong to the active company.');
+      if (parents?.territoryId && dealer.territoryId !== parents.territoryId) {
+        throw new BadRequestException('Selected Dealer does not belong to the selected Territory.');
+      }
+      if (parents?.zoneId && dealer.territory?.zoneId !== parents.zoneId) {
+        throw new BadRequestException('Selected Dealer does not belong to the selected Zone.');
+      }
+      if (parents?.regionId && dealer.territory?.zone?.regionId !== parents.regionId) {
+        throw new BadRequestException('Selected Dealer does not belong to the selected Region.');
+      }
+      const dName = stripInternalEntityCode(dealer.name) || dealer.name;
+      const tName = stripInternalEntityCode(dealer.territory?.name || '') || '';
+      const zName = stripInternalEntityCode(dealer.territory?.zone?.name || '') || '';
+      const rName = stripInternalEntityCode(dealer.territory?.zone?.region?.name || '') || '';
+      return {
+        id: dealer.id,
+        name: dName,
+        code: dealer.code,
+        hierarchyPath: [rName, zName, tName, dName].filter(Boolean).join(' → '),
+        regionId: dealer.territory?.zone?.regionId || null,
+        zoneId: dealer.territory?.zoneId || null,
+        territoryId: dealer.territoryId || null,
+      };
+    }
+
+    // SALES_OFFICER (supports employees assigned to multiple zones/territories)
+    const officer = await this.prisma.user.findUnique({
+      where: { id: entityId },
+      include: {
+        marketAssignments: {
+          where: { companyId, status: 'ACTIVE' },
+          include: {
+            region: { select: { id: true, name: true } },
+            zone: { select: { id: true, name: true, regionId: true } },
+            territory: { select: { id: true, name: true, zoneId: true } },
+          },
+        },
+        managedTerritories: {
+          where: { zone: { region: { companyId } } },
+          include: { zone: { include: { region: { select: { id: true, name: true } } } } },
+        },
+        assignedDealers: {
+          where: { companyId },
+          select: { id: true, territoryId: true, territory: { select: { id: true, name: true, zoneId: true, zone: { select: { id: true, name: true, regionId: true, region: { select: { id: true, name: true } } } } } } },
+        },
+      },
+    });
+    if (!officer) throw new BadRequestException('Selected Sales Officer not found.');
+    const belongsToCompany =
+      officer.companyId === companyId ||
+      officer.marketAssignments.length > 0 ||
+      officer.managedTerritories.length > 0 ||
+      officer.assignedDealers.length > 0;
+    if (!belongsToCompany) {
+      throw new BadRequestException('Selected Sales Officer is not assigned to the active company.');
+    }
+    const oName = stripInternalEntityCode(`${officer.firstName} ${officer.lastName}`.trim()) || officer.email;
+    const regionNames = new Set<string>();
+    const zoneNames = new Set<string>();
+    const territoryNames = new Set<string>();
+    for (const ma of officer.marketAssignments) {
+      if (ma.region?.name) regionNames.add(stripInternalEntityCode(ma.region.name) || ma.region.name);
+      if (ma.zone?.name) zoneNames.add(stripInternalEntityCode(ma.zone.name) || ma.zone.name);
+      if (ma.territory?.name) territoryNames.add(stripInternalEntityCode(ma.territory.name) || ma.territory.name);
+    }
+    for (const mt of officer.managedTerritories) {
+      if (mt.zone?.region?.name) regionNames.add(stripInternalEntityCode(mt.zone.region.name) || mt.zone.region.name);
+      if (mt.zone?.name) zoneNames.add(stripInternalEntityCode(mt.zone.name) || mt.zone.name);
+      if (mt.name) territoryNames.add(stripInternalEntityCode(mt.name) || mt.name);
+    }
+    for (const ad of officer.assignedDealers) {
+      if (ad.territory?.zone?.region?.name) regionNames.add(stripInternalEntityCode(ad.territory.zone.region.name) || ad.territory.zone.region.name);
+      if (ad.territory?.zone?.name) zoneNames.add(stripInternalEntityCode(ad.territory.zone.name) || ad.territory.zone.name);
+      if (ad.territory?.name) territoryNames.add(stripInternalEntityCode(ad.territory.name) || ad.territory.name);
+    }
+    const pathParts = [
+      Array.from(regionNames).join(', '),
+      Array.from(zoneNames).join(', '),
+      Array.from(territoryNames).join(', '),
+      oName,
+    ].filter(Boolean);
+    return {
+      id: officer.id,
+      name: oName,
+      hierarchyPath: pathParts.join(' → '),
+      regionId: officer.marketAssignments[0]?.regionId || officer.managedTerritories[0]?.zone?.regionId || null,
+      zoneId: officer.marketAssignments[0]?.zoneId || officer.managedTerritories[0]?.zoneId || null,
+      territoryId: officer.marketAssignments[0]?.territoryId || officer.managedTerritories[0]?.id || null,
+    };
+  }
+
+  /**
+   * Returns complete company-scoped hierarchical selector options for the Configure Credit Limit modal
+   * (supporting multi-zone / multi-territory Sales Officer assignments).
+   */
+  async getHierarchyOptions(companyId: string) {
+    const [company, regions, zones, territories, dealers, users, activeLimits] = await Promise.all([
+      this.prisma.company.findUnique({ where: { id: companyId }, select: { id: true, name: true, code: true } }),
+      this.prisma.region.findMany({
+        where: { companyId, isActive: true },
+        orderBy: { name: 'asc' },
+        select: { id: true, code: true, name: true, managerId: true },
+      }),
+      this.prisma.zone.findMany({
+        where: { region: { companyId }, isActive: true },
+        orderBy: { name: 'asc' },
+        include: { region: { select: { id: true, name: true } } },
+      }),
+      this.prisma.territory.findMany({
+        where: { zone: { region: { companyId } }, isActive: true },
+        orderBy: { name: 'asc' },
+        include: { zone: { include: { region: { select: { id: true, name: true } } } } },
+      }),
+      this.prisma.dealer.findMany({
+        where: { companyId, status: 'ACTIVE' },
+        orderBy: { name: 'asc' },
+        include: {
+          territory: { include: { zone: { include: { region: { select: { id: true, name: true } } } } } },
+          assignedOfficer: { select: { id: true, firstName: true, lastName: true } },
+        },
+      }),
+      this.prisma.user.findMany({
+        where: {
+          isActive: true,
+          OR: [
+            { companyId },
+            { marketAssignments: { some: { companyId, status: 'ACTIVE' } } },
+            { managedTerritories: { some: { zone: { region: { companyId } } } } },
+            { assignedDealers: { some: { companyId } } },
+          ],
+        },
+        include: {
+          userRoles: { include: { role: { select: { code: true, name: true } } } },
+          marketAssignments: {
+            where: { companyId, status: 'ACTIVE' },
+            include: {
+              region: { select: { id: true, name: true } },
+              zone: { select: { id: true, name: true, regionId: true } },
+              territory: { select: { id: true, name: true, zoneId: true } },
+            },
+          },
+          managedTerritories: {
+            where: { zone: { region: { companyId } } },
+            include: { zone: { include: { region: { select: { id: true, name: true } } } } },
+          },
+          assignedDealers: {
+            where: { companyId },
+            select: {
+              id: true,
+              territoryId: true,
+              territory: {
+                select: {
+                  id: true,
+                  name: true,
+                  zoneId: true,
+                  zone: { select: { id: true, name: true, regionId: true, region: { select: { id: true, name: true } } } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+      }),
+      this.prisma.creditLimit.findMany({
+        where: { companyId, status: { in: ['ACTIVE', 'SUSPENDED'] } },
+        select: { level: true, entityId: true, creditLimit: true, status: true },
+      }),
+    ]);
+
+    const limitLookup = new Map<string, { creditLimit: number; status: string }>();
+    for (const l of activeLimits) {
+      limitLookup.set(`${l.level}:${l.entityId}`, { creditLimit: Number(l.creditLimit || 0), status: l.status });
+    }
+
+    const salesOfficers = users
+      .filter((u) => {
+        const hasFieldRole = u.userRoles.some((ur) =>
+          /SALES_OFFICER|FIELD_OFFICER|AREA_MANAGER|BUSINESS_MANAGER|REGIONAL/i.test(ur.role.code || ur.role.name || ''),
+        );
+        return hasFieldRole || u.marketAssignments.length > 0 || u.managedTerritories.length > 0 || u.assignedDealers.length > 0;
+      })
+      .map((u) => {
+        const regionIds = new Set<string>();
+        const zoneIds = new Set<string>();
+        const territoryIds = new Set<string>();
+        const regionNames = new Set<string>();
+        const zoneNames = new Set<string>();
+        const territoryNames = new Set<string>();
+
+        for (const ma of u.marketAssignments) {
+          if (ma.regionId) regionIds.add(ma.regionId);
+          if (ma.zoneId) zoneIds.add(ma.zoneId);
+          if (ma.territoryId) territoryIds.add(ma.territoryId);
+          if (ma.region?.name) regionNames.add(stripInternalEntityCode(ma.region.name) || ma.region.name);
+          if (ma.zone?.name) zoneNames.add(stripInternalEntityCode(ma.zone.name) || ma.zone.name);
+          if (ma.territory?.name) territoryNames.add(stripInternalEntityCode(ma.territory.name) || ma.territory.name);
+        }
+        for (const mt of u.managedTerritories) {
+          if (mt.zone?.regionId) regionIds.add(mt.zone.regionId);
+          if (mt.zoneId) zoneIds.add(mt.zoneId);
+          territoryIds.add(mt.id);
+          if (mt.zone?.region?.name) regionNames.add(stripInternalEntityCode(mt.zone.region.name) || mt.zone.region.name);
+          if (mt.zone?.name) zoneNames.add(stripInternalEntityCode(mt.zone.name) || mt.zone.name);
+          if (mt.name) territoryNames.add(stripInternalEntityCode(mt.name) || mt.name);
+        }
+        for (const ad of u.assignedDealers) {
+          if (ad.territory?.zone?.regionId) regionIds.add(ad.territory.zone.regionId);
+          if (ad.territory?.zoneId) zoneIds.add(ad.territory.zoneId);
+          if (ad.territoryId) territoryIds.add(ad.territoryId);
+          if (ad.territory?.zone?.region?.name) regionNames.add(stripInternalEntityCode(ad.territory.zone.region.name) || ad.territory.zone.region.name);
+          if (ad.territory?.zone?.name) zoneNames.add(stripInternalEntityCode(ad.territory.zone.name) || ad.territory.zone.name);
+          if (ad.territory?.name) territoryNames.add(stripInternalEntityCode(ad.territory.name) || ad.territory.name);
+        }
+        const lim = limitLookup.get(`SALES_OFFICER:${u.id}`);
+        return {
+          id: u.id,
+          name: stripInternalEntityCode(`${u.firstName} ${u.lastName}`.trim()) || u.email,
+          email: u.email,
+          phone: u.phone || '',
+          regionIds: Array.from(regionIds),
+          zoneIds: Array.from(zoneIds),
+          territoryIds: Array.from(territoryIds),
+          regionNames: Array.from(regionNames),
+          zoneNames: Array.from(zoneNames),
+          territoryNames: Array.from(territoryNames),
+          dealerCount: u.assignedDealers.length,
+          configuredLimit: lim?.creditLimit ?? 0,
+          limitStatus: lim?.status ?? null,
+        };
+      });
+
+    return {
+      company: company
+        ? {
+            id: company.id,
+            name: company.name,
+            code: company.code,
+            configuredLimit: limitLookup.get(`COMPANY:${company.id}`)?.creditLimit ?? 0,
+          }
+        : null,
+      regions: regions.map((r) => ({
+        id: r.id,
+        code: r.code,
+        name: stripInternalEntityCode(r.name) || r.name,
+        configuredLimit: limitLookup.get(`REGION:${r.id}`)?.creditLimit ?? 0,
+        limitStatus: limitLookup.get(`REGION:${r.id}`)?.status ?? null,
+      })),
+      zones: zones.map((z) => ({
+        id: z.id,
+        code: z.code,
+        name: stripInternalEntityCode(z.name) || z.name,
+        regionId: z.regionId,
+        regionName: stripInternalEntityCode(z.region?.name || '') || '',
+        configuredLimit: limitLookup.get(`ZONE:${z.id}`)?.creditLimit ?? 0,
+        limitStatus: limitLookup.get(`ZONE:${z.id}`)?.status ?? null,
+      })),
+      territories: territories.map((t) => ({
+        id: t.id,
+        code: t.code,
+        name: stripInternalEntityCode(t.name) || t.name,
+        zoneId: t.zoneId,
+        zoneName: stripInternalEntityCode(t.zone?.name || '') || '',
+        regionId: t.zone?.regionId || '',
+        regionName: stripInternalEntityCode(t.zone?.region?.name || '') || '',
+        configuredLimit: limitLookup.get(`TERRITORY:${t.id}`)?.creditLimit ?? 0,
+        limitStatus: limitLookup.get(`TERRITORY:${t.id}`)?.status ?? null,
+      })),
+      dealers: dealers.map((d) => {
+        const lim = limitLookup.get(`DEALER:${d.id}`);
+        return {
+          id: d.id,
+          code: d.code,
+          name: stripInternalEntityCode(d.name) || d.name,
+          businessName: d.businessName || '',
+          city: d.city || '',
+          address: d.address || '',
+          territoryId: d.territoryId || '',
+          territoryName: stripInternalEntityCode(d.territory?.name || '') || '',
+          territory: d.territory,
+          zoneId: d.territory?.zoneId || '',
+          zoneName: stripInternalEntityCode(d.territory?.zone?.name || '') || '',
+          regionId: d.territory?.zone?.regionId || '',
+          regionName: stripInternalEntityCode(d.territory?.zone?.region?.name || '') || '',
+          assignedFieldOfficerId: d.assignedFieldOfficerId || '',
+          assignedOfficer: d.assignedOfficer,
+          creditLimit: lim ? lim.creditLimit : Number(d.creditLimit || 0),
+          currentBalance: Number(d.currentBalance || 0),
+          limitStatus: lim?.status ?? null,
+        };
+      }),
+      salesOfficers,
+    };
+  }
+
+  /**
+   * Authoritative live financial, parent/child allocation, and audit history summary for a single hierarchy entity.
+   */
+  async getEntityCreditSummary(companyId: string, level: CreditLevel, entityId: string) {
+    const verified = await this.validateEntityBelongsToCompanyAndHierarchy(companyId, level, entityId);
+
+    const [activeRec, historyRows, effectiveConfig, outstandingBalance, netSales] = await Promise.all([
+      this.prisma.creditLimit.findFirst({
+        where: { companyId, level, entityId, status: { in: ['ACTIVE', 'SUSPENDED'] } },
+        orderBy: [{ status: 'asc' }, { updatedAt: 'desc' }],
+      }),
+      this.prisma.creditLimit.findMany({
+        where: { companyId, level, entityId },
+        orderBy: { createdAt: 'desc' },
+        take: 6,
+      }),
+      this.getEffectiveLimit(companyId, level, entityId),
+      this.calculateCreditExposure(level, entityId, companyId),
+      this.calculateEntitySales(level, entityId, companyId),
+    ]);
+
+    // Resolve actor names for audit metadata
+    const actorIds = Array.from(new Set(historyRows.map((h) => h.createdById).filter(Boolean) as string[]));
+    const actors = actorIds.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: actorIds } },
+          select: { id: true, firstName: true, lastName: true, email: true },
+        })
+      : [];
+    const actorMap = new Map<string, string>();
+    for (const a of actors) {
+      actorMap.set(a.id, `${a.firstName} ${a.lastName}`.trim() || a.email);
+    }
+
+    const configuredLimit = activeRec ? Number(activeRec.creditLimit) : effectiveConfig.limit;
+    const utilizedCredit = roundMoney(outstandingBalance);
+    const availableCredit = configuredLimit > 0 ? roundMoney(Math.max(0, configuredLimit - utilizedCredit)) : 0;
+    const utilizationPercent =
+      configuredLimit > 0 ? Math.round((utilizedCredit / configuredLimit) * 10000) / 100 : 0;
+    const maxCreditPercentage = activeRec
+      ? Number(activeRec.maxCreditPercentage || 20)
+      : effectiveConfig.maxCreditPercentage;
+    const creditPercentage = netSales > 0 ? Math.round((utilizedCredit / netSales) * 10000) / 100 : 0;
+    const maxAllowedCreditByPercentage =
+      netSales > 0 ? roundMoney(netSales * (maxCreditPercentage / 100)) : 0;
+    const threshold = activeRec ? Number(activeRec.nearLimitThresholdPercent || 85) : effectiveConfig.threshold;
+
+    let creditStatus: CreditStatus = 'WITHIN_LIMIT';
+    if (configuredLimit > 0) {
+      if (utilizedCredit >= configuredLimit) creditStatus = 'CREDIT_HOLD';
+      else if (utilizationPercent >= threshold) creditStatus = 'NEAR_LIMIT';
+    }
+
+    // Parent & sibling allocation context
+    let parentContext: {
+      level: CreditLevel;
+      entityId: string;
+      entityName: string;
+      configuredLimit: number;
+      effectiveLimit: number;
+      totalAllocatedToSiblings: number;
+      otherSiblingsAllocated: number;
+      remainingAllocatable: number;
+    } | null = null;
+
+    if (level === 'REGION') {
+      const comp = await this.prisma.company.findUnique({ where: { id: companyId }, select: { id: true, name: true } });
+      const parentEff = await this.getEffectiveLimit(companyId, 'COMPANY', companyId);
+      const siblingRegs = await this.prisma.region.findMany({ where: { companyId, isActive: true }, select: { id: true } });
+      const sibLimits = await this.prisma.creditLimit.findMany({
+        where: { companyId, level: 'REGION', entityId: { in: siblingRegs.map((r) => r.id) }, status: 'ACTIVE' },
+        select: { entityId: true, creditLimit: true },
+      });
+      const totalSib = roundMoney(sibLimits.reduce((s, r) => s + Number(r.creditLimit || 0), 0));
+      const otherSib = roundMoney(sibLimits.filter((r) => r.entityId !== entityId).reduce((s, r) => s + Number(r.creditLimit || 0), 0));
+      parentContext = {
+        level: 'COMPANY',
+        entityId: companyId,
+        entityName: comp?.name || 'Company',
+        configuredLimit: parentEff.limit,
+        effectiveLimit: parentEff.limit,
+        totalAllocatedToSiblings: totalSib,
+        otherSiblingsAllocated: otherSib,
+        remainingAllocatable: parentEff.limit > 0 ? roundMoney(Math.max(0, parentEff.limit - otherSib)) : 0,
+      };
+    } else if (level === 'ZONE' && verified.regionId) {
+      const reg = await this.prisma.region.findUnique({ where: { id: verified.regionId }, select: { id: true, name: true } });
+      const parentRec = await this.prisma.creditLimit.findFirst({
+        where: { companyId, level: 'REGION', entityId: verified.regionId, status: 'ACTIVE' },
+      });
+      const parentEff = await this.getEffectiveLimit(companyId, 'REGION', verified.regionId);
+      const sibZones = await this.prisma.zone.findMany({ where: { regionId: verified.regionId, isActive: true }, select: { id: true } });
+      const sibLimits = await this.prisma.creditLimit.findMany({
+        where: { companyId, level: 'ZONE', entityId: { in: sibZones.map((z) => z.id) }, status: 'ACTIVE' },
+        select: { entityId: true, creditLimit: true },
+      });
+      const totalSib = roundMoney(sibLimits.reduce((s, r) => s + Number(r.creditLimit || 0), 0));
+      const otherSib = roundMoney(sibLimits.filter((r) => r.entityId !== entityId).reduce((s, r) => s + Number(r.creditLimit || 0), 0));
+      const pLim = parentRec ? Number(parentRec.creditLimit) : 0;
+      parentContext = {
+        level: 'REGION',
+        entityId: verified.regionId,
+        entityName: stripInternalEntityCode(reg?.name || '') || 'Region',
+        configuredLimit: pLim,
+        effectiveLimit: parentEff.limit,
+        totalAllocatedToSiblings: totalSib,
+        otherSiblingsAllocated: otherSib,
+        remainingAllocatable: pLim > 0 ? roundMoney(Math.max(0, pLim - otherSib)) : 0,
+      };
+    } else if (level === 'TERRITORY' && verified.zoneId) {
+      const zn = await this.prisma.zone.findUnique({ where: { id: verified.zoneId }, select: { id: true, name: true } });
+      const parentRec = await this.prisma.creditLimit.findFirst({
+        where: { companyId, level: 'ZONE', entityId: verified.zoneId, status: 'ACTIVE' },
+      });
+      const parentEff = await this.getEffectiveLimit(companyId, 'ZONE', verified.zoneId);
+      const sibTerrs = await this.prisma.territory.findMany({ where: { zoneId: verified.zoneId, isActive: true }, select: { id: true } });
+      const sibLimits = await this.prisma.creditLimit.findMany({
+        where: { companyId, level: 'TERRITORY', entityId: { in: sibTerrs.map((t) => t.id) }, status: 'ACTIVE' },
+        select: { entityId: true, creditLimit: true },
+      });
+      const totalSib = roundMoney(sibLimits.reduce((s, r) => s + Number(r.creditLimit || 0), 0));
+      const otherSib = roundMoney(sibLimits.filter((r) => r.entityId !== entityId).reduce((s, r) => s + Number(r.creditLimit || 0), 0));
+      const pLim = parentRec ? Number(parentRec.creditLimit) : 0;
+      parentContext = {
+        level: 'ZONE',
+        entityId: verified.zoneId,
+        entityName: stripInternalEntityCode(zn?.name || '') || 'Zone',
+        configuredLimit: pLim,
+        effectiveLimit: parentEff.limit,
+        totalAllocatedToSiblings: totalSib,
+        otherSiblingsAllocated: otherSib,
+        remainingAllocatable: pLim > 0 ? roundMoney(Math.max(0, pLim - otherSib)) : 0,
+      };
+    } else if (level === 'DEALER' && verified.territoryId) {
+      const tr = await this.prisma.territory.findUnique({ where: { id: verified.territoryId }, select: { id: true, name: true } });
+      const parentRec = await this.prisma.creditLimit.findFirst({
+        where: { companyId, level: 'TERRITORY', entityId: verified.territoryId, status: 'ACTIVE' },
+      });
+      const parentEff = await this.getEffectiveLimit(companyId, 'TERRITORY', verified.territoryId);
+      const sibDealers = await this.prisma.dealer.findMany({
+        where: { companyId, territoryId: verified.territoryId, status: 'ACTIVE' },
+        select: { id: true, creditLimit: true },
+      });
+      const totalSib = roundMoney(sibDealers.reduce((s, d) => s + Number(d.creditLimit || 0), 0));
+      const otherSib = roundMoney(sibDealers.filter((d) => d.id !== entityId).reduce((s, d) => s + Number(d.creditLimit || 0), 0));
+      const pLim = parentRec ? Number(parentRec.creditLimit) : parentEff.limit;
+      parentContext = {
+        level: 'TERRITORY',
+        entityId: verified.territoryId,
+        entityName: stripInternalEntityCode(tr?.name || '') || 'Territory',
+        configuredLimit: parentRec ? Number(parentRec.creditLimit) : 0,
+        effectiveLimit: parentEff.limit,
+        totalAllocatedToSiblings: totalSib,
+        otherSiblingsAllocated: otherSib,
+        remainingAllocatable: pLim > 0 ? roundMoney(Math.max(0, pLim - otherSib)) : 0,
+      };
+    }
+
+    // Subordinate children allocation summary
+    let childrenContext: {
+      childLevel: CreditLevel;
+      childCount: number;
+      totalAllocatedToChildren: number;
+      remainingToAllocate: number;
+    } | null = null;
+
+    if (level === 'COMPANY') {
+      const regs = await this.prisma.region.findMany({ where: { companyId, isActive: true }, select: { id: true } });
+      const lims = await this.prisma.creditLimit.findMany({
+        where: { companyId, level: 'REGION', entityId: { in: regs.map((r) => r.id) }, status: 'ACTIVE' },
+        select: { creditLimit: true },
+      });
+      const alloc = roundMoney(lims.reduce((s, x) => s + Number(x.creditLimit || 0), 0));
+      childrenContext = {
+        childLevel: 'REGION',
+        childCount: regs.length,
+        totalAllocatedToChildren: alloc,
+        remainingToAllocate: configuredLimit > 0 ? roundMoney(Math.max(0, configuredLimit - alloc)) : 0,
+      };
+    } else if (level === 'REGION') {
+      const zns = await this.prisma.zone.findMany({ where: { regionId: entityId, isActive: true }, select: { id: true } });
+      const lims = await this.prisma.creditLimit.findMany({
+        where: { companyId, level: 'ZONE', entityId: { in: zns.map((z) => z.id) }, status: 'ACTIVE' },
+        select: { creditLimit: true },
+      });
+      const alloc = roundMoney(lims.reduce((s, x) => s + Number(x.creditLimit || 0), 0));
+      childrenContext = {
+        childLevel: 'ZONE',
+        childCount: zns.length,
+        totalAllocatedToChildren: alloc,
+        remainingToAllocate: configuredLimit > 0 ? roundMoney(Math.max(0, configuredLimit - alloc)) : 0,
+      };
+    } else if (level === 'ZONE') {
+      const trs = await this.prisma.territory.findMany({ where: { zoneId: entityId, isActive: true }, select: { id: true } });
+      const lims = await this.prisma.creditLimit.findMany({
+        where: { companyId, level: 'TERRITORY', entityId: { in: trs.map((t) => t.id) }, status: 'ACTIVE' },
+        select: { creditLimit: true },
+      });
+      const alloc = roundMoney(lims.reduce((s, x) => s + Number(x.creditLimit || 0), 0));
+      childrenContext = {
+        childLevel: 'TERRITORY',
+        childCount: trs.length,
+        totalAllocatedToChildren: alloc,
+        remainingToAllocate: configuredLimit > 0 ? roundMoney(Math.max(0, configuredLimit - alloc)) : 0,
+      };
+    } else if (level === 'TERRITORY') {
+      const dlrs = await this.prisma.dealer.findMany({
+        where: { companyId, territoryId: entityId, status: 'ACTIVE' },
+        select: { creditLimit: true },
+      });
+      const alloc = roundMoney(dlrs.reduce((s, d) => s + Number(d.creditLimit || 0), 0));
+      childrenContext = {
+        childLevel: 'DEALER',
+        childCount: dlrs.length,
+        totalAllocatedToChildren: alloc,
+        remainingToAllocate: configuredLimit > 0 ? roundMoney(Math.max(0, configuredLimit - alloc)) : 0,
+      };
+    } else if (level === 'SALES_OFFICER') {
+      const dlrs = await this.prisma.dealer.findMany({
+        where: {
+          companyId,
+          status: 'ACTIVE',
+          OR: [{ assignedFieldOfficerId: entityId }, { officerAssignments: { some: { userId: entityId } } }],
+        },
+        select: { creditLimit: true },
+      });
+      const alloc = roundMoney(dlrs.reduce((s, d) => s + Number(d.creditLimit || 0), 0));
+      childrenContext = {
+        childLevel: 'DEALER',
+        childCount: dlrs.length,
+        totalAllocatedToChildren: alloc,
+        remainingToAllocate: configuredLimit > 0 ? roundMoney(Math.max(0, configuredLimit - alloc)) : 0,
+      };
+    }
+
+    return {
+      entity: {
+        id: verified.id,
+        level,
+        name: verified.name,
+        code: verified.code || null,
+        hierarchyPath: verified.hierarchyPath,
+        regionId: verified.regionId || null,
+        zoneId: verified.zoneId || null,
+        territoryId: verified.territoryId || null,
+      },
+      configured: {
+        id: activeRec?.id || null,
+        creditLimit: configuredLimit,
+        isExplicit: Boolean(activeRec),
+        effectiveLimit: effectiveConfig.limit,
+        creditControlMode: activeRec?.creditControlMode || effectiveConfig.creditControlMode || 'BOTH',
+        maxCreditPercentage,
+        nearLimitThresholdPercent: threshold,
+        status: activeRec?.status || (configuredLimit > 0 ? 'ACTIVE' : 'UNCONFIGURED'),
+        effectiveFrom: activeRec?.effectiveFrom?.toISOString() || null,
+        effectiveTo: activeRec?.effectiveTo?.toISOString() || null,
+        approvalAuthority: activeRec?.approvalAuthority || null,
+        notes: activeRec?.notes || null,
+        lastUpdatedAt: activeRec?.updatedAt?.toISOString() || activeRec?.createdAt?.toISOString() || null,
+        updatedByName: activeRec?.createdById ? actorMap.get(activeRec.createdById) || 'System' : null,
+      },
+      financials: {
+        outstandingBalance: utilizedCredit,
+        utilizedCredit,
+        availableCredit,
+        utilizationPercent,
+        creditStatus,
+        netSales: roundMoney(netSales),
+        creditPercentage,
+        maxAllowedCreditByPercentage,
+      },
+      parentContext,
+      childrenContext,
+      history: historyRows.map((h) => ({
+        id: h.id,
+        creditLimit: Number(h.creditLimit),
+        creditControlMode: h.creditControlMode,
+        nearLimitThresholdPercent: Number(h.nearLimitThresholdPercent),
+        maxCreditPercentage: Number(h.maxCreditPercentage || 20),
+        status: h.status,
+        effectiveFrom: h.effectiveFrom.toISOString(),
+        effectiveTo: h.effectiveTo?.toISOString() || null,
+        approvalAuthority: h.approvalAuthority || null,
+        notes: h.notes || null,
+        updatedByName: h.createdById ? actorMap.get(h.createdById) || 'System' : 'System',
+        updatedAt: h.updatedAt.toISOString(),
+      })),
+    };
+  }
+
+  /**
+   * List configured credit limits with hierarchy paths, live utilization, and audit attribution
    */
   async getCreditLimits(companyId: string, level?: CreditLevel) {
-    const where: any = { companyId, status: 'ACTIVE' };
+    const where: any = { companyId, status: { in: ['ACTIVE', 'SUSPENDED'] } };
     if (level) where.level = level;
 
     const limits = await this.prisma.creditLimit.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: { updatedAt: 'desc' },
     });
 
-    // Resolve human-readable entity names
+    const actorIds = Array.from(new Set(limits.map((l) => l.createdById).filter(Boolean) as string[]));
+    const actors = actorIds.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: actorIds } },
+          select: { id: true, firstName: true, lastName: true, email: true },
+        })
+      : [];
+    const actorMap = new Map<string, string>();
+    actors.forEach((a) => actorMap.set(a.id, `${a.firstName} ${a.lastName}`.trim() || a.email));
+
     const resolved = await Promise.all(
       limits.map(async (l) => {
         let entityName = l.entityId;
+        let hierarchyPath = '';
+        let regionId: string | null = null;
+        let zoneId: string | null = null;
+        let territoryId: string | null = null;
+
         if (l.level === 'DEALER') {
-          const d = await this.prisma.dealer.findUnique({ where: { id: l.entityId }, select: { name: true } });
-          if (d) entityName = d.name;
+          const d = await this.prisma.dealer.findUnique({
+            where: { id: l.entityId },
+            include: { territory: { include: { zone: { include: { region: { select: { id: true, name: true } } } } } } },
+          });
+          if (d) {
+            entityName = stripInternalEntityCode(d.name) || d.name;
+            territoryId = d.territoryId || null;
+            zoneId = d.territory?.zoneId || null;
+            regionId = d.territory?.zone?.regionId || null;
+            hierarchyPath = [
+              stripInternalEntityCode(d.territory?.zone?.region?.name || ''),
+              stripInternalEntityCode(d.territory?.zone?.name || ''),
+              stripInternalEntityCode(d.territory?.name || ''),
+            ]
+              .filter(Boolean)
+              .join(' → ');
+          }
         } else if (l.level === 'SALES_OFFICER') {
-          const u = await this.prisma.user.findUnique({ where: { id: l.entityId }, select: { firstName: true, lastName: true } });
-          if (u) entityName = `${u.firstName} ${u.lastName}`;
+          const u = await this.prisma.user.findUnique({
+            where: { id: l.entityId },
+            include: {
+              marketAssignments: {
+                where: { companyId, status: 'ACTIVE' },
+                include: { region: { select: { id: true, name: true } }, zone: { select: { id: true, name: true } }, territory: { select: { id: true, name: true } } },
+              },
+            },
+          });
+          if (u) {
+            entityName = stripInternalEntityCode(`${u.firstName} ${u.lastName}`.trim()) || u.email;
+            regionId = u.marketAssignments[0]?.regionId || null;
+            zoneId = u.marketAssignments[0]?.zoneId || null;
+            territoryId = u.marketAssignments[0]?.territoryId || null;
+            const zNames = Array.from(new Set(u.marketAssignments.map((m) => stripInternalEntityCode(m.zone?.name || '')).filter(Boolean)));
+            const tNames = Array.from(new Set(u.marketAssignments.map((m) => stripInternalEntityCode(m.territory?.name || '')).filter(Boolean)));
+            hierarchyPath = [zNames.join(', '), tNames.join(', ')].filter(Boolean).join(' • ');
+          }
         } else if (l.level === 'TERRITORY') {
-          const t = await this.prisma.territory.findUnique({ where: { id: l.entityId }, select: { name: true } });
-          if (t) entityName = t.name;
+          const t = await this.prisma.territory.findUnique({
+            where: { id: l.entityId },
+            include: { zone: { include: { region: { select: { id: true, name: true } } } } },
+          });
+          if (t) {
+            entityName = stripInternalEntityCode(t.name) || t.name;
+            territoryId = t.id;
+            zoneId = t.zoneId;
+            regionId = t.zone?.regionId || null;
+            hierarchyPath = [
+              stripInternalEntityCode(t.zone?.region?.name || ''),
+              stripInternalEntityCode(t.zone?.name || ''),
+            ]
+              .filter(Boolean)
+              .join(' → ');
+          }
         } else if (l.level === 'ZONE') {
-          const z = await this.prisma.zone.findUnique({ where: { id: l.entityId }, select: { name: true } });
-          if (z) entityName = z.name;
+          const z = await this.prisma.zone.findUnique({
+            where: { id: l.entityId },
+            include: { region: { select: { id: true, name: true } } },
+          });
+          if (z) {
+            entityName = stripInternalEntityCode(z.name) || z.name;
+            zoneId = z.id;
+            regionId = z.regionId;
+            hierarchyPath = stripInternalEntityCode(z.region?.name || '') || '';
+          }
         } else if (l.level === 'REGION') {
-          const r = await this.prisma.region.findUnique({ where: { id: l.entityId }, select: { name: true } });
-          if (r) entityName = r.name;
+          const r = await this.prisma.region.findUnique({ where: { id: l.entityId }, select: { id: true, name: true } });
+          if (r) {
+            entityName = stripInternalEntityCode(r.name) || r.name;
+            regionId = r.id;
+          }
+        } else if (l.level === 'COMPANY') {
+          const c = await this.prisma.company.findUnique({ where: { id: l.entityId }, select: { name: true } });
+          if (c) entityName = c.name;
         }
+
+        const exposure = await this.calculateCreditExposure(l.level as CreditLevel, l.entityId, companyId);
+        const limitNum = Number(l.creditLimit || 0);
+        const available = limitNum > 0 ? roundMoney(Math.max(0, limitNum - exposure)) : 0;
+        const utilization = limitNum > 0 ? Math.round((exposure / limitNum) * 10000) / 100 : 0;
+
         return {
           ...l,
+          creditLimit: limitNum,
+          nearLimitThresholdPercent: Number(l.nearLimitThresholdPercent || 85),
+          maxCreditPercentage: Number(l.maxCreditPercentage || 20),
           entityName,
+          hierarchyPath,
+          regionId,
+          zoneId,
+          territoryId,
+          outstandingBalance: exposure,
+          availableCredit: available,
+          utilizationPercent: utilization,
+          updatedByName: l.createdById ? actorMap.get(l.createdById) || 'System' : 'System',
         };
       }),
     );
@@ -906,12 +1792,15 @@ export class CreditControlService {
 
         return {
           id: d.id,
-          name: d.name,
+          name: stripInternalEntityCode(d.name) || d.name,
           code: d.code,
           officerName: d.assignedOfficer ? `${d.assignedOfficer.firstName} ${d.assignedOfficer.lastName}` : 'Direct',
-          territoryName: d.territory?.name || 'Unassigned',
-          zoneName: d.territory?.zone?.name || 'Unassigned',
-          regionName: d.territory?.zone?.region?.name || 'Unassigned',
+          territoryId: d.territoryId || null,
+          zoneId: d.territory?.zoneId || null,
+          regionId: d.territory?.zone?.regionId || null,
+          territoryName: stripInternalEntityCode(d.territory?.name || 'Unassigned') || 'Unassigned',
+          zoneName: stripInternalEntityCode(d.territory?.zone?.name || 'Unassigned') || 'Unassigned',
+          regionName: stripInternalEntityCode(d.territory?.zone?.region?.name || 'Unassigned') || 'Unassigned',
           limit,
           exposure,
           available,

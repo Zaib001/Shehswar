@@ -9,7 +9,10 @@ import {
   Body,
   Param,
   Query,
+  Headers,
   UseGuards,
+  BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../core/guards/jwt-auth.guard';
 import { RequireAnyPermission } from '../../core/decorators/require-permissions.decorator';
@@ -31,12 +34,38 @@ export class CreditControlController {
     private readonly geoScope: GeoScopeService,
   ) {}
 
+  private resolveCompanyId(
+    user: AuthUser,
+    requestedCompanyId?: string,
+    headerCompanyId?: string,
+    strictForbiddenOnCrossCompany = false,
+  ): string {
+    const canSwitchCompany = Boolean(
+      user?.isSuperAdmin ||
+      user?.roles?.includes('ROLE_SUPER_ADMIN') ||
+      user?.permissions?.includes('company:cross_company_view') ||
+      (user as any)?.company?.isParent,
+    );
+    const reqId = requestedCompanyId && requestedCompanyId !== 'ALL' ? requestedCompanyId.trim() : '';
+    const hdrId = headerCompanyId && headerCompanyId !== 'ALL' ? headerCompanyId.trim() : '';
+
+    if (!canSwitchCompany) {
+      if (strictForbiddenOnCrossCompany && reqId && reqId !== user.companyId) {
+        throw new ForbiddenException('Access denied: cross-company credit control access is not permitted.');
+      }
+      return user.companyId;
+    }
+
+    return reqId || hdrId || user.companyId;
+  }
+
   @Post('check')
   async checkCredit(
     @Body() body: CreditCheckInput,
     @CurrentUser() user: AuthUser,
+    @Headers('x-company-id') headerCompanyId?: string,
   ) {
-    const companyId = body.companyId || user.companyId;
+    const companyId = this.resolveCompanyId(user, body.companyId, headerCompanyId);
     if (body.dealerId) {
       await this.geoScope.assertDealerAccess(user, companyId, body.dealerId);
     }
@@ -50,9 +79,35 @@ export class CreditControlController {
   async getDashboard(
     @CurrentUser() user: AuthUser,
     @Query('companyId') companyId?: string,
+    @Headers('x-company-id') headerCompanyId?: string,
   ) {
-    const targetCompanyId = companyId || user.companyId;
+    const targetCompanyId = this.resolveCompanyId(user, companyId, headerCompanyId);
     return this.creditService.getCreditDashboard(targetCompanyId);
+  }
+
+  @Get('hierarchy-options')
+  async getHierarchyOptions(
+    @CurrentUser() user: AuthUser,
+    @Query('companyId') companyId?: string,
+    @Headers('x-company-id') headerCompanyId?: string,
+  ) {
+    const targetCompanyId = this.resolveCompanyId(user, companyId, headerCompanyId);
+    return this.creditService.getHierarchyOptions(targetCompanyId);
+  }
+
+  @Get('entity-summary')
+  async getEntitySummary(
+    @CurrentUser() user: AuthUser,
+    @Query('level') level?: CreditLevel,
+    @Query('entityId') entityId?: string,
+    @Query('companyId') companyId?: string,
+    @Headers('x-company-id') headerCompanyId?: string,
+  ) {
+    if (!level || !entityId) {
+      throw new BadRequestException('Both level and entityId query parameters are required.');
+    }
+    const targetCompanyId = this.resolveCompanyId(user, companyId, headerCompanyId, true);
+    return this.creditService.getEntityCreditSummary(targetCompanyId, level, entityId);
   }
 
   @Get('limits')
@@ -60,8 +115,9 @@ export class CreditControlController {
     @CurrentUser() user: AuthUser,
     @Query('companyId') companyId?: string,
     @Query('level') level?: CreditLevel,
+    @Headers('x-company-id') headerCompanyId?: string,
   ) {
-    const targetCompanyId = companyId || user.companyId;
+    const targetCompanyId = this.resolveCompanyId(user, companyId, headerCompanyId);
     return this.creditService.getCreditLimits(targetCompanyId, level);
   }
 
@@ -70,9 +126,11 @@ export class CreditControlController {
   async setLimit(
     @Body() dto: SetCreditLimitDto,
     @CurrentUser() user: AuthUser,
+    @Headers('x-company-id') headerCompanyId?: string,
   ) {
     this.geoScope.assertAdminOnly(user, 'modifying credit limits');
-    return this.creditService.setCreditLimit(dto, user);
+    const targetCompanyId = this.resolveCompanyId(user, dto.companyId, headerCompanyId, true);
+    return this.creditService.setCreditLimit(dto, user, targetCompanyId);
   }
 
   @Get('overrides')
@@ -80,8 +138,9 @@ export class CreditControlController {
     @CurrentUser() user: AuthUser,
     @Query('companyId') companyId?: string,
     @Query('status') status?: string,
+    @Headers('x-company-id') headerCompanyId?: string,
   ) {
-    const targetCompanyId = companyId || user.companyId;
+    const targetCompanyId = this.resolveCompanyId(user, companyId, headerCompanyId);
     const rows = await this.creditService.getOverrideRequests(targetCompanyId, status);
     const scope = await this.geoScope.resolveScope(user, targetCompanyId);
     if (scope.isCompanyWide || !Array.isArray(rows)) return rows;
@@ -101,9 +160,11 @@ export class CreditControlController {
   async createOverride(
     @Body() dto: CreateCreditOverrideDto,
     @CurrentUser() user: AuthUser,
+    @Headers('x-company-id') headerCompanyId?: string,
   ) {
+    const targetCompanyId = this.resolveCompanyId(user, (dto as any).companyId, headerCompanyId);
     if (dto.level === 'DEALER' && dto.entityId) {
-      await this.geoScope.assertDealerAccess(user, (dto as any).companyId || user.companyId, dto.entityId);
+      await this.geoScope.assertDealerAccess(user, targetCompanyId, dto.entityId);
     }
     return this.creditService.createOverrideRequest(dto, user);
   }
@@ -135,8 +196,9 @@ export class CreditControlController {
     @Query('companyId') companyId?: string,
     @Query('year') year?: string,
     @Query('month') month?: string,
+    @Headers('x-company-id') headerCompanyId?: string,
   ) {
-    const targetCompanyId = companyId || user.companyId;
+    const targetCompanyId = this.resolveCompanyId(user, companyId, headerCompanyId);
     const rows = await this.creditService.getSalesTargets(
       targetCompanyId,
       year ? parseInt(year, 10) : undefined,
@@ -164,8 +226,9 @@ export class CreditControlController {
     @Query('dealerId') dealerId?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
+    @Headers('x-company-id') headerCompanyId?: string,
   ) {
-    const targetCompanyId = companyId || user.companyId;
+    const targetCompanyId = this.resolveCompanyId(user, companyId, headerCompanyId);
     return this.creditService.getPercentageCreditReport({
       companyId: targetCompanyId,
       regionId,

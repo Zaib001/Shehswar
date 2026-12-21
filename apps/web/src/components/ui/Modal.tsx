@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { IconClose } from '../icons';
 
 export interface ModalProps {
@@ -22,11 +22,60 @@ export const Modal: React.FC<ModalProps> = ({
   children,
   footer,
 }) => {
-  // ESC key to close (skip if an inner dropdown/combobox already handled Escape)
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+
+  // Capture trigger element on open and return focus cleanly on close
   useEffect(() => {
+    if (isOpen) {
+      triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    } else if (triggerRef.current && document.contains(triggerRef.current)) {
+      const el = triggerRef.current;
+      triggerRef.current = null;
+      requestAnimationFrame(() => {
+        try {
+          el.focus();
+        } catch {
+          // ignore if unfocusable
+        }
+      });
+    }
+  }, [isOpen]);
+
+  // ESC key to close (skip if an inner dropdown/combobox already handled Escape) + Tab focus trap
+  useEffect(() => {
+    if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen && !e.defaultPrevented) {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         onClose();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'input:not([disabled]):not([type="hidden"]):not([data-skip-tab="true"]), select:not([disabled]):not([data-skip-tab="true"]), textarea:not([disabled]):not([data-skip-tab="true"]), button:not([disabled]):not([data-skip-tab="true"]), [tabindex]:not([tabindex="-1"]):not([data-skip-tab="true"])',
+          ),
+        ).filter((el) => {
+          const style = window.getComputedStyle(el);
+          return style.display !== 'none' && style.visibility !== 'hidden' && el.offsetParent !== null;
+        });
+
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+
+        if (e.shiftKey) {
+          if (!active || active === first || !dialogRef.current.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else {
+          if (!active || active === last || !dialogRef.current.contains(active)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -85,6 +134,7 @@ export const Modal: React.FC<ModalProps> = ({
 
       {/* Third-Party Dialog Popup Card with Spring Entrance Animation */}
       <div
+        ref={dialogRef}
         className="animate-modal-pop"
         style={{
           position: 'relative',

@@ -15,34 +15,35 @@
  * - Automatic Credit Hold Monitoring
  * - Credit Override Management Approval Workflow
  */
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { ApiClient } from '../../lib/api-client';
 import { useAuth } from '../../context/auth-context';
+import { useCompany } from '../../context/company-context';
 import { useToast } from '../../context/toast-context';
+import { hasPermission } from '../../lib/rbac';
 import {
   Card,
   CardHeader,
   CardTitle,
   CardContent,
   Button,
-  Input,
   Badge,
   TableSkeleton,
   EmptyState,
-  Modal,
 } from '../ui';
 import {
   IconRefresh,
   IconPlus,
   IconDownload,
   IconFileText,
-  IconSearch,
-  IconChevronDown,
-  IconCheck,
-  IconLock,
   IconEdit,
 } from '../icons';
 import { PercentageCreditView } from './PercentageCreditView';
+import {
+  ConfigureCreditLimitModal,
+  CreditLimitInitialTarget,
+  CreditTierLevel,
+} from './ConfigureCreditLimitModal';
 import {
   exportCreditDashboardReportPdf,
   exportCreditDashboardReportCsv,
@@ -56,307 +57,23 @@ export interface CreditControlViewProps {
   defaultTab?: 'dashboard' | 'limits' | 'targets' | 'overrides' | 'percentage-credit';
 }
 
-// -------------------------------------------------------------
-// RESPONSIVE SEARCHABLE COMBOBOX COMPONENT (NO UUIDS)
-// -------------------------------------------------------------
-interface ComboboxOption {
-  value: string;
-  label: string;
-  sublabel?: string;
-  code?: string;
-}
-
-interface SearchableSelectProps {
-  label: string;
-  placeholder?: string;
-  searchPlaceholder?: string;
-  value: string;
-  onChange: (val: string) => void;
-  options: ComboboxOption[];
-  required?: boolean;
-}
-
-const SearchableEntitySelect: React.FC<SearchableSelectProps> = ({
-  label,
-  placeholder = 'Select entity...',
-  searchPlaceholder = 'Search by name or code...',
-  value,
-  onChange,
-  options,
-  required = false,
-}) => {
-  const [isOpen, setIsOpen] = useState(false);
-  const [search, setSearch] = useState('');
-  const [highlightedIndex, setHighlightedIndex] = useState(0);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-
-  const selectedOption = options.find((opt) => opt.value === value);
-
-  const filteredOptions = options.filter((opt) => {
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    return (
-      opt.label.toLowerCase().includes(q) ||
-      (opt.sublabel && opt.sublabel.toLowerCase().includes(q)) ||
-      (opt.code && opt.code.toLowerCase().includes(q))
-    );
-  });
-
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
-  useEffect(() => {
-    if (isOpen) {
-      setHighlightedIndex(0);
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 50);
-    } else {
-      setSearch('');
-    }
-  }, [isOpen]);
-
-  const handleSelect = (val: string) => {
-    onChange(val);
-    setIsOpen(false);
-  };
-
-  const fullDisplayTitle = selectedOption
-    ? `${selectedOption.label}${selectedOption.sublabel ? ` (${selectedOption.sublabel})` : ''}`
-    : '';
-
-  return (
-    <div
-      ref={containerRef}
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '6px',
-        width: '100%',
-        maxWidth: '100%',
-        minWidth: 0,
-        position: 'relative',
-      }}
-    >
-      <label
-        style={{
-          fontSize: '12px',
-          fontWeight: 600,
-          color: 'var(--text-secondary, #475569)',
-          whiteSpace: 'nowrap',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-        }}
-      >
-        {label} {required && <span style={{ color: '#ef4444' }}>*</span>}
-      </label>
-
-      {/* Trigger */}
-      <button
-        type="button"
-        title={fullDisplayTitle || placeholder}
-        onClick={() => setIsOpen(!isOpen)}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowDown' || e.key === 'Enter') {
-            e.preventDefault();
-            setIsOpen(true);
-          } else if (e.key === 'Tab') {
-            setIsOpen(false);
-          }
-        }}
-        style={{
-          width: '100%',
-          maxWidth: '100%',
-          minWidth: 0,
-          boxSizing: 'border-box',
-          height: '38px',
-          padding: '0 12px',
-          borderRadius: '6px',
-          border: '1px solid var(--border-default, #cbd5e1)',
-          backgroundColor: '#ffffff',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          cursor: 'pointer',
-          outline: 'none',
-          textAlign: 'left',
-          fontSize: '13px',
-        }}
-      >
-        <span
-          style={{
-            flex: 1,
-            minWidth: 0,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            color: selectedOption ? '#1e293b' : '#94a3b8',
-            fontWeight: selectedOption ? 500 : 400,
-          }}
-        >
-          {selectedOption ? (
-            <>
-              {selectedOption.label}
-              {selectedOption.sublabel && (
-                <span style={{ color: '#64748b', fontSize: '11px', marginLeft: '6px' }}>
-                  ({selectedOption.sublabel})
-                </span>
-              )}
-            </>
-          ) : (
-            placeholder
-          )}
-        </span>
-        <IconChevronDown size={14} style={{ color: '#64748b', flexShrink: 0, marginLeft: '8px' }} />
-      </button>
-
-      {/* Dropdown Menu */}
-      {isOpen && (
-        <div
-          style={{
-            position: 'absolute',
-            top: 'calc(100% + 4px)',
-            left: 0,
-            right: 0,
-            zIndex: 9999,
-            backgroundColor: '#ffffff',
-            border: '1px solid #cbd5e1',
-            borderRadius: '8px',
-            boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.15), 0 8px 10px -6px rgba(0, 0, 0, 0.1)',
-            maxHeight: '260px',
-            overflow: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-          }}
-        >
-          <div
-            style={{
-              padding: '8px',
-              borderBottom: '1px solid #e2e8f0',
-              backgroundColor: '#f8fafc',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-            }}
-          >
-            <IconSearch size={14} style={{ color: '#94a3b8', flexShrink: 0 }} />
-            <input
-              ref={searchInputRef}
-              type="text"
-              placeholder={searchPlaceholder}
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setHighlightedIndex(0);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setHighlightedIndex((prev) => (prev + 1 < filteredOptions.length ? prev + 1 : 0));
-                } else if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setHighlightedIndex((prev) => (prev - 1 >= 0 ? prev - 1 : filteredOptions.length - 1));
-                } else if (e.key === 'Enter') {
-                  e.preventDefault();
-                  if (filteredOptions[highlightedIndex]) {
-                    handleSelect(filteredOptions[highlightedIndex].value);
-                  }
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setIsOpen(false);
-                }
-              }}
-              style={{
-                width: '100%',
-                border: 'none',
-                outline: 'none',
-                backgroundColor: 'transparent',
-                fontSize: '12px',
-                color: '#1e293b',
-              }}
-            />
-          </div>
-
-          <div style={{ overflowY: 'auto', flex: 1, maxHeight: '200px' }}>
-            {filteredOptions.length === 0 ? (
-              <div style={{ padding: '12px', fontSize: '12px', color: '#64748b', textAlign: 'center' }}>
-                No matching options found
-              </div>
-            ) : (
-              filteredOptions.map((opt, idx) => {
-                const isSelected = opt.value === value;
-                const isHighlighted = idx === highlightedIndex;
-                return (
-                  <div
-                    key={opt.value}
-                    title={`${opt.label} ${opt.sublabel ? `(${opt.sublabel})` : ''}`}
-                    onClick={() => handleSelect(opt.value)}
-                    onMouseEnter={() => setHighlightedIndex(idx)}
-                    style={{
-                      padding: '8px 12px',
-                      cursor: 'pointer',
-                      backgroundColor: isHighlighted ? '#f1f5f9' : isSelected ? '#eff6ff' : '#ffffff',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      borderBottom: '1px solid #f1f5f9',
-                    }}
-                  >
-                    <div style={{ minWidth: 0, flex: 1, paddingRight: '8px' }}>
-                      <div
-                        style={{
-                          fontSize: '13px',
-                          fontWeight: isSelected ? 600 : 500,
-                          color: isSelected ? '#1d4ed8' : '#1e293b',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {opt.label}
-                      </div>
-                      {opt.sublabel && (
-                        <div
-                          style={{
-                            fontSize: '11px',
-                            color: '#64748b',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            marginTop: '2px',
-                          }}
-                        >
-                          {opt.sublabel}
-                        </div>
-                      )}
-                    </div>
-                    {isSelected && <IconCheck size={14} style={{ color: '#2563eb', flexShrink: 0 }} />}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
 export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab = 'dashboard' }) => {
   const { user } = useAuth();
+  const { activeCompany, activeCompanyId } = useCompany();
   const { showToast } = useToast();
+
+  const canConfigureLimits = Boolean(
+    user?.isSuperAdmin ||
+    user?.roles?.some((r) => ['ROLE_SUPER_ADMIN', 'ROLE_COMPANY_ADMIN', 'COMPANY_ADMIN', 'ADMIN'].includes(String(r).toUpperCase())) ||
+    hasPermission(user, 'credit_control:create') ||
+    hasPermission(user, 'dealer:modify_credit_limit'),
+  );
 
   const [activeTab, setActiveTab] = useState<'dashboard' | 'limits' | 'targets' | 'overrides' | 'percentage-credit'>(defaultTab);
   const [loading, setLoading] = useState(false);
-  const [companyId, setCompanyId] = useState<string>('');
+  const [companyId, setCompanyId] = useState<string>(
+    activeCompanyId && activeCompanyId !== 'ALL' ? activeCompanyId : user?.companyId || '',
+  );
   const [companies, setCompanies] = useState<any[]>([]);
 
   // Data States
@@ -364,24 +81,18 @@ export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab
   const [limitsList, setLimitsList] = useState<any[]>([]);
   const [overrideRequests, setOverrideRequests] = useState<any[]>([]);
 
-  // Hierarchy Entities for Friendly Dropdowns (No UUIDs!)
-  const [dealers, setDealers] = useState<any[]>([]);
-  const [salesOfficers, setSalesOfficers] = useState<any[]>([]);
-  const [territories, setTerritories] = useState<any[]>([]);
-  const [zones, setZones] = useState<any[]>([]);
-  const [regions, setRegions] = useState<any[]>([]);
-
-  // Config Limit Modal State
+  // Redesigned Configure Credit Limit Modal State
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
-  const [limitForm, setLimitForm] = useState({
-    level: 'DEALER',
-    entityId: '',
-    creditLimit: '',
-    warningThresholdPct: '85',
-    notes: '',
-  });
+  const [modalInitialTarget, setModalInitialTarget] = useState<CreditLimitInitialTarget | null>(null);
 
-  // Load Companies
+  // Sync with global header activeCompanyId whenever it changes
+  useEffect(() => {
+    if (activeCompanyId && activeCompanyId !== 'ALL') {
+      setCompanyId(activeCompanyId);
+    }
+  }, [activeCompanyId]);
+
+  // Load Companies (for parent/super-admin switcher)
   useEffect(() => {
     const fetchCompanies = async () => {
       try {
@@ -389,56 +100,35 @@ export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab
         const list = Array.isArray(res) ? res : (res as any)?.data || [];
         setCompanies(list);
         if (list.length > 0 && !companyId) {
-          const userCompany = list.find((c: any) => c.id === user?.companyId);
-          setCompanyId(userCompany ? userCompany.id : list[0].id);
+          const preferred =
+            list.find((c: any) => c.id === activeCompanyId) ||
+            list.find((c: any) => c.id === user?.companyId) ||
+            list[0];
+          if (preferred) setCompanyId(preferred.id);
         }
       } catch {
-        if (user?.companyId) setCompanyId(user.companyId);
+        if (!companyId && user?.companyId) setCompanyId(user.companyId);
       }
     };
     fetchCompanies();
-  }, [user]);
+  }, [user, activeCompanyId, companyId]);
 
-  // Fetch Dashboard, Limits & Market Hierarchy
+  // Fetch Dashboard, Limits & Overrides
   const fetchData = useCallback(async () => {
     if (!companyId) return;
     setLoading(true);
     try {
-      const [
-        dashRes,
-        limitsRes,
-        overrideRes,
-        dealerRes,
-        userRes,
-        terrRes,
-        zoneRes,
-        regRes,
-      ] = await Promise.all([
-        activeTab === 'dashboard'
-          ? ApiClient.get<any>(`/api/v1/credit/dashboard?companyId=${companyId}`).catch(() => null)
-          : Promise.resolve(null),
-        activeTab === 'limits'
-          ? ApiClient.get<any[]>(`/api/v1/credit/limits?companyId=${companyId}`).catch(() => [])
-          : Promise.resolve([]),
+      const [dashRes, limitsRes, overrideRes] = await Promise.all([
+        ApiClient.get<any>(`/api/v1/credit/dashboard?companyId=${companyId}`).catch(() => null),
+        ApiClient.get<any[]>(`/api/v1/credit/limits?companyId=${companyId}`).catch(() => []),
         activeTab === 'overrides'
           ? ApiClient.get<any[]>(`/api/v1/credit/overrides?companyId=${companyId}`).catch(() => [])
-          : Promise.resolve([]),
-        ApiClient.get<any>(`/api/v1/dealers?companyId=${companyId}`).catch(() => ({ data: [] })),
-        ApiClient.get<any>(`/api/v1/master-data/users`).catch(() => ({ data: [] })),
-        ApiClient.get<any>(`/api/v1/master-data/territories?companyId=${companyId}`).catch(() => ({ data: [] })),
-        ApiClient.get<any>(`/api/v1/master-data/zones?companyId=${companyId}`).catch(() => ({ data: [] })),
-        ApiClient.get<any>(`/api/v1/master-data/regions?companyId=${companyId}`).catch(() => ({ data: [] })),
+          : Promise.resolve(null),
       ]);
 
       if (dashRes) setDashboardData((dashRes as any)?.data || dashRes);
       if (limitsRes) setLimitsList((limitsRes as any)?.data || limitsRes || []);
       if (overrideRes) setOverrideRequests((overrideRes as any)?.data || overrideRes || []);
-
-      setDealers(Array.isArray(dealerRes.data) ? dealerRes.data : dealerRes.data?.data || []);
-      setSalesOfficers(Array.isArray(userRes.data) ? userRes.data : userRes.data?.data || []);
-      setTerritories(Array.isArray(terrRes.data) ? terrRes.data : terrRes.data?.data || []);
-      setZones(Array.isArray(zoneRes.data) ? zoneRes.data : zoneRes.data?.data || []);
-      setRegions(Array.isArray(regRes.data) ? regRes.data : regRes.data?.data || []);
     } catch (err: any) {
       showToast({ type: 'error', title: err.message || 'Failed to load credit control data' });
     } finally {
@@ -450,65 +140,18 @@ export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab
     fetchData();
   }, [fetchData]);
 
-  // When a dealer is selected, pre-fill its credit limit from Dealer Master single source of truth
-  const handleDealerChange = (selectedDealerId: string) => {
-    const selected = dealers.find((d) => d.id === selectedDealerId);
-    setLimitForm((prev) => ({
-      ...prev,
-      entityId: selectedDealerId,
-      creditLimit: selected ? String(Number(selected.creditLimit || 0)) : prev.creditLimit,
-    }));
-  };
-
-  const handleSaveLimit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!limitForm.entityId) {
-      showToast({ type: 'warning', title: 'Validation Error', message: 'Please select an entity from the list' });
-      return;
-    }
-    if (!limitForm.creditLimit || Number(limitForm.creditLimit) < 0) {
-      showToast({ type: 'warning', title: 'Validation Error', message: 'Credit limit cannot be negative' });
-      return;
-    }
-    try {
-      await ApiClient.post('/api/v1/credit/limits', {
-        level: limitForm.level,
-        entityId: limitForm.entityId,
-        companyId,
-        creditLimit: Number(limitForm.creditLimit),
-        warningThresholdPct: Number(limitForm.warningThresholdPct || 85),
-        notes: limitForm.notes || undefined,
-      });
-
-      showToast({
-        type: 'success',
-        title: 'Credit Limit Configured',
-        message: limitForm.level === 'DEALER'
-          ? 'Authoritative Dealer Master credit limit synchronized successfully'
-          : `${limitForm.level} limit updated successfully`,
-      });
-
-      setIsConfigModalOpen(false);
-      setLimitForm({
-        level: 'DEALER',
-        entityId: '',
-        creditLimit: '',
-        warningThresholdPct: '85',
-        notes: '',
-      });
-      fetchData();
-    } catch (err: any) {
-      showToast({ type: 'error', title: 'Save Failed', message: err.message || 'Failed to update credit limit' });
-    }
+  const openConfigureModal = (target?: CreditLimitInitialTarget | null) => {
+    setModalInitialTarget(target || null);
+    setIsConfigModalOpen(true);
   };
 
   const handleOverrideDecision = async (id: string, decision: 'APPROVED' | 'REJECTED') => {
     try {
       if (decision === 'APPROVED') {
-        await ApiClient.post(`/api/v1/credit/overrides/${id}/approve`, {});
+        await ApiClient.patch(`/api/v1/credit/overrides/${id}/approve`, {});
         showToast({ type: 'success', title: 'Credit override approved!' });
       } else {
-        await ApiClient.post(`/api/v1/credit/overrides/${id}/reject`, { reason: 'Credit limit cannot be overridden.' });
+        await ApiClient.patch(`/api/v1/credit/overrides/${id}/reject`, { reason: 'Credit limit cannot be overridden.' });
         showToast({ type: 'info', title: 'Credit override rejected.' });
       }
       fetchData();
@@ -522,10 +165,8 @@ export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab
     return `PKR ${num.toLocaleString('en-PK', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
   };
 
-  // Find selected dealer for live detail display
-  const currentSelectedDealer = limitForm.level === 'DEALER' && limitForm.entityId
-    ? dealers.find((d) => d.id === limitForm.entityId)
-    : null;
+  const activeCompanyName =
+    companies.find((c) => c.id === companyId)?.name || activeCompany?.name || 'Active Company';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-lg)' }}>
@@ -623,23 +264,16 @@ export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab
             Refresh
           </Button>
 
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              setLimitForm({
-                level: 'DEALER',
-                entityId: '',
-                creditLimit: '',
-                warningThresholdPct: '85',
-                notes: '',
-              });
-              setIsConfigModalOpen(true);
-            }}
-            icon={<IconPlus size={14} />}
-          >
-            Configure Limit
-          </Button>
+          {canConfigureLimits && (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => openConfigureModal(null)}
+              icon={<IconPlus size={14} />}
+            >
+              Configure Limit
+            </Button>
+          )}
         </div>
       </div>
 
@@ -762,6 +396,7 @@ export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab
                         <th style={{ padding: '10px 12px', textAlign: 'right' }}>Pending Credit</th>
                         <th style={{ padding: '10px 12px', width: '140px' }}>Utilization</th>
                         <th style={{ padding: '10px 12px', textAlign: 'center' }}>Status</th>
+                        {canConfigureLimits && <th style={{ padding: '10px 12px', textAlign: 'right' }}>Action</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -825,6 +460,26 @@ export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab
                                 {isOver ? 'CREDIT LOCKED' : d.status}
                               </Badge>
                             </td>
+                            {canConfigureLimits && (
+                              <td style={{ padding: '10px 12px', textAlign: 'right' }}>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() =>
+                                    openConfigureModal({
+                                      level: 'DEALER',
+                                      entityId: d.id,
+                                      regionId: d.regionId || undefined,
+                                      zoneId: d.zoneId || undefined,
+                                      territoryId: d.territoryId || undefined,
+                                      creditLimit: Number(d.limit || 0),
+                                    })
+                                  }
+                                >
+                                  <IconEdit size={13} /> Limit
+                                </Button>
+                              </td>
+                            )}
                           </tr>
                         );
                       })}
@@ -854,12 +509,14 @@ export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab
                   <thead>
                     <tr style={{ backgroundColor: 'var(--bg-subtle)', textAlign: 'left', borderBottom: '2px solid var(--border-default)' }}>
                       <th style={{ padding: '10px 12px' }}>Level</th>
-                      <th style={{ padding: '10px 12px' }}>Entity Details</th>
+                      <th style={{ padding: '10px 12px' }}>Entity &amp; Hierarchy</th>
                       <th style={{ padding: '10px 12px', textAlign: 'right' }}>Credit Limit</th>
-                      <th style={{ padding: '10px 12px', textAlign: 'center' }}>Warning Threshold</th>
+                      <th style={{ padding: '10px 12px', textAlign: 'right' }}>Outstanding</th>
+                      <th style={{ padding: '10px 12px', textAlign: 'right' }}>Available</th>
+                      <th style={{ padding: '10px 12px', textAlign: 'center' }}>Mode / Warn</th>
                       <th style={{ padding: '10px 12px' }}>Status</th>
-                      <th style={{ padding: '10px 12px' }}>Effective Date</th>
-                      <th style={{ padding: '10px 12px', textAlign: 'right' }}>Action</th>
+                      <th style={{ padding: '10px 12px' }}>Last Updated</th>
+                      {canConfigureLimits && <th style={{ padding: '10px 12px', textAlign: 'right' }}>Action</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -870,42 +527,60 @@ export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab
                         </td>
                         <td style={{ padding: '10px 12px', fontWeight: 600 }}>
                           <div>{lim.entityName || lim.entityId}</div>
-                          {lim.level === 'DEALER' && (
-                            <div style={{ fontSize: '11px', color: '#64748b' }}>
-                              Synchronized with Dealer Master
-                            </div>
+                          {lim.hierarchyPath && (
+                            <div style={{ fontSize: '11px', color: '#64748b' }}>{lim.hierarchyPath}</div>
                           )}
                         </td>
-                        <td style={{ padding: '10px 12px', textAlign: 'right', fontWeight: 700, color: 'var(--color-primary)' }}>
+                        <td style={{ padding: '10px 12px', textAlign: 'right', fontWeight: 700, color: 'var(--color-primary)', whiteSpace: 'nowrap' }}>
                           {formatPKR(lim.creditLimit)}
                         </td>
+                        <td style={{ padding: '10px 12px', textAlign: 'right', fontWeight: 600, color: '#EA580C', whiteSpace: 'nowrap' }}>
+                          {formatPKR(lim.outstandingBalance)}
+                        </td>
+                        <td style={{ padding: '10px 12px', textAlign: 'right', fontWeight: 700, color: '#16A34A', whiteSpace: 'nowrap' }}>
+                          {formatPKR(lim.availableCredit)}
+                        </td>
                         <td style={{ padding: '10px 12px', textAlign: 'center', fontWeight: 600 }}>
-                          {lim.nearLimitThresholdPercent}%
+                          <div>{lim.creditControlMode || 'BOTH'}</div>
+                          <div style={{ fontSize: '10.5px', color: '#64748b' }}>Warn {lim.nearLimitThresholdPercent}%</div>
                         </td>
                         <td style={{ padding: '10px 12px' }}>
-                          <Badge variant={lim.status === 'ACTIVE' ? 'success' : 'secondary'}>{lim.status}</Badge>
+                          <Badge variant={lim.status === 'ACTIVE' ? 'success' : lim.status === 'SUSPENDED' ? 'warning' : 'secondary'}>
+                            {lim.status}
+                          </Badge>
                         </td>
-                        <td style={{ padding: '10px 12px', color: 'var(--text-secondary)' }}>
-                          {new Date(lim.effectiveFrom).toLocaleDateString()}
+                        <td style={{ padding: '10px 12px', color: 'var(--text-secondary)', fontSize: '11.5px' }}>
+                          <div>{new Date(lim.updatedAt || lim.effectiveFrom).toLocaleDateString()}</div>
+                          <div style={{ fontSize: '10.5px', color: '#64748b' }}>{lim.updatedByName || 'System'}</div>
                         </td>
-                        <td style={{ padding: '10px 12px', textAlign: 'right' }}>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setLimitForm({
-                                level: lim.level,
-                                entityId: lim.entityId,
-                                creditLimit: String(lim.creditLimit),
-                                warningThresholdPct: String(lim.nearLimitThresholdPercent || 85),
-                                notes: lim.notes || '',
-                              });
-                              setIsConfigModalOpen(true);
-                            }}
-                          >
-                            <IconEdit size={13} /> Edit
-                          </Button>
-                        </td>
+                        {canConfigureLimits && (
+                          <td style={{ padding: '10px 12px', textAlign: 'right' }}>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() =>
+                                openConfigureModal({
+                                  level: lim.level as CreditTierLevel,
+                                  entityId: lim.entityId,
+                                  regionId: lim.regionId || undefined,
+                                  zoneId: lim.zoneId || undefined,
+                                  territoryId: lim.territoryId || undefined,
+                                  creditLimit: Number(lim.creditLimit),
+                                  nearLimitThresholdPercent: Number(lim.nearLimitThresholdPercent || 85),
+                                  maxCreditPercentage: Number(lim.maxCreditPercentage || 20),
+                                  creditControlMode: lim.creditControlMode || 'BOTH',
+                                  status: lim.status || 'ACTIVE',
+                                  effectiveFrom: lim.effectiveFrom,
+                                  effectiveTo: lim.effectiveTo,
+                                  approvalAuthority: lim.approvalAuthority || '',
+                                  notes: lim.notes || '',
+                                })
+                              }
+                            >
+                              <IconEdit size={13} /> Edit
+                            </Button>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -1053,312 +728,20 @@ export const CreditControlView: React.FC<CreditControlViewProps> = ({ defaultTab
         </div>
       )}
 
-      {/* ------------------------------------------------------------- */}
-      {/* CONFIGURE HIERARCHICAL CREDIT LIMIT MODAL (NO RAW UUIDS!) */}
-      {/* ------------------------------------------------------------- */}
-      <Modal
+      {/* REDESIGNED CONFIGURE HIERARCHICAL CREDIT LIMIT MODAL */}
+      <ConfigureCreditLimitModal
         isOpen={isConfigModalOpen}
-        onClose={() => setIsConfigModalOpen(false)}
-        title="Configure Hierarchical Credit Limit"
-        size="lg"
-      >
-        <form onSubmit={handleSaveLimit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {/* Level Selector */}
-          <div>
-            <label style={{ fontSize: '12px', fontWeight: 600, color: '#475569', display: 'block', marginBottom: '6px' }}>
-              Hierarchy Tier Level *
-            </label>
-            <select
-              value={limitForm.level}
-              onChange={(e) => {
-                const nextLevel = e.target.value;
-                setLimitForm({
-                  ...limitForm,
-                  level: nextLevel,
-                  entityId: '',
-                  creditLimit: '',
-                });
-              }}
-              style={{
-                width: '100%',
-                padding: '9px 12px',
-                borderRadius: '6px',
-                border: '1px solid #cbd5e1',
-                fontSize: '13px',
-                backgroundColor: '#ffffff',
-                fontWeight: 500,
-              }}
-            >
-              <option value="DEALER">Dealer Level (Syncs Dealer Master Single Source of Truth)</option>
-              <option value="SALES_OFFICER">Sales Officer Level</option>
-              <option value="TERRITORY">Territory Level</option>
-              <option value="ZONE">Zone Level</option>
-              <option value="REGION">Region Level</option>
-              <option value="COMPANY">Company Level</option>
-            </select>
-          </div>
-
-          {/* DYNAMIC BUSINESS ENTITY SELECTOR (REPLACES RAW UUID INPUT) */}
-          <div>
-            {limitForm.level === 'DEALER' && (
-              <SearchableEntitySelect
-                label="Select Dealer *"
-                placeholder="Choose dealer from master database..."
-                searchPlaceholder="Search dealer name, shop, or DLR code..."
-                value={limitForm.entityId}
-                onChange={handleDealerChange}
-                options={dealers.map((d) => ({
-                  value: d.id,
-                  code: d.code,
-                  label: d.name,
-                  sublabel: `${d.city || ''}${d.territory?.name ? ` • Territory: ${d.territory.name}` : ''}`,
-                }))}
-                required
-              />
-            )}
-
-            {limitForm.level === 'SALES_OFFICER' && (
-              <SearchableEntitySelect
-                label="Select Sales Officer *"
-                placeholder="Choose sales officer..."
-                searchPlaceholder="Search officer name or email..."
-                value={limitForm.entityId}
-                onChange={(val) => setLimitForm({ ...limitForm, entityId: val })}
-                options={salesOfficers.map((u) => ({
-                  value: u.id,
-                  label: `${u.firstName} ${u.lastName}`,
-                  sublabel: u.email || u.phone,
-                }))}
-                required
-              />
-            )}
-
-            {limitForm.level === 'TERRITORY' && (
-              <SearchableEntitySelect
-                label="Select Territory *"
-                placeholder="Choose territory..."
-                searchPlaceholder="Search territory name or code..."
-                value={limitForm.entityId}
-                onChange={(val) => setLimitForm({ ...limitForm, entityId: val })}
-                options={territories.map((t) => ({
-                  value: t.id,
-                  code: t.code,
-                  label: t.name,
-                  sublabel: t.zone?.name ? `${t.zone.name} → ${t.zone.region?.name || ''}` : undefined,
-                }))}
-                required
-              />
-            )}
-
-            {limitForm.level === 'ZONE' && (
-              <SearchableEntitySelect
-                label="Select Zone *"
-                placeholder="Choose zone..."
-                searchPlaceholder="Search zone name or code..."
-                value={limitForm.entityId}
-                onChange={(val) => setLimitForm({ ...limitForm, entityId: val })}
-                options={zones.map((z) => ({
-                  value: z.id,
-                  code: z.code,
-                  label: z.name,
-                  sublabel: z.region?.name ? `Region: ${z.region.name}` : undefined,
-                }))}
-                required
-              />
-            )}
-
-            {limitForm.level === 'REGION' && (
-              <SearchableEntitySelect
-                label="Select Region *"
-                placeholder="Choose region..."
-                searchPlaceholder="Search region name or code..."
-                value={limitForm.entityId}
-                onChange={(val) => setLimitForm({ ...limitForm, entityId: val })}
-                options={regions.map((r) => ({
-                  value: r.id,
-                  code: r.code,
-                  label: r.name,
-                }))}
-                required
-              />
-            )}
-
-            {limitForm.level === 'COMPANY' && (
-              <SearchableEntitySelect
-                label="Select Company *"
-                placeholder="Choose company..."
-                value={limitForm.entityId}
-                onChange={(val) => setLimitForm({ ...limitForm, entityId: val })}
-                options={companies.map((c) => ({
-                  value: c.id,
-                  label: c.name,
-                }))}
-                required
-              />
-            )}
-          </div>
-
-          {/* DYNAMIC DEALER FINANCIAL SUMMARY CARD (SINGLE SOURCE OF TRUTH) */}
-          {currentSelectedDealer && (
-            <div
-              style={{
-                padding: '14px',
-                borderRadius: '8px',
-                border: '1px solid #bfdbfe',
-                backgroundColor: '#f0f9ff',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: '14px', color: '#1e3a8a' }}>
-                    {currentSelectedDealer.name}
-                  </div>
-                  <div style={{ fontSize: '11px', color: '#475569', marginTop: '2px' }}>
-                    📍 {currentSelectedDealer.territory?.name || 'Unassigned Territory'}
-                    {currentSelectedDealer.territory?.zone?.name && (
-                      <span> ({currentSelectedDealer.territory.zone.name} → {currentSelectedDealer.territory.zone.region?.name})</span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Live Risk Status / Credit Lock */}
-                {Number(currentSelectedDealer.currentBalance || 0) >= Number(currentSelectedDealer.creditLimit || 0) && Number(currentSelectedDealer.creditLimit || 0) > 0 ? (
-                  <span
-                    style={{
-                      padding: '4px 10px',
-                      borderRadius: '6px',
-                      backgroundColor: '#fee2e2',
-                      color: '#dc2626',
-                      fontWeight: 800,
-                      fontSize: '11px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                    }}
-                  >
-                    <IconLock size={12} /> CREDIT LOCKED (Limit Exceeded)
-                  </span>
-                ) : (
-                  <span
-                    style={{
-                      padding: '4px 10px',
-                      borderRadius: '6px',
-                      backgroundColor: '#dcfce7',
-                      color: '#16a34a',
-                      fontWeight: 700,
-                      fontSize: '11px',
-                    }}
-                  >
-                    TRADING ACTIVE
-                  </span>
-                )}
-              </div>
-
-              {/* Metrics Grid */}
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(4, 1fr)',
-                  gap: '8px',
-                  backgroundColor: '#ffffff',
-                  padding: '10px',
-                  borderRadius: '6px',
-                  border: '1px solid #e2e8f0',
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 600 }}>DEALER MASTER LIMIT</div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#1e40af', marginTop: '2px' }}>
-                    {formatPKR(currentSelectedDealer.creditLimit)}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 600 }}>USED CREDIT (BALANCE)</div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#ea580c', marginTop: '2px' }}>
-                    {formatPKR(currentSelectedDealer.currentBalance)}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 600 }}>PENDING CREDIT (AVAILABLE)</div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#16a34a', marginTop: '2px' }}>
-                    {formatPKR(Math.max(0, Number(currentSelectedDealer.creditLimit || 0) - Number(currentSelectedDealer.currentBalance || 0)))}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 600 }}>UTILIZATION %</div>
-                  <div
-                    style={{
-                      fontSize: '13px',
-                      fontWeight: 700,
-                      marginTop: '2px',
-                      color:
-                        Number(currentSelectedDealer.creditLimit || 0) > 0 &&
-                        (Number(currentSelectedDealer.currentBalance || 0) / Number(currentSelectedDealer.creditLimit || 1)) >= 1
-                          ? '#dc2626'
-                          : '#1e293b',
-                    }}
-                  >
-                    {Number(currentSelectedDealer.creditLimit || 0) > 0
-                      ? `${Math.round((Number(currentSelectedDealer.currentBalance || 0) / Number(currentSelectedDealer.creditLimit || 1)) * 100)}%`
-                      : 'N/A'}
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ fontSize: '11px', color: '#1e40af' }}>
-                💡 <em>Updating this limit sets the authoritative Credit Limit in the Dealer Master and synchronizes order approvals.</em>
-              </div>
-            </div>
-          )}
-
-          {/* Limit Form Inputs */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-            <div>
-              <Input
-                label="New Credit Limit (PKR) *"
-                type="number"
-                min="0"
-                placeholder="e.g. 1000000"
-                value={limitForm.creditLimit}
-                onChange={(e) => setLimitForm({ ...limitForm, creditLimit: e.target.value })}
-                required
-              />
-            </div>
-            <div>
-              <Input
-                label="Near Limit Warning Threshold (%)"
-                type="number"
-                min="50"
-                max="99"
-                placeholder="85"
-                value={limitForm.warningThresholdPct}
-                onChange={(e) => setLimitForm({ ...limitForm, warningThresholdPct: e.target.value })}
-              />
-            </div>
-          </div>
-
-          <div>
-            <Input
-              label="Notes / Approval Authority"
-              placeholder="e.g. Approved by CFO for cotton harvesting season"
-              value={limitForm.notes}
-              onChange={(e) => setLimitForm({ ...limitForm, notes: e.target.value })}
-            />
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '12px' }}>
-            <Button variant="secondary" onClick={() => setIsConfigModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="primary" type="submit">
-              Save Credit Limit
-            </Button>
-          </div>
-        </form>
-      </Modal>
+        onClose={() => {
+          setIsConfigModalOpen(false);
+          setModalInitialTarget(null);
+        }}
+        companyId={companyId}
+        companyName={activeCompanyName}
+        initialTarget={modalInitialTarget}
+        onSaved={() => {
+          fetchData();
+        }}
+      />
     </div>
   );
 };

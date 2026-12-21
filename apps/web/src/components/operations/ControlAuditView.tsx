@@ -384,10 +384,10 @@ export const ControlAuditView: React.FC = () => {
                                   ord.status === 'CREDIT_HOLD'
                                     ? 'danger'
                                     : ord.status === 'CONVERTED_TO_SALE'
-                                    ? 'success'
-                                    : ord.status === 'APPROVED'
-                                    ? 'primary'
-                                    : 'warning'
+                                      ? 'success'
+                                      : ord.status === 'APPROVED'
+                                        ? 'primary'
+                                        : 'warning'
                                 }
                               >
                                 {ord.status}
@@ -619,151 +619,151 @@ export const ControlAuditView: React.FC = () => {
           const stkList = selectedImpact.stockEntries || selectedImpact.stockMovement || [];
           return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            {/* Header Summary */}
-            <div
-              style={{
-                padding: '12px 16px',
-                backgroundColor: 'var(--bg-subtle)',
-                borderRadius: 'var(--radius-md)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-              }}
-            >
+              {/* Header Summary */}
+              <div
+                style={{
+                  padding: '12px 16px',
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderRadius: 'var(--radius-md)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                }}
+              >
+                <div>
+                  <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>SOURCE TRANSACTION:</span>
+                  <div style={{ fontWeight: 800, fontSize: 'var(--font-size-md)', color: 'var(--color-primary)' }}>
+                    {selectedImpact.sourceType} • {selectedImpact.sourceRecord?.invoiceNumber || selectedImpact.sourceRecord?.voucherNumber || selectedImpact.sourceRecord?.receiptNumber}
+                  </div>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>TRANSACTION AMOUNT:</span>
+                  <div style={{ fontWeight: 800, fontSize: 'var(--font-size-md)' }}>
+                    {formatPKR(selectedImpact.sourceRecord?.netAmount || selectedImpact.sourceRecord?.amount)}
+                  </div>
+                </div>
+              </div>
+
+              {/* 1. General Ledger Journals (Dr / Cr) */}
               <div>
-                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>SOURCE TRANSACTION:</span>
-                <div style={{ fontWeight: 800, fontSize: 'var(--font-size-md)', color: 'var(--color-primary)' }}>
-                  {selectedImpact.sourceType} • {selectedImpact.sourceRecord?.invoiceNumber || selectedImpact.sourceRecord?.voucherNumber || selectedImpact.sourceRecord?.receiptNumber}
+                <div style={{ fontWeight: 700, fontSize: 'var(--font-size-sm)', marginBottom: '8px', color: 'var(--text-primary)' }}>
+                  1. General Ledger Balanced Journal Impact
                 </div>
+                {jvList.length > 0 ? (
+                  <div style={{ border: '1px solid var(--border-default)', borderRadius: 'var(--radius-md)', overflow: 'hidden' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 'var(--font-size-xs)' }}>
+                      <thead>
+                        <tr style={{ backgroundColor: 'var(--bg-subtle)', textAlign: 'left' }}>
+                          <th style={{ padding: '8px 10px' }}>JV #</th>
+                          <th style={{ padding: '8px 10px' }}>Account</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right' }}>Debit</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right' }}>Credit</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {jvList.map((jv: any) =>
+                          (jv.lines || []).map((l: any) => (
+                            <tr key={l.id} style={{ borderTop: '1px solid var(--border-subtle)' }}>
+                              <td style={{ padding: '6px 10px', color: 'var(--color-primary)', fontWeight: 600 }}>{jv.entryNumber}</td>
+                              <td style={{ padding: '6px 10px' }}>{l.account?.accountCode} - {l.account?.accountName}</td>
+                              <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 600 }}>
+                                {Number(l.debit) > 0 ? formatPKR(l.debit) : '-'}
+                              </td>
+                              <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 600 }}>
+                                {Number(l.credit) > 0 ? formatPKR(l.credit) : '-'}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>No GL journal entries recorded.</div>
+                )}
               </div>
-              <div style={{ textAlign: 'right' }}>
-                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>TRANSACTION AMOUNT:</span>
-                <div style={{ fontWeight: 800, fontSize: 'var(--font-size-md)' }}>
-                  {formatPKR(selectedImpact.sourceRecord?.netAmount || selectedImpact.sourceRecord?.amount)}
-                </div>
-              </div>
-            </div>
 
-            {/* 1. General Ledger Journals (Dr / Cr) */}
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 'var(--font-size-sm)', marginBottom: '8px', color: 'var(--text-primary)' }}>
-                1. General Ledger Balanced Journal Impact
-              </div>
-              {jvList.length > 0 ? (
-                <div style={{ border: '1px solid var(--border-default)', borderRadius: 'var(--radius-md)', overflow: 'hidden' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 'var(--font-size-xs)' }}>
-                    <thead>
-                      <tr style={{ backgroundColor: 'var(--bg-subtle)', textAlign: 'left' }}>
-                        <th style={{ padding: '8px 10px' }}>JV #</th>
-                        <th style={{ padding: '8px 10px' }}>Account</th>
-                        <th style={{ padding: '8px 10px', textAlign: 'right' }}>Debit</th>
-                        <th style={{ padding: '8px 10px', textAlign: 'right' }}>Credit</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {jvList.map((jv: any) =>
-                        (jv.lines || []).map((l: any) => (
-                          <tr key={l.id} style={{ borderTop: '1px solid var(--border-subtle)' }}>
-                            <td style={{ padding: '6px 10px', color: 'var(--color-primary)', fontWeight: 600 }}>{jv.entryNumber}</td>
-                            <td style={{ padding: '6px 10px' }}>{l.account?.accountCode} - {l.account?.accountName}</td>
-                            <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 600 }}>
-                              {Number(l.debit) > 0 ? formatPKR(l.debit) : '-'}
-                            </td>
-                            <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 600 }}>
-                              {Number(l.credit) > 0 ? formatPKR(l.credit) : '-'}
-                            </td>
+              {/* 2. Sub-Ledger Impact */}
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 'var(--font-size-sm)', marginBottom: '8px', color: 'var(--text-primary)' }}>
+                  2. Sub-Ledger Running Balance Impact
+                </div>
+                {ledList.length > 0 ? (
+                  <div style={{ border: '1px solid var(--border-default)', borderRadius: 'var(--radius-md)', overflow: 'hidden' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 'var(--font-size-xs)' }}>
+                      <thead>
+                        <tr style={{ backgroundColor: 'var(--bg-subtle)', textAlign: 'left' }}>
+                          <th style={{ padding: '8px 10px' }}>Voucher</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right' }}>Debit</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right' }}>Credit</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right' }}>Balance After</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ledList.map((le: any) => (
+                          <tr key={le.id} style={{ borderTop: '1px solid var(--border-subtle)' }}>
+                            <td style={{ padding: '6px 10px' }}>{le.voucherNumber}</td>
+                            <td style={{ padding: '6px 10px', textAlign: 'right' }}>{Number(le.debit) > 0 ? formatPKR(le.debit) : '-'}</td>
+                            <td style={{ padding: '6px 10px', textAlign: 'right' }}>{Number(le.credit) > 0 ? formatPKR(le.credit) : '-'}</td>
+                            <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 700 }}>{formatPKR(le.runningBalance)}</td>
                           </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>No GL journal entries recorded.</div>
-              )}
-            </div>
-
-            {/* 2. Sub-Ledger Impact */}
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 'var(--font-size-sm)', marginBottom: '8px', color: 'var(--text-primary)' }}>
-                2. Sub-Ledger Running Balance Impact
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>No sub-ledger impact entries.</div>
+                )}
               </div>
-              {ledList.length > 0 ? (
-                <div style={{ border: '1px solid var(--border-default)', borderRadius: 'var(--radius-md)', overflow: 'hidden' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 'var(--font-size-xs)' }}>
-                    <thead>
-                      <tr style={{ backgroundColor: 'var(--bg-subtle)', textAlign: 'left' }}>
-                        <th style={{ padding: '8px 10px' }}>Voucher</th>
-                        <th style={{ padding: '8px 10px', textAlign: 'right' }}>Debit</th>
-                        <th style={{ padding: '8px 10px', textAlign: 'right' }}>Credit</th>
-                        <th style={{ padding: '8px 10px', textAlign: 'right' }}>Balance After</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {ledList.map((le: any) => (
-                        <tr key={le.id} style={{ borderTop: '1px solid var(--border-subtle)' }}>
-                          <td style={{ padding: '6px 10px' }}>{le.voucherNumber}</td>
-                          <td style={{ padding: '6px 10px', textAlign: 'right' }}>{Number(le.debit) > 0 ? formatPKR(le.debit) : '-'}</td>
-                          <td style={{ padding: '6px 10px', textAlign: 'right' }}>{Number(le.credit) > 0 ? formatPKR(le.credit) : '-'}</td>
-                          <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 700 }}>{formatPKR(le.runningBalance)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>No sub-ledger impact entries.</div>
-              )}
-            </div>
 
-            {/* 3. Stock Movement Impact */}
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 'var(--font-size-sm)', marginBottom: '8px', color: 'var(--text-primary)' }}>
-                3. Physical Stock Movement
+              {/* 3. Stock Movement Impact */}
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 'var(--font-size-sm)', marginBottom: '8px', color: 'var(--text-primary)' }}>
+                  3. Physical Stock Movement
+                </div>
+                {stkList.length > 0 ? (
+                  <div style={{ border: '1px solid var(--border-default)', borderRadius: 'var(--radius-md)', overflow: 'hidden' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 'var(--font-size-xs)' }}>
+                      <thead>
+                        <tr style={{ backgroundColor: 'var(--bg-subtle)', textAlign: 'left' }}>
+                          <th style={{ padding: '8px 10px' }}>Item Type</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right' }}>Quantity Delta</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right' }}>Stock After</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {stkList.map((stk: any) => (
+                          <tr key={stk.id} style={{ borderTop: '1px solid var(--border-subtle)' }}>
+                            <td style={{ padding: '6px 10px' }}>{stk.itemType}</td>
+                            <td
+                              style={{
+                                padding: '6px 10px',
+                                textAlign: 'right',
+                                fontWeight: 700,
+                                color: Number(stk.quantityChange) >= 0 ? '#16A34A' : '#DC2626',
+                              }}
+                            >
+                              {Number(stk.quantityChange) > 0 ? `+${stk.quantityChange}` : stk.quantityChange}
+                            </td>
+                            <td style={{ padding: '6px 10px', textAlign: 'right' }}>{stk.quantityAfter}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>No physical inventory movements for this record.</div>
+                )}
               </div>
-              {stkList.length > 0 ? (
-                <div style={{ border: '1px solid var(--border-default)', borderRadius: 'var(--radius-md)', overflow: 'hidden' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 'var(--font-size-xs)' }}>
-                    <thead>
-                      <tr style={{ backgroundColor: 'var(--bg-subtle)', textAlign: 'left' }}>
-                        <th style={{ padding: '8px 10px' }}>Item Type</th>
-                        <th style={{ padding: '8px 10px', textAlign: 'right' }}>Quantity Delta</th>
-                        <th style={{ padding: '8px 10px', textAlign: 'right' }}>Stock After</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {stkList.map((stk: any) => (
-                        <tr key={stk.id} style={{ borderTop: '1px solid var(--border-subtle)' }}>
-                          <td style={{ padding: '6px 10px' }}>{stk.itemType}</td>
-                          <td
-                            style={{
-                              padding: '6px 10px',
-                              textAlign: 'right',
-                              fontWeight: 700,
-                              color: Number(stk.quantityChange) >= 0 ? '#16A34A' : '#DC2626',
-                            }}
-                          >
-                            {Number(stk.quantityChange) > 0 ? `+${stk.quantityChange}` : stk.quantityChange}
-                          </td>
-                          <td style={{ padding: '6px 10px', textAlign: 'right' }}>{stk.quantityAfter}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>No physical inventory movements for this record.</div>
-              )}
-            </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '8px' }}>
-              <Button variant="secondary" onClick={() => setIsImpactModalOpen(false)}>
-                Close
-              </Button>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '8px' }}>
+                <Button variant="secondary" onClick={() => setIsImpactModalOpen(false)}>
+                  Close
+                </Button>
+              </div>
             </div>
-          </div>
-        );
-      })()}
+          );
+        })()}
       </Modal>
     </div>
   );
