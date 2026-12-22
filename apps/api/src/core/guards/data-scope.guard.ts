@@ -48,17 +48,25 @@ export class DataScopeGuard implements CanActivate {
       !rolesUpper.includes('ROLE_COMPANY_ADMIN') &&
       !permsLower.includes('company:cross_company_view');
 
-    let isParentCompanyUser = Boolean(
-      !isFieldOnlyRole && (
-        user.isSuperAdmin === true ||
-        rolesUpper.includes('ROLE_SUPER_ADMIN') ||
-        permsLower.includes('company:cross_company_view') ||
-        user.company?.isParent === true ||
-        user.company?.code === 'COMP-SHEHSWAR'
-      )
+    const isExplicitChildCompany = Boolean(
+      user.company &&
+        user.company.isParent === false &&
+        user.company.code !== 'COMP-SHEHSWAR' &&
+        (user.company as any).companyType !== 'PARENT_MANUFACTURING',
     );
 
-    if (!isParentCompanyUser && !isFieldOnlyRole && user.companyId) {
+    let isParentCompanyUser = Boolean(
+      !isFieldOnlyRole &&
+        (user.isSuperAdmin === true ||
+          rolesUpper.includes('ROLE_SUPER_ADMIN') ||
+          (!isExplicitChildCompany &&
+            (permsLower.includes('company:cross_company_view') ||
+              user.company?.isParent === true ||
+              user.company?.code === 'COMP-SHEHSWAR' ||
+              (user.company as any)?.companyType === 'PARENT_MANUFACTURING'))),
+    );
+
+    if (!isParentCompanyUser && !isFieldOnlyRole && !isExplicitChildCompany && user.companyId) {
       const dbCompany = await this.prisma.company.findUnique({
         where: { id: user.companyId },
         select: { id: true, code: true, isParent: true, companyType: true },

@@ -39,12 +39,12 @@ export class AuthController {
 
   @Get('me')
   async getMe(@CurrentUser() user: AuthUser) {
-    return this.authService.getUserContext(user.id);
+    return this.authService.getUserContext(user.id, user.sessionId);
   }
 
   @Get('user-context')
   async getUserContext(@CurrentUser() user: AuthUser) {
-    return this.authService.getUserContext(user.id);
+    return this.authService.getUserContext(user.id, user.sessionId);
   }
 }
 

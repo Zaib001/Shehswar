@@ -31,6 +31,21 @@ export interface UserRoleAssignment {
   branchId?: string;
 }
 
+export interface AuthCompanySummary {
+  id: string;
+  code?: string;
+  name: string;
+  legalName?: string | null;
+  logoUrl?: string | null;
+  taxId?: string | null;
+  strnId?: string | null;
+  address?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  isParent?: boolean;
+  companyType?: string;
+}
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -40,8 +55,10 @@ export interface AuthUser {
   isSuperAdmin: boolean;
   organizationId: string;
   companyId: string;
-  company?: { id: string; code?: string; name: string; isParent?: boolean };
+  company?: AuthCompanySummary;
   organization?: { id: string; code?: string; name: string };
+  authorizedCompanies?: AuthCompanySummary[];
+  authorizedCompanyIds?: string[];
   sessionId?: string;
   roles: string[];
   permissions: string[]; // Formatted as "resource:action" e.g., "sales_order:create"
@@ -55,7 +72,11 @@ export interface JwtPayload {
   companyId: string;
   sessionId: string;
   roles: string[];
-  permissions: string[];
+  /**
+   * @deprecated Never embedded in issued JWTs to keep Authorization headers compact (< 1 KB).
+   * Authoritative permissions are always loaded from PostgreSQL in JwtStrategy.validate().
+   */
+  permissions?: string[];
   iat?: number;
   exp?: number;
 }

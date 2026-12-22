@@ -20,12 +20,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: JwtPayload): Promise<AuthUser> {
-    // 1. Verify user exists and is active
+    // 1. Verify user exists and is active; ALWAYS fetch authoritative roles & permissions from DB
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
       include: {
         company: {
-          select: { id: true, code: true, name: true, isParent: true },
+          select: { id: true, code: true, name: true, isParent: true, companyType: true },
         },
         organization: {
           select: { id: true, code: true, name: true },
@@ -50,7 +50,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException('User account is inactive or no longer exists.');
     }
 
-    // 2. Verify session is not revoked
+    // 2. Verify session is active, belongs to this user, and is not revoked
     if (!payload.sessionId) {
       throw new UnauthorizedException('Session has expired or was revoked.');
     }
@@ -59,20 +59,27 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       where: { id: payload.sessionId },
     });
 
-    if (!session || session.isRevoked || session.expiresAt < new Date()) {
+    if (
+      !session ||
+      (session.userId && session.userId !== user.id) ||
+      session.isRevoked ||
+      session.expiresAt < new Date()
+    ) {
       throw new UnauthorizedException('Session has expired or was revoked.');
     }
 
-    // 3. Assemble roles and permissions
-    const roles: string[] = [];
+    // 3. Assemble deduplicated roles and authoritative permissions fresh from PostgreSQL
+    // (Never read permissions from the JWT payload)
+    const rolesSet = new Set<string>();
     const permissionsSet = new Set<string>();
 
     for (const ur of user.userRoles) {
-      roles.push(ur.role.code);
+      rolesSet.add(ur.role.code);
       for (const rp of ur.role.rolePermissions) {
         permissionsSet.add(rp.permission.code);
       }
     }
+    const roles = Array.from(rolesSet);
 
     const authUser: AuthUser = {
       id: user.id,
@@ -89,6 +96,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
             code: user.company.code,
             name: user.company.name,
             isParent: user.company.isParent,
+            companyType: (user.company as any).companyType,
           }
         : undefined,
       organization: user.organization

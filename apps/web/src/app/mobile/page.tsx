@@ -16,7 +16,7 @@ import { MobileSalesOfficerWorkspace } from '../../components/mobile/MobileSales
 
 export default function MobileWorkspacePage() {
   const { user, isAuthenticated, isLoading, logout } = useAuth();
-  const { activeCompanyId, activeCompanyName } = useCompany();
+  const { activeCompanyId, activeCompanyName, isLoading: isCompanyLoading } = useCompany();
   const [refreshSignal, setRefreshSignal] = useState(0);
 
   const roles = (user?.roles || []).map((r) => String(r).toUpperCase());
@@ -42,10 +42,10 @@ export default function MobileWorkspacePage() {
     }
   }, [isRegionalManager, isSalesOfficer, isAdmin]);
 
-  if (isLoading) {
+  if (isLoading || (isAuthenticated && isCompanyLoading && !activeCompanyId)) {
     return (
       <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#F8FAFC', color: '#475569', fontSize: '14px', fontWeight: 600 }}>
-        Loading Shehswar ONE360 Mobile...
+        {isLoading ? 'Loading Shehswar ONE360 Mobile...' : 'Initializing Active Company Workspace...'}
       </div>
     );
   }

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '../../context/auth-context';
+import { useCompany } from '../../context/company-context';
 import { ApiClient } from '../../lib/api-client';
 import {
   KpiCard,
@@ -43,6 +44,7 @@ interface MonthlySpendBucket {
 
 export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNavigate }) => {
   const { user } = useAuth();
+  const { activeCompanyId, isLoading: isCompanyLoading } = useCompany();
   const { showToast } = useToast();
 
   const [isLoading, setIsLoading] = useState(true);
@@ -79,6 +81,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
   const [monthlySpendBuckets, setMonthlySpendBuckets] = useState<MonthlySpendBucket[]>([]);
 
   const fetchDashboardData = useCallback(async () => {
+    if (!user || isCompanyLoading || !activeCompanyId) return;
     try {
       setIsLoading(true);
       setError(null);
@@ -238,11 +241,13 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({ onNaviga
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [user, isCompanyLoading, activeCompanyId]);
 
   useEffect(() => {
-    fetchDashboardData();
-  }, [fetchDashboardData]);
+    if (user && !isCompanyLoading && activeCompanyId) {
+      fetchDashboardData();
+    }
+  }, [user, isCompanyLoading, activeCompanyId, fetchDashboardData]);
 
   const greeting = useMemo(() => {
     const hour = new Date().getHours();

@@ -143,7 +143,7 @@ import { isRoutePermittedForUser } from '../lib/rbac';
 
 export default function ShowroomPage() {
   const { user, isAuthenticated, isLoading, logout } = useAuth();
-  const { activeCompanyId } = useCompany();
+  const { activeCompanyId, isLoading: isCompanyLoading } = useCompany();
   const { showToast } = useToast();
 
   // Active showcase archetype tab
@@ -388,7 +388,7 @@ export default function ShowroomPage() {
     }, 1000);
   };
 
-  if (isLoading) {
+  if (isLoading || (isAuthenticated && isCompanyLoading && !activeCompanyId)) {
     return (
       <div
         style={{
@@ -412,7 +412,7 @@ export default function ShowroomPage() {
           }}
         />
         <div style={{ fontSize: '14px', color: 'var(--text-secondary)', fontWeight: 500 }}>
-          Verifying Shehswar ONE360 Security Context...
+          {isLoading ? 'Verifying Shehswar ONE360 Security Context...' : 'Initializing Active Company Workspace...'}
         </div>
       </div>
     );
@@ -479,24 +479,24 @@ export default function ShowroomPage() {
       ) : (
         <>
           {/* Executive Operational Dashboard (Live Real PostgreSQL Data) */}
-          {currentRoute === 'dashboard' && <ExecutiveDashboard onNavigate={setCurrentRoute} />}
+          {currentRoute === 'dashboard' && <ExecutiveDashboard key={activeCompanyId} onNavigate={setCurrentRoute} />}
 
           {/* Phase 3 Conditional View Rendering */}
-          {currentRoute === 'organizations' && <OrganizationsView />}
-          {currentRoute === 'companies' && <CompaniesView />}
-          {currentRoute === 'plants' && <PlantsView />}
-          {currentRoute === 'branches' && <BranchesView />}
-          {currentRoute === 'departments' && <DepartmentsView />}
-          {currentRoute === 'warehouses' && <WarehousesView />}
-          {currentRoute === 'employees' && <EmployeesView />}
-          {currentRoute === 'users' && <UsersView />}
-          {currentRoute === 'roles' && <RolesView />}
-          {currentRoute === 'permissions' && <PermissionMatrixView />}
-          {currentRoute === 'document-numbering' && <DocumentNumberingView />}
-          {currentRoute === 'settings' && <SystemSettingsView />}
-          {currentRoute === 'audit-logs' && <AuditLogsView />}
-          {currentRoute === 'approvals' && <ApprovalRulesView />}
-          {currentRoute === 'notifications' && <NotificationCenterView />}
+          {currentRoute === 'organizations' && <OrganizationsView key={activeCompanyId} />}
+          {currentRoute === 'companies' && <CompaniesView key={activeCompanyId} />}
+          {currentRoute === 'plants' && <PlantsView key={activeCompanyId} />}
+          {currentRoute === 'branches' && <BranchesView key={activeCompanyId} />}
+          {currentRoute === 'departments' && <DepartmentsView key={activeCompanyId} />}
+          {currentRoute === 'warehouses' && <WarehousesView key={activeCompanyId} />}
+          {currentRoute === 'employees' && <EmployeesView key={activeCompanyId} />}
+          {currentRoute === 'users' && <UsersView key={activeCompanyId} />}
+          {currentRoute === 'roles' && <RolesView key={activeCompanyId} />}
+          {currentRoute === 'permissions' && <PermissionMatrixView key={activeCompanyId} />}
+          {currentRoute === 'document-numbering' && <DocumentNumberingView key={activeCompanyId} />}
+          {currentRoute === 'settings' && <SystemSettingsView key={activeCompanyId} />}
+          {currentRoute === 'audit-logs' && <AuditLogsView key={activeCompanyId} />}
+          {currentRoute === 'approvals' && <ApprovalRulesView key={activeCompanyId} />}
+          {currentRoute === 'notifications' && <NotificationCenterView key={activeCompanyId} />}
 
           {/* Phase 4.5 — Products & Items Master (Unified Workspace) */}
           {currentRoute === 'all-products' && <AllProductsAndItemsView key={activeCompanyId} defaultTab="ALL" />}

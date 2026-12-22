@@ -1,3 +1,5 @@
+import { ApiClient } from '../../lib/api-client';
+
 /**
  * SHEHSWAR ONE360 — Shared Mobile Workspace Helpers
  *
@@ -122,22 +124,9 @@ export async function compressImageFile(file: File, maxDimension = 1600, quality
 }
 
 /**
- * Fetches an authenticated attachment (JWT Bearer header) as an object URL for secure preview.
+ * Fetches an authenticated attachment (JWT Bearer header) as an object URL for secure preview,
+ * delegating to ApiClient for compact-token and automatic 401/431 refresh protection.
  */
 export async function fetchAuthenticatedAttachmentUrl(attachmentPath: string): Promise<string | null> {
-  if (!attachmentPath) return null;
-  if (attachmentPath.startsWith('data:') || attachmentPath.startsWith('blob:')) return attachmentPath;
-  try {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('shehswar_token') : null;
-    const companyId = typeof window !== 'undefined' ? localStorage.getItem('shehswar_active_company') : null;
-    const headers: Record<string, string> = {};
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-    if (companyId) headers['X-Company-ID'] = companyId;
-    const res = await fetch(attachmentPath, { headers });
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    return URL.createObjectURL(blob);
-  } catch {
-    return null;
-  }
+  return ApiClient.fetchBlobUrl(attachmentPath);
 }

@@ -2,10 +2,25 @@
 
 /**
  * SHEHSWAR ONE360 - Authentication & Permission Context
+ *
+ * Guarantees:
+ * - Compact token persistence & automatic refresh-token rotation across browser refreshes
+ * - Transparent self-healing of legacy oversized tokens without HTTP 431 crashes
+ * - Immediate synchronization of authorized company context before workspace views mount
+ * - Safe handling of transient network/server errors without prematurely destroying sessions
  */
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { AuthUser, Action, Resource, SecurityContext } from '@shehswar/types';
-import { ApiClient, isJwtExpired } from '../lib/api-client';
+import {
+  ApiClient,
+  ApiHttpError,
+  TOKEN_STORAGE_KEY,
+  REFRESH_TOKEN_STORAGE_KEY,
+  ACTIVE_COMPANY_STORAGE_KEY,
+  ACTIVE_COMPANY_NAME_STORAGE_KEY,
+  isJwtExpired,
+  isLegacyOversizedJwt,
+} from '../lib/api-client';
 
 interface AuthContextType {
   user: AuthUser | null;
@@ -13,94 +28,226 @@ interface AuthContextType {
   isLoading: boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
+  refreshSession: () => Promise<boolean>;
   can: (action: Action, resource: Resource, context?: SecurityContext) => boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function syncInitialActiveCompanyStorage(authUser: AuthUser): void {
+  if (typeof window === 'undefined') return;
+  const authorized = Array.isArray(authUser.authorizedCompanies) ? authUser.authorizedCompanies : [];
+  const savedId = localStorage.getItem(ACTIVE_COMPANY_STORAGE_KEY);
+
+  // Preserve saved active company if still authorized for this user
+  if (savedId && savedId !== 'ALL' && authorized.some((c) => c.id === savedId)) {
+    const match = authorized.find((c) => c.id === savedId)!;
+    localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, match.id);
+    localStorage.setItem(ACTIVE_COMPANY_NAME_STORAGE_KEY, match.name);
+    return;
+  }
+
+  // Otherwise resolve authoritative default company for this user and overwrite any stale ID
+  const userCompanyId = authUser.companyId || authUser.company?.id || '';
+  const isParentUser = Boolean(
+    authUser.isSuperAdmin ||
+      authUser.company?.isParent ||
+      authUser.company?.code === 'COMP-SHEHSWAR' ||
+      authUser.company?.companyType === 'PARENT_MANUFACTURING' ||
+      authUser.permissions?.includes('company:cross_company_view'),
+  );
+
+  let defaultComp = isParentUser
+    ? authorized.find((c) => c.isParent || c.code === 'COMP-SHEHSWAR') ||
+      authorized.find((c) => c.id === userCompanyId) ||
+      authorized[0]
+    : authorized.find((c) => c.id === userCompanyId) || authorized[0];
+
+  if (!defaultComp && authUser.company?.id) {
+    defaultComp = authUser.company;
+  }
+
+  if (defaultComp?.id) {
+    localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, defaultComp.id);
+    localStorage.setItem(ACTIVE_COMPANY_NAME_STORAGE_KEY, defaultComp.name || '');
+  } else {
+    localStorage.removeItem(ACTIVE_COMPANY_STORAGE_KEY);
+    localStorage.removeItem(ACTIVE_COMPANY_NAME_STORAGE_KEY);
+  }
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  // Check initial session & actively monitor 30-day expiration
+  const restoreSession = useCallback(async (): Promise<boolean> => {
+    try {
+      const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+      const refreshToken = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+
+      if (!token && !refreshToken) {
+        setUser(null);
+        return false;
+      }
+
+      // Self-heal expired or legacy oversized (> 4 KB / embedded permissions) tokens via refresh
+      if (!token || isJwtExpired(token, 30) || isLegacyOversizedJwt(token)) {
+        if (!refreshToken || isJwtExpired(refreshToken, 0)) {
+          ApiClient.clearAuthStorage();
+          setUser(null);
+          return false;
+        }
+        const newToken = await ApiClient.refreshAccessToken();
+        if (!newToken) {
+          ApiClient.clearAuthStorage();
+          setUser(null);
+          return false;
+        }
+      }
+
+      // Omit X-Company-ID when fetching identity so a stale company header can never block /auth/me
+      const res = await ApiClient.get<AuthUser>('/api/v1/auth/me', undefined, {
+        omitCompanyHeader: true,
+      });
+
+      if (res.success && res.data) {
+        syncInitialActiveCompanyStorage(res.data);
+        setUser(res.data);
+        return true;
+      }
+
+      ApiClient.clearAuthStorage();
+      setUser(null);
+      return false;
+    } catch (err: any) {
+      const status = err instanceof ApiHttpError ? err.status : (err?.status ?? 0);
+      if (status === 401 || status === 403 || status === 431) {
+        ApiClient.clearAuthStorage();
+        setUser(null);
+      } else {
+        // Transient network / 502 / 503 error: do NOT destroy valid persisted tokens
+        console.warn('Transient error while restoring session:', err?.message || err);
+        setUser(null);
+      }
+      return false;
+    }
+  }, []);
+
+  // Restore session on initial mount & monitor token health proactively
   useEffect(() => {
+    let mounted = true;
+
     const initAuth = async () => {
       try {
-        const token = localStorage.getItem('shehswar_token');
-        if (!token || isJwtExpired(token)) {
-          if (token) {
-            // Token has expired
-            ApiClient.handleUnauthorized();
-          }
-          setUser(null);
-          return;
-        }
-
-        const res = await ApiClient.get<AuthUser>('/api/v1/auth/me');
-        if (res.success && res.data) {
-          setUser(res.data);
-        } else {
-          ApiClient.handleUnauthorized();
-          setUser(null);
-        }
-      } catch (err) {
-        ApiClient.handleUnauthorized();
-        setUser(null);
+        await restoreSession();
       } finally {
-        setIsLoading(false);
+        if (mounted) {
+          setIsLoading(false);
+        }
       }
     };
 
     initAuth();
 
-    // Listen for 401 unauthorized / expiration events across all API requests
     const handleExpiredEvent = () => {
       setUser(null);
     };
     window.addEventListener('shehswar:auth:expired', handleExpiredEvent);
 
-    // Active session monitor: check token expiration periodically and on tab focus
-    const checkTokenExpiry = () => {
-      const token = localStorage.getItem('shehswar_token');
-      if (!token) return;
-      if (isJwtExpired(token)) {
-        ApiClient.handleUnauthorized();
+    // Synchronize logout across browser tabs cleanly
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === TOKEN_STORAGE_KEY && !e.newValue) {
+        setUser(null);
+      }
+    };
+    window.addEventListener('storage', handleStorageChange);
+
+    // Proactive token health monitor: silently refresh before expiry (or if oversized)
+    const checkTokenHealth = async () => {
+      const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+      const refreshToken = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+      if (!token && !refreshToken) return;
+
+      const needsRefresh =
+        !token || isJwtExpired(token, 300) || isLegacyOversizedJwt(token);
+
+      if (!needsRefresh) return;
+
+      if (refreshToken && !isJwtExpired(refreshToken, 0)) {
+        try {
+          const refreshed = await ApiClient.refreshAccessToken();
+          if (refreshed) return;
+        } catch {
+          // Transient network error during background check; retry on next tick
+          return;
+        }
+      }
+
+      if (!token || isJwtExpired(token, 0) || isLegacyOversizedJwt(token)) {
+        ApiClient.handleUnauthorized(undefined, isLegacyOversizedJwt(token) ? 'token_oversized' : 'expired');
         setUser(null);
       }
     };
 
-    const intervalId = setInterval(checkTokenExpiry, 30000); // Check every 30 seconds
-    window.addEventListener('focus', checkTokenExpiry);
+    const intervalId = setInterval(() => {
+      void checkTokenHealth();
+    }, 60000);
+    const onFocus = () => {
+      void checkTokenHealth();
+    };
+    window.addEventListener('focus', onFocus);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        checkTokenExpiry();
+        void checkTokenHealth();
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      mounted = false;
       window.removeEventListener('shehswar:auth:expired', handleExpiredEvent);
+      window.removeEventListener('storage', handleStorageChange);
       clearInterval(intervalId);
-      window.removeEventListener('focus', checkTokenExpiry);
+      window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, []);
+  }, [restoreSession]);
 
   const login = async (email: string, password: string) => {
     setIsLoading(true);
     try {
+      ApiClient.resetRedirectGuard();
+
       const res = await ApiClient.post<{
         tokens: { accessToken: string; refreshToken?: string; expiresIn?: number };
         user: AuthUser;
-      }>('/api/v1/auth/login', { email, password });
+      }>('/api/v1/auth/login', { email, password }, undefined, {
+        omitCompanyHeader: true,
+        skipAuthRefresh: true,
+      });
 
-      if (res.data) {
-        localStorage.setItem('shehswar_token', res.data.tokens.accessToken);
+      if (res.data?.tokens?.accessToken) {
+        localStorage.setItem(TOKEN_STORAGE_KEY, res.data.tokens.accessToken);
         if (res.data.tokens.refreshToken) {
-          localStorage.setItem('shehswar_refresh_token', res.data.tokens.refreshToken);
+          localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, res.data.tokens.refreshToken);
         }
-        setUser(res.data.user);
+
+        // Hydrate full context (including authorizedCompanies & marketAssignments) immediately
+        let resolvedUser = res.data.user;
+        try {
+          const meRes = await ApiClient.get<AuthUser>('/api/v1/auth/me', undefined, {
+            omitCompanyHeader: true,
+          });
+          if (meRes.success && meRes.data) {
+            resolvedUser = meRes.data;
+          }
+        } catch {
+          // Fallback to rich login user payload if /auth/me encounters a transient blip
+        }
+
+        syncInitialActiveCompanyStorage(resolvedUser);
+        setUser(resolvedUser);
       }
     } finally {
       setIsLoading(false);
@@ -109,17 +256,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     try {
-      await ApiClient.post('/api/v1/auth/logout', {});
+      await ApiClient.post('/api/v1/auth/logout', {}, undefined, {
+        omitCompanyHeader: true,
+        skipAuthRefresh: true,
+      });
     } catch {
       // Ignored on logout
     } finally {
-      localStorage.removeItem('shehswar_token');
-      localStorage.removeItem('shehswar_refresh_token');
-      localStorage.removeItem('shehswar_active_company');
-      localStorage.removeItem('shehswar_active_company_name');
+      ApiClient.clearAuthStorage();
+      ApiClient.resetRedirectGuard();
       setUser(null);
       if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
-        window.location.href = '/login';
+        window.location.replace('/login');
       }
     }
   };
@@ -128,15 +276,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!user) return false;
     if (user.isSuperAdmin) return true;
 
-    // Check organization boundary
     if (context?.organizationId && context.organizationId !== user.organizationId) {
       return false;
     }
 
-    // Check permission string
     const specificPerm = `${resource}:${action}`;
     const wildcardPerm = `${resource}:*`;
-    return user.permissions.includes(specificPerm) || user.permissions.includes(wildcardPerm);
+    return (user.permissions || []).includes(specificPerm) || (user.permissions || []).includes(wildcardPerm);
   };
 
   return (
@@ -147,6 +293,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoading,
         login,
         logout,
+        refreshSession: restoreSession,
         can,
       }}
     >

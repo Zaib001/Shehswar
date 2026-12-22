@@ -3,15 +3,18 @@
 /**
  * SHEHSWAR ONE360 - Centralized Company Context & Isolation Provider
  *
- * Provides:
- * - Active Company context across the entire ERP frontend.
- * - Enforces authorized company access (superadmins or users with specific company assignments).
- * - Automatic synchronisation with ApiClient (`X-Company-ID` header).
- * - Smooth transition state with loading overlay when switching companies.
- * - Broadcasts change events so dependent views immediately refresh.
+ * Guarantees:
+ * - NEVER fires /api/v1/master-data/companies before authentication completes (eliminates HTTP 401 on login/boot)
+ * - Hydrates immediately from authenticated user's authorizedCompanies and refreshes cleanly without stale X-Company-ID
+ * - Enforces Parent vs Child and Field-Role company isolation strictly
+ * - Synchronizes active company into localStorage (`X-Company-ID` header) and branding cache
  */
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { ApiClient } from '../lib/api-client';
+import {
+  ApiClient,
+  ACTIVE_COMPANY_STORAGE_KEY,
+  ACTIVE_COMPANY_NAME_STORAGE_KEY,
+} from '../lib/api-client';
 import { useAuth } from './auth-context';
 import {
   setActiveCompanyBranding,
@@ -49,8 +52,17 @@ export interface CompanyContextType {
 
 const CompanyContext = createContext<CompanyContextType | undefined>(undefined);
 
+function isParentCompanyRecord(c?: Partial<CompanyRecord> | null): boolean {
+  if (!c) return false;
+  return Boolean(
+    c.isParent === true ||
+      c.code === 'COMP-SHEHSWAR' ||
+      c.companyType === 'PARENT_MANUFACTURING',
+  );
+}
+
 export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user } = useAuth();
+  const { user, isAuthenticated, isLoading: isAuthLoading } = useAuth();
 
   const [authorizedCompanies, setAuthorizedCompanies] = useState<CompanyRecord[]>([]);
   const [activeCompany, setActiveCompany] = useState<CompanyRecord | null>(null);
@@ -60,67 +72,98 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isSwitchingCompany, setIsSwitchingCompany] = useState<boolean>(false);
   const [switchingCompanyName, setSwitchingCompanyName] = useState<string>('');
 
-  // 1. Fetch available authorized companies and initialize active company
-  const initCompanyContext = useCallback(async () => {
-    try {
-      const res = await ApiClient.get<CompanyRecord[]>('/api/v1/master-data/companies?all=true');
-      const allCompanies = Array.isArray(res.data) ? res.data : [];
+  const applyCompanySelection = useCallback(
+    (candidateList: CompanyRecord[]) => {
+      if (!user) return;
 
-      // Determine whether user belongs to Parent Company
+      const rolesUpper = (user.roles || []).map((r) => String(r).toUpperCase());
+      const permsLower = (user.permissions || []).map((p) => String(p).toLowerCase());
+      const isFieldOnlyRole =
+        rolesUpper.some((r) => ['ROLE_SALES_OFFICER', 'ROLE_AREA_MANAGER', 'ROLE_BUSINESS_MANAGER'].includes(r)) &&
+        !user.isSuperAdmin &&
+        !rolesUpper.includes('ROLE_SUPER_ADMIN') &&
+        !rolesUpper.includes('ROLE_COMPANY_ADMIN') &&
+        !permsLower.includes('company:cross_company_view');
+
+      const userCompanyId = user.companyId || user.company?.id || '';
+
+      const isExplicitChildCompany = Boolean(
+        user.company && !isParentCompanyRecord(user.company),
+      );
+
       const isParentUser = Boolean(
-        user?.isSuperAdmin ||
-        user?.company?.isParent ||
-        user?.company?.code === 'COMP-SHEHSWAR' ||
-        (user as any)?.company?.companyType === 'PARENT_MANUFACTURING' ||
-        user?.permissions?.includes('company:cross_company_view')
+        !isFieldOnlyRole &&
+          (user.isSuperAdmin ||
+            rolesUpper.includes('ROLE_SUPER_ADMIN') ||
+            (!isExplicitChildCompany &&
+              (isParentCompanyRecord(user.company) ||
+                permsLower.includes('company:cross_company_view')))),
       );
 
       let authorized: CompanyRecord[] = [];
 
       if (isParentUser) {
-        // Parent company user has full oversight and can access Parent Company + ALL child companies
-        authorized = allCompanies;
+        authorized = candidateList;
+      } else if (isFieldOnlyRole) {
+        authorized = candidateList.filter((c) => c.id === userCompanyId);
       } else {
-        // Child company user: STRICTLY EXCLUDE Parent Company!
-        // Only allow child companies assigned to this user
-        const allowedIds = new Set<string>([user?.companyId || '']);
-        if ((user as any)?.authorizedCompanyIds) {
-          (user as any).authorizedCompanyIds.forEach((id: string) => allowedIds.add(id));
+        const allowedIds = new Set<string>();
+        if (userCompanyId) allowedIds.add(userCompanyId);
+        if (Array.isArray(user.authorizedCompanyIds)) {
+          user.authorizedCompanyIds.forEach((id) => {
+            if (id) allowedIds.add(id);
+          });
         }
 
-        authorized = allCompanies.filter((c) => {
-          // Strictly exclude parent company
-          if (c.isParent || c.code === 'COMP-SHEHSWAR' || c.companyType === 'PARENT_MANUFACTURING') {
-            return false;
-          }
+        authorized = candidateList.filter((c) => {
+          if (isParentCompanyRecord(c)) return false;
           return allowedIds.has(c.id);
         });
+      }
+
+      // Safety fallback if API list was filtered unexpectedly: keep user's own company
+      if (authorized.length === 0 && user.company?.id) {
+        authorized = [
+          {
+            id: user.company.id,
+            code: user.company.code || '',
+            name: user.company.name,
+            legalName: user.company.legalName,
+            logoUrl: user.company.logoUrl,
+            taxId: user.company.taxId,
+            strnId: user.company.strnId,
+            address: user.company.address,
+            phone: user.company.phone,
+            email: user.company.email,
+            isParent: user.company.isParent,
+            companyType: user.company.companyType,
+          },
+        ];
       }
 
       setAuthorizedCompanies(authorized);
       setAuthorizedCompaniesBranding(authorized);
 
-      // Determine initial active company from localStorage or default
-      const savedId = typeof window !== 'undefined' ? localStorage.getItem('shehswar_active_company') : null;
+      const savedId =
+        typeof window !== 'undefined' ? localStorage.getItem(ACTIVE_COMPANY_STORAGE_KEY) : null;
       let targetComp: CompanyRecord | undefined;
 
       if (savedId && savedId !== 'ALL') {
         targetComp = authorized.find((c) => c.id === savedId);
       }
 
-      // If user is a child company user, guarantee targetComp is NEVER a parent company
-      if (!isParentUser && targetComp && (targetComp.isParent || targetComp.code === 'COMP-SHEHSWAR' || targetComp.companyType === 'PARENT_MANUFACTURING')) {
+      if (!isParentUser && targetComp && isParentCompanyRecord(targetComp) && !isFieldOnlyRole) {
         targetComp = undefined;
       }
 
-      // Default target company:
-      // For Parent company users: Default to Parent Company (Shehswar)
-      // For Child company users: Default strictly to user's assigned child company
       if (!targetComp) {
         if (isParentUser) {
-          targetComp = authorized.find((c) => c.isParent || c.code === 'COMP-SHEHSWAR') || authorized[0];
+          targetComp =
+            authorized.find((c) => isParentCompanyRecord(c)) ||
+            authorized.find((c) => c.id === userCompanyId) ||
+            authorized[0];
         } else {
-          targetComp = authorized.find((c) => c.id === user?.companyId) || authorized[0];
+          targetComp = authorized.find((c) => c.id === userCompanyId) || authorized[0];
         }
       }
 
@@ -130,19 +173,66 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setActiveCompanyName(targetComp.name);
         setActiveCompanyBranding(targetComp);
         if (typeof window !== 'undefined') {
-          localStorage.setItem('shehswar_active_company', targetComp.id);
-          localStorage.setItem('shehswar_active_company_name', targetComp.name);
+          localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, targetComp.id);
+          localStorage.setItem(ACTIVE_COMPANY_NAME_STORAGE_KEY, targetComp.name);
         }
       }
+    },
+    [user],
+  );
+
+  // 1. Initialize authorized companies ONLY when authenticated
+  const initCompanyContext = useCallback(async () => {
+    if (isAuthLoading) {
+      setIsLoading(true);
+      return;
+    }
+
+    if (!isAuthenticated || !user) {
+      setAuthorizedCompanies([]);
+      setActiveCompany(null);
+      setActiveCompanyId('');
+      setActiveCompanyName('');
+      setIsLoading(false);
+      return;
+    }
+
+    setIsLoading(true);
+
+    // Instant hydration from /auth/me or /auth/login payload if present
+    const embeddedAuthorized = Array.isArray(user.authorizedCompanies)
+      ? (user.authorizedCompanies as CompanyRecord[])
+      : [];
+    if (embeddedAuthorized.length > 0) {
+      applyCompanySelection(embeddedAuthorized);
+    }
+
+    try {
+      // Omit stale X-Company-ID header so company listing never hits cross-company 403
+      const res = await ApiClient.get<CompanyRecord[]>(
+        '/api/v1/master-data/companies?all=true',
+        undefined,
+        { omitCompanyHeader: true },
+      );
+      const allCompanies = Array.isArray(res.data) ? res.data : [];
+      if (allCompanies.length > 0) {
+        applyCompanySelection(allCompanies);
+      } else if (embeddedAuthorized.length === 0 && user.company?.id) {
+        applyCompanySelection([]);
+      }
     } catch (err) {
-      console.error('Failed to initialize company context', err);
+      // If we already hydrated from /auth/me, keep working smoothly instead of leaving empty context
+      if (embeddedAuthorized.length === 0 && user.company?.id) {
+        applyCompanySelection([]);
+      }
+      console.error('Failed to refresh company list from master-data:', err);
     } finally {
       setIsLoading(false);
     }
-  }, [user]);
+  }, [isAuthLoading, isAuthenticated, user, applyCompanySelection]);
 
   useEffect(() => {
-    initCompanyContext();
+    void initCompanyContext();
   }, [initCompanyContext]);
 
   // 2. Centralized Company Switcher with Transition State
@@ -157,19 +247,16 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!target) return;
     if (target.id === activeCompanyId) return;
 
+    const rolesUpper = (user?.roles || []).map((r) => String(r).toUpperCase());
+    const permsLower = (user?.permissions || []).map((p) => String(p).toLowerCase());
     const isParentUser = Boolean(
       user?.isSuperAdmin ||
-      user?.company?.isParent ||
-      user?.company?.code === 'COMP-SHEHSWAR' ||
-      (user as any)?.company?.companyType === 'PARENT_MANUFACTURING' ||
-      user?.permissions?.includes('company:cross_company_view')
+        rolesUpper.includes('ROLE_SUPER_ADMIN') ||
+        isParentCompanyRecord(user?.company) ||
+        permsLower.includes('company:cross_company_view'),
     );
 
-    // Guard: Child company user cannot switch to Parent Company
-    if (
-      !isParentUser &&
-      (target.isParent || target.code === 'COMP-SHEHSWAR' || target.companyType === 'PARENT_MANUFACTURING')
-    ) {
+    if (!isParentUser && isParentCompanyRecord(target)) {
       alert('Access Denied: Child company users cannot access parent company data.');
       return;
     }
@@ -178,28 +265,24 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setIsSwitchingCompany(true);
 
     try {
-      // Update state and storage
       setActiveCompany(target);
       setActiveCompanyId(target.id);
       setActiveCompanyName(target.name);
       setActiveCompanyBranding(target);
 
       if (typeof window !== 'undefined') {
-        localStorage.setItem('shehswar_active_company', target.id);
-        localStorage.setItem('shehswar_active_company_name', target.name);
+        localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, target.id);
+        localStorage.setItem(ACTIVE_COMPANY_NAME_STORAGE_KEY, target.name);
 
-        // Clear company-specific session filters
         sessionStorage.removeItem('shehswar_active_warehouse');
         sessionStorage.removeItem('shehswar_stock_filter');
 
-        // Dispatch broadcast event for non-reloading components
         window.dispatchEvent(
           new CustomEvent('shehswar-company-context-changed', { detail: target }),
         );
       }
 
-      // Allow 450ms visual transition for user feedback, then reload to refresh all workspace data
-      await new Promise((resolve) => setTimeout(resolve, 450));
+      await new Promise((resolve) => setTimeout(resolve, 400));
       if (typeof window !== 'undefined') {
         window.location.reload();
       }
@@ -209,10 +292,8 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const isParentActive = Boolean(
-    activeCompany?.isParent === true ||
-    activeCompany?.code === 'COMP-SHEHSWAR' ||
-    activeCompany?.companyType === 'PARENT_MANUFACTURING' ||
-    (!activeCompany && Boolean(user?.isSuperAdmin || user?.company?.isParent))
+    isParentCompanyRecord(activeCompany) ||
+      (!activeCompany && Boolean(user?.isSuperAdmin || isParentCompanyRecord(user?.company))),
   );
 
   return (
@@ -230,7 +311,6 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         refreshCompanies: initCompanyContext,
       }}
     >
-      {/* Visual Company Switching Transition Overlay */}
       {isSwitchingCompany && (
         <div
           style={{
@@ -291,4 +371,3 @@ export const useCompany = (): CompanyContextType => {
   }
   return context;
 };
-

@@ -42,6 +42,17 @@ export default function LoginPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSessionExpired, setIsSessionExpired] = useState(false);
+  const [isOversizedReset, setIsOversizedReset] = useState(false);
+
+  const resolvePostLoginTarget = (): string => {
+    if (typeof window === 'undefined') return '/';
+    const params = new URLSearchParams(window.location.search);
+    const next = params.get('next');
+    if (next && next.startsWith('/') && !next.startsWith('//') && next !== '/login') {
+      return next;
+    }
+    return '/';
+  };
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -49,13 +60,16 @@ export default function LoginPage() {
       if (params.get('expired') === '1') {
         setIsSessionExpired(true);
       }
+      if (params.get('reason') === 'token_oversized') {
+        setIsOversizedReset(true);
+      }
     }
   }, []);
 
-  // If already authenticated, redirect to root dashboard
+  // If already authenticated on /login, redirect once to destination (do not bounce inline /mobile or /)
   useEffect(() => {
-    if (isAuthenticated && !authLoading) {
-      router.push('/');
+    if (isAuthenticated && !authLoading && typeof window !== 'undefined' && window.location.pathname === '/login') {
+      router.replace(resolvePostLoginTarget());
     }
   }, [isAuthenticated, authLoading, router]);
 
@@ -74,7 +88,9 @@ export default function LoginPage() {
 
     try {
       await login(cleanEmail, cleanPassword);
-      router.push('/');
+      if (typeof window !== 'undefined' && window.location.pathname === '/login') {
+        router.replace(resolvePostLoginTarget());
+      }
     } catch (err: any) {
       setErrorMessage(err.message || 'Authentication failed. Please verify your email and password.');
     } finally {
@@ -233,7 +249,11 @@ export default function LoginPage() {
                 }}
               >
                 <IconAlertTriangle size={18} style={{ flexShrink: 0 }} />
-                <span>Your session has expired (30-day login period ended). Please sign in again.</span>
+                <span>
+                  {isOversizedReset
+                    ? 'Your previous session token was upgraded for compact security headers. Please sign in again.'
+                    : 'Your session has expired. Please sign in again to continue.'}
+                </span>
               </div>
             )}
 
